@@ -1,0 +1,40 @@
+name: Daily Science Post
+
+on:
+  schedule:
+    - cron: '0 10,19 * * *'  # Runs at 10 AM and 7 PM UTC (Daily)
+  workflow_dispatch:        # Allows you to click "Run" manually
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install ImageMagick
+        run: sudo apt-get update && sudo apt-get install -y imagemagick
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run script
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+          INSTA_USER: ${{ secrets.INSTA_USER }}
+          INSTA_PASS: ${{ secrets.INSTA_PASS }}
+        run: python main.py
+
+      - name: Save memory
+        run: |
+          git config --global user.name 'github-actions'
+          git config --global user.email 'github-actions@github.com'
+          git add posted.txt session.json || echo "No files to add"
+          git commit -m "Update posted links and session" || echo "No changes to commit"
+          git push
