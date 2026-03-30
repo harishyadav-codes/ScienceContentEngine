@@ -22,8 +22,13 @@ jobs:
           python-version: '3.10'
 
       - name: Install ImageMagick
-        run: sudo apt-get update && sudo apt-get install -y imagemagick
-
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick
+          # THIS IS THE CRITICAL FIX: It removes the restrictive security policy
+          # so MoviePy can draw text using temporary files.
+          sudo rm /etc/ImageMagick-6/policy.xml || true
+          sudo rm /etc/ImageMagick-7/policy.xml || true
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
