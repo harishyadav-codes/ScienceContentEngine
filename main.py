@@ -27,8 +27,11 @@ VIRAL_FEEDS = [
     "https://www.livescience.com/feeds/all",
     "https://www.sciencealert.com/feed",
     "https://bigthink.com/feed/",
+    "https://phys.org/rss-feed/",
+    "https://scitechdaily.com/feed/"
     "https://www.iflscience.com/rss",
-    "https://www.space.com/feeds/all"
+    "https://www.space.com/feeds/all",
+    "https://www.universetoday.com/feed/"
 ]
 
 # --- 2. UTILS ---
