@@ -31,7 +31,7 @@ SCIENCE_FEEDS =[
     "https://www.sciencealert.com/feed"
     "https://www.quantamagazine.org/feed/",
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-    "https://phys.org/rss-feed/",
+    "https://phys.org/rss-feed/"]
     
 
 def clean_text(text):
