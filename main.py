@@ -1,8 +1,11 @@
 import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys
 from io import BytesIO
+
+# --- 1. CORE REPAIRS ---
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image, ImageEnhance
+
 ssl._create_default_https_context = ssl._create_unverified_context
 
 from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip
@@ -23,23 +26,31 @@ FONT_FILE = "Montserrat-Bold.ttf"
 
 FEEDS = ["https://www.sciencealert.com/feed", "https://bigthink.com/feed/", "https://www.iflscience.com/rss"]
 
+# --- 2. UTILS ---
 def clean_text(text):
+    if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
-def safe_text_clip(txt, fsize, clr, duration, pos, width=950):
+async def generate_voice(text):
+    communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+22%")
+    await communicate.save("voice.mp3")
+
+def safe_text_clip(txt, fsize, clr, duration, pos, width=950, is_highlight=False):
     try:
+        # High-End Typography: Subtle stroke and larger font for highlights
         return TextClip(
-            txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
-            stroke_color='black', stroke_width=6, method='caption', size=(width, None)
+            txt.upper(), fontsize=fsize + (15 if is_highlight else 0), 
+            color=clr, font=FONT_FILE,
+            stroke_color='black', stroke_width=5, method='caption', size=(width, None)
         ).set_duration(duration).set_position(pos)
     except:
         return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
 
-# --- 2. THE CINEMA ENGINE ---
+# --- 3. THE CINEMA ENGINE ---
 def job():
-    print(f"🚀 V18.0 ALGORITHM-MAX ENGINE STARTING...")
+    print(f"🚀 V19.0 SEMANTIC-SYNC ENGINE STARTING...")
     if os.path.exists("posted.txt"):
         with open("posted.txt", "r") as f: posted = f.read().splitlines()
     else: posted = []
@@ -54,82 +65,90 @@ def job():
         full_info = f"Topic: {article.title}. Summary: {article.get('summary', '')}"
         print(f"🔬 TOPIC: {article.title}")
 
-        # B. GEMINI BRAIN (Aggressive Hooking)
+        # B. GEMINI BRAIN (Semantic Phrasing Mode)
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+        
+        # We tell Gemini to group words into "Captions" (Semantic Phrasing)
         prompt = f"""
         Article: '{full_info}'
-        Task: Create a 50-second Viral Reel Script. 
-        Rules: 
-        1. THE HOOK: Start with 'STOP SCROLLING' or 'YOU'VE BEEN LIED TO' or a direct question.
-        2. STRUCTURE: 5 scenes. No intros. Academic and shocking.
-        3. TOTAL WORDS: 120 words exactly.
+        Task: 45-second Viral Script. 
+        Rules: Split the script into natural 'Human Clusters' (1-4 words each).
         Return ONLY JSON:
         {{
-          "header": "3-word viral title",
+          "header": "3-word shocking title",
           "scenes": [
-            {{"text": "Sentence 1", "kw": "4k video keyword"}},
-            {{"text": "Sentence 2", "kw": "science keyword"}},
-            {{"text": "Sentence 3", "kw": "space keyword"}},
-            {{"text": "Sentence 4", "kw": "tech keyword"}},
-            {{"text": "Sentence 5", "kw": "futuristic keyword"}}
+            {{"captions": ["Natural phrase 1", "Natural phrase 2"], "kw": "cinematic keyword"}},
+            {{"captions": ["Natural phrase 3", "Natural phrase 4"], "kw": "visual keyword"}}
           ],
-          "caption": "Viral hashtags"
+          "caption": "Instagram caption"
         }}
         """
-        r = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}]}).json()
-        data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
+        
+        response = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}]}).json()
+        
+        # Multi-layer JSON parsing for list/dict flexibility
+        raw_node = response.get('candidates', [{}])[0].get('content', {}).get('parts', [{}])[0].get('text', '')
+        data = json.loads(raw_node.strip().replace('```json', '').replace('```', ''))
 
-        # C. VOICE & PRODUCTION
-        full_speech = " ".join([s['text'] for s in data['scenes']])
-        full_speech = clean_text(full_speech)
-        asyncio.run(edge_tts.Communicate(full_speech, "en-US-AndrewNeural", rate="+25%").save("voice.mp3"))
+        # C. VOICE & AUDIO PREP
+        full_speech = ""
+        for scene in data['scenes']:
+            full_speech += " ".join(scene['captions']) + " "
+        
+        clean_speech = clean_text(full_speech)
+        asyncio.run(generate_voice(clean_speech))
         audio = AudioFileClip("voice.mp3")
 
-        total_chars = len(full_speech)
+        # D. NEURAL TIMING & VIDEO ASSEMBLY
+        total_chars = len(clean_speech)
         video_clips = []
+        subs = []
+        current_time = 0
         headers = {"Authorization": PEXELS_KEY}
         
         for i, scene in enumerate(data['scenes']):
-            scene_duration = (len(clean_text(scene['text'])) / total_chars) * audio.duration
+            scene_text = clean_text(" ".join(scene['captions']))
+            scene_duration = (len(scene_text) / total_chars) * audio.duration
+            
+            # 1. Video Sourcing (Scene Specific)
             p_res = requests.get(f"https://api.pexels.com/v1/videos/search?query={scene['kw']}+cinematic&per_page=1&orientation=portrait", headers=headers).json()
             if p_res.get('videos'):
                 v_url = max(p_res['videos'][0]['video_files'], key=lambda x: x['width'])['link']
                 with open(f"v{i}.mp4", 'wb') as f: f.write(requests.get(v_url).content)
-                v_clip = VideoFileClip(f"v{i}.mp4").without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(scene_duration).crossfadein(0.5)
+                v_clip = VideoFileClip(f"v{i}.mp4").without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(scene_duration).crossfadein(0.4)
                 video_clips.append(v_clip)
+
+            # 2. Semantic Subtitles (Syncing phrase-by-phrase)
+            scene_char_count = len(scene_text)
+            for phrase in scene['captions']:
+                clean_phrase = clean_text(phrase)
+                # Calculate phrase duration based on its character weight within the scene
+                phrase_dur = (len(clean_phrase) / scene_char_count) * scene_duration
+                
+                # Intelligent Highlighting (Green for impact)
+                is_high = any(w in clean_phrase.lower() for w in ['monster', 'secret', 'shocking', 'death', 'illegal', 'danger', 'unknown'])
+                clr = "#32CD32" if is_high else "white"
+                
+                # Create the text clip with a slight zoom "pop"
+                s = safe_text_clip(clean_phrase, 105, clr, phrase_dur, ('center', 1050), is_highlight=is_high)
+                s = s.set_start(current_time).resize(lambda t: 1 + 0.03*t)
+                subs.append(s)
+                current_time += phrase_dur
 
         bg_video = concatenate_videoclips(video_clips, method="compose")
 
-        # D. REFINED UI LAYOUT (Close focal point)
+        # E. STATIC TV-NEWS HEADER
         h_text = " ".join(data['header']) if isinstance(data['header'], list) else data['header']
-        header_clip = safe_text_clip(h_text, 100, '#FFD700', audio.duration, ('center', 550))
+        header_clip = safe_text_clip(h_text, 105, '#FFD700', audio.duration, ('center', 480))
 
-        # 3-word "Contextual" Chunking
-        subs = []
-        current_time = 0
-        for scene in data['scenes']:
-            words = clean_text(scene['text']).split()
-            scene_dur = (len(clean_text(scene['text'])) / total_chars) * audio.duration
-            # Create chunks of 3 words
-            chunks = [" ".join(words[j:j+3]) for j in range(0, len(words), 3)]
-            chunk_dur = scene_dur / len(chunks)
-            
-            for chunk in chunks:
-                # Highlight logic: If chunk contains big science words, turn it LIME GREEN
-                color = "#32CD32" if any(w in chunk.lower() for w in ['space', 'monster', 'monsters', 'black hole', 'quantum', 'mystery', 'shocking']) else 'white'
-                
-                s = safe_text_clip(chunk, 110, color, chunk_dur, ('center', 1050), width=850).set_start(current_time)
-                subs.append(s)
-                current_time += chunk_dur
-
-        # E. AUDIO MIX (High Energy Phonk)
+        # F. FINAL MIX
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.12)
+        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.08)
         
         final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         final_video.write_videofile("final_reel.mp4", fps=24, codec="libx264", bitrate="12000k")
 
-        # F. UPLOAD
+        # G. UPLOAD
         cl = Client()
         if os.path.exists("session.json"): cl.load_settings("session.json")
         cl.login(INSTA_USER, INSTA_PASS)
@@ -137,7 +156,7 @@ def job():
         cl.clip_upload("final_reel.mp4", caption=data['caption'])
         
         with open("posted.txt", "a") as f: f.write(article.link + "\n")
-        print("✅ SUCCESS: Viral Engine v18 Active.")
+        print("✅ SUCCESS: Pro Semantic Reel Live!")
 
     except Exception as e:
         print(f"❌ Error: {e}")
