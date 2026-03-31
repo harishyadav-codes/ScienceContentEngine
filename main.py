@@ -1,187 +1,192 @@
 import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys
 from io import BytesIO
+import PIL.Image
+if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
+from PIL import Image, ImageEnhance
+ssl._create_default_https_context = ssl._create_unverified_context
+
 from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip
 from moviepy.config import change_settings
 from instagrapi import Client
-
-# --- YOUTUBE IMPORTS ---
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 
-# --- 1. CORE REPAIRS & ENGINES ---
-import PIL.Image
-if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
-from PIL import Image, ImageEnhance
-
-ssl._create_default_https_context = ssl._create_unverified_context
-
-# SMART IMAGEMAGICK PATH
+# --- 1. CORE SETUP ---
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
 else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
-# SECRETS
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
 
-FEEDS = ["https://www.sciencealert.com/feed", "https://bigthink.com/feed/", "https://www.iflscience.com/rss"]
+SCIENCE_FEEDS = [
+    "https://www.quantamagazine.org/feed/",
+    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+    "https://phys.org/rss-feed/",
+    "https://www.space.com/feeds/all",
+    "https://bigthink.com/feed/",
+    "https://www.iflscience.com/rss"
+]
 
-# --- 2. LINGUISTIC & UPLOAD UTILS ---
+# --- 2. LINGUISTIC REFINER ---
 def refine_linguistics(text):
-    """Rule 3: Corrects grammar and enforces acronym casing"""
     text = text.replace("Universes", "Universe's").replace("universes", "universe's")
-    text = text.replace("ligo", "LIGO").replace("Ligo", "LIGO").replace("Nasa", "NASA")
+    text = text.replace("ligo", "LIGO").replace("Nasa", "NASA").replace("nasa", "NASA")
     return re.sub(r'\(.*?\)|\[.*?\]', '', text).strip()
-
-def upload_to_youtube(video_path, title, description):
-    try:
-        print("📺 Uploading to YouTube Shorts...")
-        creds = Credentials.from_authorized_user_file('youtube_token.json')
-        youtube = build('youtube', 'v3', credentials=creds)
-        request_body = {
-            'snippet': {
-                'title': title[:100].upper(),
-                'description': description + "\n\n#shorts #science #discovery #fact",
-                'categoryId': '28' 
-            },
-            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
-        }
-        media = MediaFileUpload(video_path, chunksize=-1, resumable=True)
-        youtube.videos().insert(part='snippet,status', body=request_body, media_body=media).execute()
-        print("✅ YouTube Success!")
-    except Exception as e: print(f"❌ YouTube Error: {e}")
-
-def safe_text_clip(txt, fsize, clr, duration, pos):
-    try:
-        return TextClip(txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
-                        stroke_color='black', stroke_width=5, method='caption', size=(920, None)
-        ).set_duration(duration).set_position(pos)
-    except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
 
 async def generate_pro_voice(text):
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+22%")
     await communicate.save("voice.mp3")
 
-# --- 3. THE ENGINE ---
+def safe_text_clip(txt, fsize, clr, duration, pos, width=900, shadow=True):
+    try:
+        return TextClip(
+            txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
+            stroke_color='black', stroke_width=5 if shadow else 2, 
+            method='caption', size=(width, None)
+        ).set_duration(duration).set_position(pos)
+    except:
+        return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
+
+# --- 3. THE VIRAL CURATOR ---
+def select_best_topic(posted_links):
+    all_candidates = []
+    boring = ['knee', 'pain', 'exercise', 'diet', 'health', 'benefit']
+    for url in SCIENCE_FEEDS:
+        try:
+            feed = feedparser.parse(url)
+            for entry in feed.entries[:5]:
+                if entry.link not in posted_links and not any(w in entry.title.lower() for w in boring):
+                    all_candidates.append({"title": entry.title, "link": entry.link, "summary": entry.get('summary', '')})
+        except: continue
+    
+    if not all_candidates: return None
+    titles_list = "\n".join([f"{i}: {c['title']}" for i, c in enumerate(all_candidates[:15])])
+    g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+    prompt = f"Pick the ONE most mind-blowing headline for a viral video. Return ONLY the number:\n{titles_list}"
+    
+    try:
+        r = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}]}).json()
+        winner_idx = int(re.search(r'\d+', r['candidates'][0]['content']['parts'][0]['text']).group())
+        return all_candidates[winner_idx]
+    except: return random.choice(all_candidates)
+
+# --- 4. THE ENGINE ---
 def job():
-    print(f"🚀 V21.0 DUAL-PLATFORM LINGUISTIC ENGINE STARTING...")
+    print(f"🚀 V23.0 CINEMA MASTER STARTING...")
     if os.path.exists("posted.txt"):
         with open("posted.txt", "r") as f: posted = f.read().splitlines()
     else: posted = []
 
     try:
         # A. SOURCING
-        random.shuffle(FEEDS)
-        feed = feedparser.parse(FEEDS[0])
-        article = next((e for e in feed.entries if e.link not in posted), None)
+        article = select_best_topic(posted)
         if not article: return
-        print(f"🔬 TOPIC: {article.title}")
+        print(f"🌟 WINNING TOPIC: {article['title']}")
 
-        # B. GEMINI BRAIN (Rule 1 & 2: Phrasing Integrity)
+        # B. GEMINI BRAIN (Semantic Phrasing + Space-Strict Visuals)
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         prompt = f"""
-        Article: '{article.title}'
-        Task: Create a 6-scene Documentary script.
+        Fact: '{article['title']}' | Info: '{article['summary']}'
+        Create a 60-second Documentary script.
         LINGUISTIC RULES:
-        1. NO CONJUNCTION HANG: Never end a caption with 'and', 'but', 'the', or 'a'.
-        2. NOUN-PHRASE INTEGRITY: Keep adjectives and nouns together.
-        3. Explain the data clearly. ~130 words.
+        1. NO CONJUNCTION HANG: End phrases on nouns/verbs. 
+        2. ~140 words. Explain the 'unseen mechanism' of this science.
+        3. VISUALS: Keywords MUST be cinematic/space related. (No boats/nature if space topic).
         Return ONLY JSON:
         {{
-          "header": "3-word shocking title",
+          "header": "3-word title",
           "scenes": [
-            {{"captions": ["Meaningful Phrase 1", "Meaningful Phrase 2"], "kw": "cinematic 4k keyword"}},
-            {{"captions": ["Meaningful Phrase 3", "Meaningful Phrase 4"], "kw": "science 4k keyword"}},
-            {{"captions": ["Meaningful Phrase 5", "Meaningful Phrase 6"], "kw": "space 4k keyword"}},
-            {{"captions": ["Meaningful Phrase 7", "Meaningful Phrase 8"], "kw": "macro 4k keyword"}},
-            {{"captions": ["Meaningful Phrase 9", "Meaningful Phrase 10"], "kw": "tech 4k keyword"}},
-            {{"captions": ["Meaningful Phrase 11", "Meaningful Phrase 12"], "kw": "future 4k keyword"}}
+            {{"captions": ["Phrase 1", "Phrase 2"], "kw": "cinematic 4k keyword"}},
+            {{"captions": ["Phrase 3", "Phrase 4"], "kw": "science 4k keyword"}},
+            {{"captions": ["Phrase 5", "Phrase 6"], "kw": "space 4k keyword"}},
+            {{"captions": ["Phrase 7", "Phrase 8"], "kw": "macro 4k keyword"}},
+            {{"captions": ["Phrase 9", "Phrase 10"], "kw": "future 4k keyword"}},
+            {{"captions": ["Phrase 11", "Phrase 12"], "kw": "mystery 4k keyword"}}
           ],
-          "caption": "Instagram caption"
+          "caption": "Viral hashtags"
         }}
         """
         r = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}]}).json()
-        raw_node = r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', '')
-        data = json.loads(raw_node)
+        data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
 
-        # C. PRODUCTION PREP (Voice & Character Weighting)
+        # C. PRODUCTION
         full_speech = refine_linguistics(" ".join([" ".join(s['captions']) for s in data['scenes']]))
         asyncio.run(generate_pro_voice(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        # Neural Pacing: Commas and periods add duration "weight"
         char_weights = []
         for scene in data['scenes']:
-            scene_text = " ".join(scene['captions'])
-            weight = len(scene_text)
-            if "." in scene_text: weight += 20 
-            if "," in scene_text: weight += 10
-            char_weights.append(weight)
+            txt = " ".join(scene['captions'])
+            w = len(txt) + (30 if "." in txt else 15 if "," in txt else 0)
+            char_weights.append(w)
         
-        total_weight = sum(char_weights)
-        video_clips = []
-        subs = []
-        current_time = 0
-        headers = {"Authorization": PEXELS_KEY}
+        total_w = sum(char_weights)
+        video_clips, subs, current_time, headers = [], [], 0, {"Authorization": PEXELS_KEY}
 
-        # D. SCENE & SUBTITLE ASSEMBLY
         print("🎥 Building Neural-Sync HD Assets...")
         for i, scene in enumerate(data['scenes']):
-            scene_dur = (char_weights[i] / total_weight) * audio.duration
+            scene_dur = (char_weights[i] / total_w) * audio.duration
+            p_res = requests.get(f"https://api.pexels.com/v1/videos/search?query={scene['kw']}+4k&per_page=1&orientation=portrait", headers=headers).json()
             
-            p_url = f"https://api.pexels.com/v1/videos/search?query={scene['kw']}+4k&per_page=1&orientation=portrait"
-            p_res = requests.get(p_url, headers=headers).json()
             if p_res.get('videos'):
-                v_files = p_res['videos'][0]['video_files']
-                v_url = max(v_files, key=lambda x: x['width'])['link']
+                v_url = max(p_res['videos'][0]['video_files'], key=lambda x: x['width'])['link']
                 with open(f"v{i}.mp4", 'wb') as f: f.write(requests.get(v_url).content)
                 v_clip = VideoFileClip(f"v{i}.mp4").without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(scene_dur).crossfadein(0.4)
                 video_clips.append(v_clip)
 
-            scene_char_count = sum(len(p) for p in scene['captions'])
+            # Phrasing Logic Subtitles
+            scene_chars = sum(len(p) for p in scene['captions'])
             for phrase in scene['captions']:
-                clean_p = refine_linguistics(phrase)
-                phrase_dur = (len(clean_p) / scene_char_count) * scene_dur
-                # Rule 5: Bottom-Third Alignment (y=1400)
-                s = safe_text_clip(clean_p, 95, 'white', phrase_dur, ('center', 1400))
-                subs.append(s.set_start(current_time).resize(lambda t: 1 + 0.02*t))
-                current_time += phrase_dur
+                p_clean = refine_linguistics(phrase)
+                p_dur = (len(p_clean) / scene_chars) * scene_dur
+                
+                # Rule: Bottom-Third (y=1450) and smaller font (90) for high-end look
+                s = safe_text_clip(p_clean, 90, 'white', p_dur, ('center', 1450))
+                s = s.set_start(current_time).resize(lambda t: 1 + 0.03*t)
+                subs.append(s)
+                current_time += p_dur
 
         bg_video = concatenate_videoclips(video_clips, method="compose")
         h_text = " ".join(data['header']) if isinstance(data['header'], list) else data['header']
-        header_clip = safe_text_clip(refine_linguistics(h_text), 105, '#FFD700', audio.duration, ('center', 480))
+        header_clip = safe_text_clip(refine_linguistics(h_text), 95, '#FFD700', audio.duration, ('center', 450))
 
-        # E. MIX & RENDER
-        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06)
-        
+        # D. MIX & RENDER
+        bg_m = AudioFileClip(os.path.join("music", random.choice([f for f in os.listdir("music") if f.endswith(".mp3")]))).fx(vfx.loop, duration=audio.duration).volumex(0.06)
         final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="12000k")
+        
+        # EXPORT
+        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="14000k")
+
+        # E. BEST THUMBNAIL SELECTION
+        # Save frame at 1.5 seconds as the high-res cover
+        final_video.save_frame("cover.jpg", t=1.5)
 
         # F. DUAL UPLOAD
-        # 1. Instagram
+        # Instagram with Custom Cover
         try:
             cl = Client()
             if os.path.exists("session.json"): cl.load_settings("session.json")
             cl.login(INSTA_USER, INSTA_PASS)
             cl.dump_settings("session.json")
-            cl.clip_upload("final.mp4", caption=data['caption'])
-            print("✅ Instagram Post Success")
-        except Exception as e: print(f"❌ Instagram Error: {e}")
-
-        # 2. YouTube
+            cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
+            print("✅ Instagram Success!")
+        except Exception as e: print(f"❌ IG Error: {e}")
+        
+        # YouTube
         if os.path.exists("youtube_token.json"):
-            upload_to_youtube("final.mp4", h_text, data['caption'])
-        else:
-            print("⏭️ youtube_token.json missing. Skipping YouTube.")
+            creds = Credentials.from_authorized_user_file('youtube_token.json')
+            youtube = build('youtube', 'v3', credentials=creds)
+            request_body = {'snippet': {'title': h_text.upper(), 'description': data['caption'] + "\n#shorts #science", 'categoryId': '28'}, 'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}}
+            youtube.videos().insert(part='snippet,status', body=request_body, media_body=MediaFileUpload("final.mp4", chunksize=-1, resumable=True)).execute()
+            print("✅ YouTube Success!")
 
-        with open("posted.txt", "a") as f: f.write(article.link + "\n")
-        print("✅ SUCCESS: Dual Post Complete!")
+        with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
 
     except Exception as e:
         print(f"❌ Error: {e}")
