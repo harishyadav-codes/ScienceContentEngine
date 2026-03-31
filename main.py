@@ -57,12 +57,12 @@ async def generate_perfect_sync_audio(text):
     return word_timestamps
 
 def safe_text_clip(txt, fsize, clr, duration, pos, width=850):
-    if not txt.strip(): return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
+    if not txt.strip() or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(0.1)
     try:
         return TextClip(txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE, stroke_color='black', stroke_width=6, method='caption', size=(width, None)).set_duration(duration).set_position(pos)
-    except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
+    except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(0.1)
 
-# --- 3. ROBUST PEXELS API WITH FALLBACKS ---
+# --- 3. ROBUST PEXELS API ---
 def get_best_pexels_video(keyword, headers):
     search_queries =[keyword, " ".join(keyword.split()[:2]), keyword.split()[0] + " cinematic", "galaxy space"]
     for query in search_queries:
@@ -70,19 +70,13 @@ def get_best_pexels_video(keyword, headers):
         try:
             res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=1&orientation=portrait", headers=headers, timeout=10).json()
             videos = res.get('videos',[])
-            
-            # FIX FOR THE EMPTY SEQUENCE ERROR: Safely check if video_files exists and is not empty
             if videos and videos[0].get('video_files'):
                 v_files = videos[0]['video_files']
                 if len(v_files) > 0:
-                    print(f"🎥 Found B-Roll for: '{query}'")
                     return max(v_files, key=lambda x: x.get('width', 0))['link']
-        except Exception as e: continue
-    
-    # ULTIMATE HARDCODED FALLBACK (Cinematic Space Dust) to prevent any crashes
+        except: continue
     return "https://videos.pexels.com/video-files/853889/853889-hd_1080_1920_25fps.mp4"
 
-# DSA OPTIMIZATION: Threaded Video Downloading
 def download_video_task(i, keyword, headers):
     v_url = get_best_pexels_video(keyword, headers)
     with open(f"v{i}.mp4", 'wb') as f:
@@ -99,7 +93,6 @@ def select_viral_topic(posted_links):
     candidates = []
     boring_words =['knee', 'pain', 'exercise', 'diet', 'health', 'cancer', 'syndrome', 'patient']
     
-    # DSA OPTIMIZATION: Concurrent RSS Fetching
     with concurrent.futures.ThreadPoolExecutor() as executor:
         results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
         for entries in results:
@@ -112,7 +105,7 @@ def select_viral_topic(posted_links):
     candidates = candidates[:20]
 
     titles_text = "\n".join([f"{i}: {c['title']}" for i, c in enumerate(candidates)])
-    prompt = f"You are a viral YouTube Shorts producer. Pick the ONE most shocking, mind-blowing headline for a young audience. Return ONLY the integer number:\n\n{titles_text}"
+    prompt = f"Pick the ONE most shocking, mind-blowing headline for a YouTube Short. Return ONLY the integer number:\n\n{titles_text}"
     
     try:
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
@@ -121,24 +114,22 @@ def select_viral_topic(posted_links):
         return candidates[idx] if 0 <= idx < len(candidates) else candidates[0]
     except: return candidates[0]
 
-# --- 5. THE HIGH-PERFORMANCE JOB ---
+# --- 5. THE BULLETPROOF JOB ---
 def job():
-    print(f"🚀 V31.0 LIGHTNING ENGINE: STARTING...")
+    print(f"🚀 V32.0 ANTI-CRASH ENGINE: STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
 
     try:
-        # A. AGGREGATE
         article = select_viral_topic(posted)
         if not article: 
             print("⏭️ No fresh topics found. Idling."); return
         print(f"🌟 THE WINNING TOPIC: {article['title']}")
 
-        # B. GEMINI BRAIN
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         prompt = f"""
         Fact: '{article['title']}'. Summary: '{article['summary']}'
-        Task: Create a 60s viral script with EXACT visual action prompts.
-        RULES: 'kw' MUST be a 2-3 word description of a PHYSICAL ACTION/OBJECT (e.g., 'asteroid hitting', 'glowing DNA'). NO abstract words.
+        Create a 60s viral script.
+        RULES: 'kw' MUST be a 2-3 word physical action (e.g., 'asteroid hitting', 'glowing DNA'). 
         Return ONLY JSON:
         {{
           "header": "3-word shocking title",
@@ -157,67 +148,75 @@ def job():
         raw_json = r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', '')
         data = json.loads(raw_json)
 
-        # C. AUDIO TIMESTAMPS
         full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
         print("🎙️ Generating Voice & Timestamps...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        # D. PARALLEL VIDEO DOWNLOADS (DSA Optimization)
-        print("⚡ Concurrent Threading: Downloading all 6 B-Rolls simultaneously...")
+        # ⚠️ CRITICAL FIX: SYNTHETIC NEURAL FALLBACK
+        if not word_timestamps or len(word_timestamps) == 0:
+            print("⚠️ Microsoft API missed timestamps. Activating Synthetic Sync Math...")
+            words = full_speech.split()
+            total_chars = sum(len(w) for w in words)
+            curr_t = 0
+            for w in words:
+                dur = (len(w) / total_chars) * audio.duration
+                word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur})
+                curr_t += dur
+
+        print("⚡ Concurrent Threading: Downloading 6 B-Rolls...")
         headers = {"Authorization": PEXELS_KEY}
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-            futures = [executor.submit(download_video_task, i, scene['kw'], headers) for i, scene in enumerate(data['scenes'])]
-            concurrent.futures.wait(futures) # Wait for all downloads to finish in parallel
+            futures =[executor.submit(download_video_task, i, scene['kw'], headers) for i, scene in enumerate(data['scenes'])]
+            concurrent.futures.wait(futures)
 
-        # E. VIDEO ASSEMBLY & SYNC
         video_clips =[]
-        words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         current_word_idx = 0
         
         for i, scene in enumerate(data['scenes']):
-            num_words = words_per_scene[i]
-            if current_word_idx < len(word_timestamps):
-                scene_start = word_timestamps[current_word_idx]['start']
-                
-                if i == len(data['scenes']) - 1:
-                    scene_dur = audio.duration - scene_start
-                else:
-                    next_start_idx = min(current_word_idx + num_words, len(word_timestamps) - 1)
-                    scene_dur = word_timestamps[next_start_idx]['start'] - scene_start
-                
-                current_word_idx += num_words
-                
+            num_words = len(clean_text(scene['text']).split())
+            if current_word_idx >= len(word_timestamps): break # Safety check
+            
+            scene_start = word_timestamps[current_word_idx]['start']
+            
+            if i == len(data['scenes']) - 1:
+                scene_dur = audio.duration - scene_start
+            else:
+                next_start_idx = min(current_word_idx + num_words, len(word_timestamps) - 1)
+                scene_dur = max(0.5, word_timestamps[next_start_idx]['start'] - scene_start)
+            
+            current_word_idx += num_words
+            
+            try:
                 v_clip = VideoFileClip(f"v{i}.mp4").without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(scene_dur).crossfadein(0.4)
                 v_clip = v_clip.fx(vfx.colorx, 0.60) 
                 video_clips.append(v_clip)
+            except Exception as e: print(f"⚠️ Skipped bad video frame v{i}: {e}")
 
+        if not video_clips: raise ValueError("Critical Engine Failure: No video clips were able to render.")
         bg_video = concatenate_videoclips(video_clips, method="compose")
 
-        # F. KINETIC TEXT
         subs =[]
         for i in range(0, len(word_timestamps), 2):
             chunk = word_timestamps[i:i+2]
             chunk_text = " ".join([w['word'] for w in chunk])
             start_t = chunk[0]['start']
-            duration = (chunk[-1]['end'] - start_t) if i + 2 >= len(word_timestamps) else (word_timestamps[i+2]['start'] - start_t)
+            duration = max(0.1, (chunk[-1]['end'] - start_t) if i + 2 >= len(word_timestamps) else (word_timestamps[i+2]['start'] - start_t))
+            
             s = safe_text_clip(chunk_text, 105, 'white', duration, ('center', 1300))
             subs.append(s.set_start(start_t))
         
         h_txt = " ".join(data['header']) if isinstance(data['header'], list) else data['header']
         header_clip = safe_text_clip(h_txt, 110, '#FFD700', audio.duration, ('center', 500))
 
-        # G. RENDER WITH MULTI-CORE OPTIMIZATION
         m_files =[f for f in os.listdir("music") if f.endswith(".mp3")]
         bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06)
         
         final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print(f"🎬 Multi-Core Rendering final.mp4...")
-        # DSA OPTIMIZATION: Multi-threading for FFMPEG encoding
         threads_count = os.cpu_count() or 4
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="12000k", threads=threads_count, preset="ultrafast")
 
-        # H. UPLOAD
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
         
         cl = Client()
