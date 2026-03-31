@@ -26,11 +26,13 @@ INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
 
 SCIENCE_FEEDS =[
+    "https://bigthink.com/feed/",
+    "https://www.iflscience.com/rss",
+    "https://www.sciencealert.com/feed"
+    "https://www.quantamagazine.org/feed/",
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
     "https://phys.org/rss-feed/",
-    "https://www.space.com/feeds/all",
-    "https://bigthink.com/feed/"
-]
+    
 
 def clean_text(text):
     if not text: return ""
