@@ -3,6 +3,8 @@ feedparser
 Pillow
 moviepy
 instagrapi
-edge-tts
-gTTS
-schedule
+edge_tts
+asyncio
+re
+google-api-python-client
+google-auth-oauthlib
