@@ -35,7 +35,7 @@ SCIENCE_FEEDS =[
     "https://www.iflscience.com/rss"
 ]
 
-# --- 2. LINGUISTIC & SYNC UTILS ---
+# --- 2. UTILS ---
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
@@ -44,7 +44,6 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_perfect_sync_audio(text):
-    # 15% rate is the gold standard for educational retention
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+15%", pitch="-1Hz")
     word_timestamps = []
     with open("voice.mp3", "wb") as file:
@@ -66,7 +65,7 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=800):
         ).set_duration(duration).set_position(pos)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. HYBRID ASSET ENGINE ---
+# --- 3. ASSET FETCHERS ---
 def generate_ai_image(prompt, filename):
     print(f"🎨 Art Directing AI: '{prompt[:40]}...'")
     style = "Cinematic IMAX documentary shot, hyper-realistic, 8k, scientific concept, dark moody lighting, "
@@ -106,7 +105,7 @@ def upload_to_youtube(video_path, title, description):
 
 # --- 4. THE VIRAL CURATOR ---
 def select_viral_topic(posted_links):
-    print("📡 Scouring global journals for the ultimate topic...")
+    print("📡 Scouring global journals...")
     candidates = []
     for url in SCIENCE_FEEDS:
         try:
@@ -117,19 +116,21 @@ def select_viral_topic(posted_links):
         except: continue
     if not candidates: return None
     random.shuffle(candidates)
+    
     titles = "\n".join([f"{i}: {clean_text(c['title'])}" for i, c in enumerate(candidates[:15])])
-    prompt = f"Pick the ONE most mind-blowing Space/Physics headline for students. Return ONLY the number:\n{titles}"
+    prompt = f"Pick the ONE most mind-blowing science headline. Return ONLY the number:\n{titles}"
+    
+    # Try Flash first for the selection too (higher limit)
     try:
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}", json={"contents": [{"parts":[{"text": prompt}]}]}).json()
-        if 'candidates' in r:
-            idx = int(re.search(r'\d+', r['candidates'][0]['content']['parts'][0]['text']).group())
-            return candidates[idx]
-    except: pass
-    return candidates[0]
+        g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+        r = requests.post(g_url, json={"contents": [{"parts":[{"text": prompt}]}]}).json()
+        idx = int(re.search(r'\d+', r['candidates'][0]['content']['parts'][0]['text']).group())
+        return candidates[idx]
+    except: return candidates[0]
 
 # --- 5. THE MASTER JOB ---
 def job():
-    print(f"🚀 V39.0 DOCUMENTARY ENGINE STARTING...")
+    print(f"🚀 V40.0 FLASH-STABLE ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -137,12 +138,14 @@ def job():
         if not article: return
         print(f"🌟 TOPIC: {article['title']}")
 
-        # A. ROBUST GEMINI CALL
-        g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+        # A. SMART MODEL SELECTION (Uses Flash to avoid Quota issues)
+        models_to_try = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash"]
+        data = None
+        
         prompt = f"""
-        Article: '{article['title']}' | Info: '{article['summary']}'
-        Task: 60s viral documentary script (150 words). 
-        Rules: 1. Explain Like I'm 15 (Simple analogies). 2. Hook -> Mechanism -> Revelation.
+        Fact: '{article['title']}' | Info: '{article['summary']}'
+        Task: Create a 60s viral documentary script (145 words). 
+        Rules: 1. Explain Like I'm 15. 2. Mystery Hook -> Revelation.
         Return ONLY JSON:
         {{
           "header": "3-word title",
@@ -156,25 +159,31 @@ def job():
           "caption": "Viral educational caption"
         }}
         """
-        payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings": [{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
         
-        try:
-            r = requests.post(g_url, json=payload).json()
-            if 'candidates' in r:
-                data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
-            else: raise ValueError("Safety Block")
-        except:
-            print("⚠️ AI Blocked. Activating Ironclad Fallback.")
+        for m_name in models_to_try:
+            print(f"🧠 Trying Model: {m_name}...")
+            g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
+            payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings": [{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
+            
+            try:
+                r = requests.post(g_url, json=payload).json()
+                if 'candidates' in r:
+                    data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
+                    print(f"✅ Success with {m_name}")
+                    break
+            except: continue
+        
+        if not data:
+            print("⚠️ All AI Models Quota-Full. Using Hard Fallback.")
             h_words = article['title'].split()[:3]
-            data = {"header": " ".join(h_words), "scenes": [{"text": f"Have you heard the latest about {article['title']}?", "use_ai": False, "kw": "space galaxy"}, {"text": "This discovery is rewriting everything we thought we knew about our universe.", "use_ai": True, "kw": "nebula explosion cinematic"}, {"text": "Scientists are working around the clock to understand these bizarre new signals.", "use_ai": False, "kw": "scientist telescope"}, {"text": "It proves that the cosmos is much more active than it looks from Earth.", "use_ai": True, "kw": "black hole gravity"}, {"text": "Follow for your daily dose of mind-blowing science.", "use_ai": False, "kw": "futuristic technology"}], "caption": f"Unbelievable! 🤯\n\n{article['title']}\n\n#science #space"}
+            data = {"header": " ".join(h_words), "scenes": [{"text": f"Check this out. {article['title']}.", "use_ai": False, "kw": "space galaxy"}, {"text": "This discovery is changing science history.", "use_ai": True, "kw": "nebula explosion cinematic"}, {"text": "Follow for more daily science drops.", "use_ai": False, "kw": "futuristic technology"}], "caption": f"#science #discovery"}
 
-        # B. AUDIO & PERFECT SYNC
+        # B. AUDIO & SYNC
         full_speech = " ... ".join([clean_text(s['text']) for s in data['scenes']])
-        print("🎙️ Neural Syncing...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        # C. HYBRID MOTION ASSEMBLE
+        # C. HYBRID ASSEMBLE
         headers = {"Authorization": PEXELS_KEY}
         media_clips = []
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
@@ -190,7 +199,6 @@ def job():
             clip = None
             if scene.get('use_ai'):
                 if generate_ai_image(scene['kw'], f"m{i}.jpg"):
-                    # 3D PARALLAX EFFECT: Move while zooming
                     clip = ImageClip(f"m{i}.jpg").set_duration(dur).resize(lambda t: 1 + 0.12*t)
                     clip = clip.set_position(lambda t: (int(-70 + 35*t), 'center')) if i % 2 == 0 else clip.set_position(lambda t: (int(0 - 35*t), 'center'))
 
@@ -206,26 +214,18 @@ def job():
             media_clips.append(clip.crossfadein(0.5).fx(vfx.colorx, 0.65))
 
         bg_video = concatenate_videoclips(media_clips, method="compose")
-        
-        # D. STATIC HEADER & SEMANTIC SUBTITLES
         h_txt = " ".join(data['header']) if isinstance(data['header'], list) else data['header']
         header_clip = safe_text_clip(h_txt, 110, '#FFD700', audio.duration, ('center', 550))
-        
-        subs = []
-        for i in range(0, len(word_timestamps), 3): # 3-word chunks
-            chunk = word_timestamps[i:i+3]
-            chunk_txt = " ".join([w['word'] for w in chunk])
-            start_t = chunk[0]['start']
-            end_t = chunk[-1]['end'] if i+3 >= len(word_timestamps) else word_timestamps[i+3]['start']
-            subs.append(safe_text_clip(chunk_txt, 100, 'white', end_t - start_t, ('center', 1250)).set_start(start_t))
+        subs = [safe_text_clip(" ".join([w['word'] for w in word_timestamps[j:j+3]]), 100, 'white', (word_timestamps[j+2]['start'] - word_timestamps[j]['start'] if j+3 < len(word_timestamps) else audio.duration - word_timestamps[j]['start']), ('center', 1250)).set_start(word_timestamps[j]['start']) for j in range(0, len(word_timestamps), 3)]
 
-        # E. MIX & RENDER
+        # D. MIX & RENDER
         bg_m = AudioFileClip(os.path.join("music", random.choice([f for f in os.listdir("music") if f.endswith(".mp3")]))).fx(vfx.loop, duration=audio.duration).volumex(0.06)
         final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="14000k", threads=os.cpu_count() or 4, preset="ultrafast")
+        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="12000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
-        # F. UPLOADS
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
+        
+        # E. UPLOADS
         cl = Client()
         if os.path.exists("session.json"): cl.load_settings("session.json")
         cl.login(INSTA_USER, INSTA_PASS)
@@ -234,7 +234,7 @@ def job():
         upload_to_youtube("final.mp4", h_txt, data['caption'])
 
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
-        print("✅ SUCCESS: Pro Documentary Live!")
+        print("✅ SUCCESS: Model Swap Completed!")
 
     except Exception as e:
         print(f"❌ Error: {e}")
