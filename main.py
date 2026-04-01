@@ -24,13 +24,14 @@ GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "Montserrat-Bold.ttf" # FOR AUDI STYLE, USE A VERY BOLD FONT
+FONT_FILE = "Montserrat-Bold.ttf" # Must be a thick, bold font
 
 SCIENCE_FEEDS =[
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+    "https://www.quantamagazine.org/feed/",
     "https://phys.org/rss-feed/",
-    "https://www.space.com/feeds/all",
-    "https://bigthink.com/feed/"
+    "https://bigthink.com/feed/",
+    "https://www.sciencealert.com/feed"
 ]
 
 # --- 2. LINGUISTIC & EXACT 1-WORD SYNC UTILS ---
@@ -55,37 +56,31 @@ async def generate_perfect_sync_audio(text):
     except: pass
     return word_timestamps
 
-def kinetic_text_clip(txt, clr, duration, pos='center'):
+def kinetic_text_clip(txt, fsize, clr, duration, pos='center'):
     """Generates the MASSIVE, centered 1-word pop style"""
     clean_txt = clean_text(txt)
-    if not clean_txt: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
+    if not clean_txt or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
         return TextClip(
-            clean_txt.upper(), 
-            fontsize=140, # Massive size like the Audi video
-            color=clr, 
-            font=FONT_FILE, 
-            stroke_color='black', 
-            stroke_width=10, # Extra thick outline to pop off the background
-            method='caption', 
-            size=(950, None)
+            clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
+            stroke_color='black', stroke_width=10, method='caption', size=(950, None)
         ).set_duration(duration).set_position(pos)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
 # --- 3. RAPID B-ROLL ENGINE (HARD CUTS) ---
 def get_best_pexels_video(keyword, headers):
-    search_queries = [keyword, " ".join(keyword.split()[:2]), "science lab", "space galaxy"]
+    search_queries =[keyword, " ".join(keyword.split()[:2]), "science lab", "space galaxy"]
     for query in search_queries:
         if not query.strip(): continue
         try:
             res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=1&orientation=portrait", headers=headers, timeout=10).json()
-            videos = res.get('videos', [])
+            videos = res.get('videos',[])
             if videos and len(videos) > 0:
                 files = videos[0].get('video_files',[])
                 if files and len(files) > 0:
                     return max(files, key=lambda x: x.get('width', 0))['link']
         except: continue
-    return None
+    return "https://videos.pexels.com/video-files/853889/853889-hd_1080_1920_25fps.mp4"
 
 def download_media_task(i, keyword, headers):
     v_url = get_best_pexels_video(keyword, headers)
@@ -99,6 +94,7 @@ def download_media_task(i, keyword, headers):
 def upload_to_youtube(video_path, title, description):
     if not os.path.exists("youtube_token.json"): return
     try:
+        print("📺 Uploading to YouTube Shorts...")
         creds = Credentials.from_authorized_user_file('youtube_token.json')
         youtube = build('youtube', 'v3', credentials=creds)
         youtube.videos().insert(part='snippet,status', body={
@@ -132,7 +128,7 @@ def select_viral_topic(posted_links):
 
 # --- 5. THE KINETIC MASTER JOB ---
 def job():
-    print(f"🚀 V50.0 PURE KINETIC ENGINE STARTING...")
+    print(f"🚀 V50.1 PURE KINETIC ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
 
     try:
@@ -140,26 +136,29 @@ def job():
         if not article: return
         print(f"🌟 THE WINNING TOPIC: {article['title']}")
 
-        # A. GEMINI BRAIN (RAPID 8-SCENE HOOK FORMAT)
+        # A. GEMINI BRAIN (RAPID 10-SCENE HOOK FORMAT)
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         prompt = f"""
         Article: '{article['title']}'. Info: '{article['summary']}'
         Task: Create a fast-paced 60s viral script (~140 words).
         Rules: 
         1. Start with a hook: 'Have you ever wondered...' or 'What if I told you...'
-        2. Break the script into 8 RAPID SCENES.
+        2. Break the script into exactly 10 RAPID SCENES.
         3. 'kw' must be a simple physical noun (e.g., 'galaxy', 'scientist', 'laser').
         Return ONLY JSON:
         {{
+          "header": "3-word title",
           "scenes":[
-            {{"text": "Hook sentence.", "kw": "literal noun"}},
-            {{"text": "Fast detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "Conclusion.", "kw": "literal noun"}}
+            {{"text": "Hook sentence.", "kw": "literal keyword"}},
+            {{"text": "Fast detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "More detail.", "kw": "literal keyword"}},
+            {{"text": "Conclusion.", "kw": "literal keyword"}}
           ],
           "caption": "Viral caption #shorts #science"
         }}
@@ -173,11 +172,11 @@ def job():
         except:
             print("⚠️ API Blocked. Using Kinetic Fallback.")
             h_words = article['title'].split()[:3]
-            data = {"scenes":[{"text": f"Have you ever wondered about {h_words[0]}?", "kw": "space galaxy"}, {"text": "Scientists just made a terrifying discovery.", "kw": "scientist lab"}, {"text": "This changes everything we know.", "kw": "nebula explosion"}, {"text": "The data is absolutely mind blowing.", "kw": "computer data"}, {"text": "Make sure you share this.", "kw": "earth space"}, {"text": "Subscribe for more secrets.", "kw": "futuristic technology"}], "caption": f"Mind blowing! 🤯\n\n{article['title']}\n\n#science #space"}
+            data = {"header": " ".join(h_words), "scenes": [{"text": f"Have you ever wondered about {h_words[0]}?", "kw": "space galaxy"}, {"text": "Scientists just made a terrifying discovery.", "kw": "scientist lab"}, {"text": "This changes everything we know.", "kw": "nebula explosion"}, {"text": "The data is absolutely mind blowing.", "kw": "computer data"}, {"text": "Make sure you share this.", "kw": "earth space"}, {"text": "Subscribe for more secrets.", "kw": "futuristic technology"}], "caption": f"Mind blowing! 🤯\n\n{article['title']}\n\n#science #space"}
 
         # B. AUDIO & 1-WORD SYNC
         full_speech = " ".join([clean_text(s['text']) for s in data['scenes']])
-        print("🎙️ Generating High-Speed Voice & Timestamps...")
+        print("🎙️ Generating High-Speed Neural Voice & Timestamps...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
@@ -187,11 +186,11 @@ def job():
                 d = (len(w) / total_c) * audio.duration
                 word_timestamps.append({"word": w, "start": curr, "end": curr + d}); curr += d
 
-        # C. PARALLEL VIDEO DOWNLOADS
+        # C. PARALLEL VIDEO DOWNLOADS (HARD CUTS)
         print("⚡ Concurrent Threading: Downloading Rapid B-Rolls...")
         headers = {"Authorization": PEXELS_KEY}
         media_results = [None] * len(data['scenes'])
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
             futures = {executor.submit(download_media_task, i, scene['kw'], headers): i for i, scene in enumerate(data['scenes'])}
             for future in concurrent.futures.as_completed(futures):
                 idx, success, filename = future.result()
@@ -210,7 +209,7 @@ def job():
             curr_idx += num_w
             
             if filename and os.path.exists(filename):
-                # NO CROSSFADE! Hard cuts only like the Audi video.
+                # NO CROSSFADE! Hard cuts only.
                 v_clip = VideoFileClip(filename).without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(dur)
                 # Heavy darkening (0.35) so the yellow text explodes off the screen
                 v_clip = v_clip.fx(vfx.colorx, 0.35) 
@@ -220,31 +219,29 @@ def job():
 
         bg_video = concatenate_videoclips(media_clips, method="compose")
         
-        # E. THE AUDI-STYLE 1-WORD POP ENGINE
+        # E. THE AUDI-STYLE 1-WORD POP ENGINE (FIXED FUNCTION CALL)
         subs =[]
-        filler_words =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR']
+        filler_words =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF']
         
         for idx, w_info in enumerate(word_timestamps):
             word = w_info['word'].upper()
             start_t = w_info['start']
             
-            # Stretch word duration slightly to the next word so there's no black flicker
             if idx + 1 < len(word_timestamps):
                 dur = word_timestamps[idx+1]['start'] - start_t
             else:
                 dur = audio.duration - start_t
 
-            # HIGHLIGHT LOGIC: Fillers are white, Important words are Bright Yellow
             clr = 'white' if word in filler_words else '#FFD700' 
             
-            # Text dead center, MASSIVE font, popping in slightly
-            s = safe_text_clip(word, 140, clr, dur, 'center')
+            # FIXED: Calls kinetic_text_clip with massive 140 font
+            s = kinetic_text_clip(word, 140, clr, dur, 'center')
             s = s.set_start(start_t).resize(lambda t: 1 + 0.05*t) 
             subs.append(s)
 
         # F. MIX & RENDER
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.10) # Louder music
+        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.12)
         
         final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print("🎬 Rendering Kinetic Fast-Cut Video...")
@@ -252,9 +249,7 @@ def job():
 
         # G. DUAL UPLOAD
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
-        
-        # We construct a title from the first 4 words since the header array is gone
-        title_str = " ".join(clean_text(data['scenes'][0]['text']).split()[:4]) + "..."
+        title_str = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
         
         try:
             cl = Client()
