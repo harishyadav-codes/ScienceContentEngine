@@ -1,7 +1,8 @@
 import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, urllib.parse
+import concurrent.futures
 from io import BytesIO
 
-# --- 1. CORE REPAIRS ---
+# --- 1. CORE REPAIRS & SECURITY ---
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image, ImageEnhance, ImageFilter
@@ -45,13 +46,15 @@ def clean_text(text):
 async def generate_perfect_sync_audio(text):
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+15%", pitch="-1Hz")
     word_timestamps =[]
-    with open("voice.mp3", "wb") as file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio": file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_sec = chunk["offset"] / 10000000.0
-                dur_sec = chunk["duration"] / 10000000.0
-                word_timestamps.append({"word": chunk["text"], "start": start_sec, "end": start_sec + dur_sec})
+    try:
+        with open("voice.mp3", "wb") as file:
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio": file.write(chunk["data"])
+                elif chunk["type"] == "WordBoundary":
+                    start_sec = chunk["offset"] / 10000000.0
+                    dur_sec = chunk["duration"] / 10000000.0
+                    word_timestamps.append({"word": chunk["text"], "start": start_sec, "end": start_sec + dur_sec})
+    except: pass
     return word_timestamps
 
 def safe_text_clip(txt, fsize, clr, duration, pos, width=800):
@@ -64,14 +67,14 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=800):
         ).set_duration(duration).set_position(pos)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. HYBRID ASSET ENGINE ---
+# --- 3. HYBRID ASSET ENGINE (WITH DSA PARALLEL FIX) ---
 def generate_ai_image(prompt, filename):
     print(f"🎨 Generating AI Image: {prompt[:40]}...")
     style = "Cinematic IMAX documentary shot, hyper-realistic, 8k, scientific concept, dark moody lighting, "
     safe_prompt = urllib.parse.quote(style + prompt)
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1400&height=2200&nologo=true"
     try:
-        res = requests.get(url, timeout=25)
+        res = requests.get(url, timeout=20)
         if res.status_code == 200:
             with open(filename, 'wb') as f: f.write(res.content)
             return True
@@ -79,7 +82,7 @@ def generate_ai_image(prompt, filename):
     return False
 
 def get_best_pexels_video(keyword, headers):
-    search_queries = [keyword, " ".join(keyword.split()[:2]), "cosmic space nebula"]
+    search_queries =[keyword, " ".join(keyword.split()[:2]), "cosmic space nebula"]
     for query in search_queries:
         if not query.strip(): continue
         try:
@@ -87,10 +90,25 @@ def get_best_pexels_video(keyword, headers):
             v_list = res.get('videos',[])
             if v_list and len(v_list) > 0:
                 files = v_list[0].get('video_files',[])
-                if files:
+                # DSA SAFE-MAX FIX: Explicitly check sequence length
+                if files and len(files) > 0:
                     return max(files, key=lambda x: x.get('width', 0))['link']
-        except: pass
+        except: continue
     return None
+
+def download_media_task(i, scene, headers):
+    """DSA: Thread Worker to download assets in parallel O(1) Time"""
+    if scene.get('use_ai'):
+        if generate_ai_image(scene['kw'], f"m{i}.jpg"): return (i, "img", f"m{i}.jpg")
+    v_url = get_best_pexels_video(scene['kw'], headers)
+    if v_url:
+        try:
+            with open(f"m{i}.mp4", 'wb') as f: f.write(requests.get(v_url, timeout=20).content)
+            return (i, "vid", f"m{i}.mp4")
+        except: pass
+    # Ultimate Fallback
+    generate_ai_image(f"cinematic {scene['kw']} space", f"m{i}.jpg")
+    return (i, "img", f"m{i}.jpg")
 
 def upload_to_youtube(video_path, title, description):
     if not os.path.exists("youtube_token.json"): return
@@ -122,7 +140,7 @@ def select_viral_topic(posted_links):
 
 # --- 5. THE MASTER JOB ---
 def job():
-    print(f"🚀 V45.0 SUPER-INTELLIGENCE ENGINE STARTING...")
+    print(f"🚀 V46.0 DSA-LIGHTNING ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
 
     try:
@@ -130,16 +148,8 @@ def job():
         if not article: return
         print(f"🌟 TOPIC: {article['title']}")
 
-        # A. CASCADING GEMINI MODELS (Highest Priority First)
-        models_to_try =[
-            "gemini-3.1-pro-preview",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-3-pro-preview",
-            "gemini-3-flash-preview",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash"
-        ]
-        
+        # A. CASCADING AI BRAIN
+        models_to_try =["gemini-3.1-pro-preview", "gemini-3.1-flash-lite-preview", "gemini-3-pro-preview", "gemini-2.5-flash"]
         data = None
         prompt = f"""
         Article: '{article['title']}' | Info: '{article['summary']}'
@@ -159,40 +169,21 @@ def job():
         }}
         """
         
-        # Try models in order of intelligence down to availability
-        for model_name in models_to_try:
-            print(f"🧠 Connecting to Model: {model_name}...")
-            g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_KEY}"
-            payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
-            
+        for m_name in models_to_try:
+            print(f"🧠 Connecting to Model: {m_name}...")
+            g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
             try:
-                r = requests.post(g_url, json=payload, timeout=20).json()
+                r = requests.post(g_url, json={"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}, timeout=20).json()
                 if 'candidates' in r:
-                    raw_json = r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', '')
-                    data = json.loads(raw_json)
-                    print(f"✅ Success! Brain active using {model_name}.")
+                    data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
+                    print(f"✅ Brain active using {m_name}.")
                     break
-                else:
-                    print(f"⚠️ {model_name} returned no candidates or safety blocked. Dropping down...")
-            except Exception as e: 
-                print(f"⚠️ {model_name} API fail/timeout. Dropping down...")
-                continue
+            except: continue
                 
-        # IRONCLAD FALLBACK IF ALL MODELS FAIL/EXCEED QUOTA
         if not data:
-            print("⚠️ All AI Models Quota-Full. Using Hard Fallback.")
+            print("⚠️ All AI Models Failed. Using Hard Fallback.")
             h_words = article['title'].split()[:3]
-            data = {
-                "header": " ".join(h_words),
-                "scenes": [
-                    {"text": f"Did you know about this? {article['title']}.", "use_ai": False, "kw": "space galaxy"},
-                    {"text": "This discovery is completely changing science history.", "use_ai": True, "kw": "nebula explosion cinematic"},
-                    {"text": "Scientists are stunned by the latest data.", "use_ai": False, "kw": "scientist telescope"},
-                    {"text": "It proves the cosmos is much more active than it looks.", "use_ai": True, "kw": "black hole gravity"},
-                    {"text": "Follow for more daily science drops.", "use_ai": False, "kw": "futuristic technology"}
-                ],
-                "caption": f"Mind blowing! 🤯\n\n{article['title']}\n\n#science #space #discovery"
-            }
+            data = {"header": " ".join(h_words), "scenes":[{"text": f"Did you know about this? {article['title']}.", "use_ai": False, "kw": "space galaxy"}, {"text": "This discovery is completely changing science history.", "use_ai": True, "kw": "nebula explosion cinematic"}, {"text": "Scientists are stunned by the latest data.", "use_ai": False, "kw": "scientist telescope"}, {"text": "Follow for more daily science drops.", "use_ai": False, "kw": "futuristic technology"}], "caption": f"Mind blowing! 🤯\n\n{article['title']}\n\n#science #space #discovery"}
 
         # B. AUDIO & PERFECT SYNC
         full_speech = " ... ".join([clean_text(s['text']) for s in data['scenes']])
@@ -200,42 +191,52 @@ def job():
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        # C. HYBRID MOTION ASSEMBLE
+        # Synthetic Fallback if TTS misses timestamps
+        if not word_timestamps or len(word_timestamps) == 0:
+            print("⚠️ Microsoft API missed timestamps. Activating Synthetic Math...")
+            words = full_speech.replace("...", "").split()
+            total_chars = sum(len(w) for w in words)
+            curr = 0
+            for w in words:
+                dur = (len(w) / total_chars) * audio.duration
+                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
+                curr += dur
+
+        # C. DSA PARALLEL FETCHING
+        print("⚡ Concurrent Threading: Downloading Assets in Parallel...")
         headers = {"Authorization": PEXELS_KEY}
-        media_clips = []
+        media_results = [None] * len(data['scenes'])
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+            futures = {executor.submit(download_media_task, i, scene, headers): i for i, scene in enumerate(data['scenes'])}
+            for future in concurrent.futures.as_completed(futures):
+                idx, m_type, filename = future.result()
+                media_results[idx] = (m_type, filename)
+
+        # D. MOTION ASSEMBLE
+        media_clips =[]
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         curr_idx = 0
         
-        for i, scene in enumerate(data['scenes']):
+        for i, (m_type, filename) in enumerate(media_results):
             num_w = words_per_scene[i]
             if curr_idx >= len(word_timestamps): break
             start_t = word_timestamps[curr_idx]['start']
             dur = audio.duration - start_t if i == len(data['scenes'])-1 else max(0.5, word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start'] - start_t)
             curr_idx += num_w
             
-            clip = None
-            if scene.get('use_ai'):
-                if generate_ai_image(scene['kw'], f"m{i}.jpg"):
-                    clip = ImageClip(f"m{i}.jpg").set_duration(dur).resize(lambda t: 1 + 0.12*t)
-                    clip = clip.set_position(lambda t: (int(-70 + 35*t), 'center')) if i % 2 == 0 else clip.set_position(lambda t: (int(0 - 35*t), 'center'))
-
-            if not clip:
-                v_url = get_best_pexels_video(scene['kw'], headers)
-                if v_url:
-                    with open(f"m{i}.mp4", 'wb') as f: f.write(requests.get(v_url, timeout=20).content)
-                    clip = VideoFileClip(f"m{i}.mp4").without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(dur)
-                else:
-                    generate_ai_image(f"cinematic {scene['kw']} space", f"m{i}.jpg")
-                    clip = ImageClip(f"m{i}.jpg").set_duration(dur).resize(lambda t: 1 + 0.08*t)
+            if m_type == "img":
+                clip = ImageClip(filename).set_duration(dur).resize(lambda t: 1 + 0.12*t)
+                clip = clip.set_position(lambda t: (int(-70 + 35*t), 'center')) if i % 2 == 0 else clip.set_position(lambda t: (int(0 - 35*t), 'center'))
+            else:
+                clip = VideoFileClip(filename).without_audio().resize(height=1920).crop(x_center=540, width=1080).set_duration(dur)
 
             media_clips.append(clip.crossfadein(0.5).fx(vfx.colorx, 0.65))
 
         bg_video = concatenate_videoclips(media_clips, method="compose")
         
-        # D. STATIC HEADER & SEMANTIC SUBTITLES
+        # E. STATIC HEADER & SEMANTIC SUBTITLES
         h_txt = " ".join(data['header']) if isinstance(data['header'], list) else data['header']
-        
-        # Header Safe-Zone Rendering (Y=500)
         create_static_header(h_txt, "header.png")
         header_clip = ImageClip("header.png").set_duration(audio.duration).set_position('center')
         
@@ -247,15 +248,16 @@ def job():
             end_t = chunk[-1]['end'] if i+3 >= len(word_timestamps) else word_timestamps[i+3]['start']
             subs.append(safe_text_clip(chunk_txt, 100, 'white', end_t - start_t, ('center', 1250)).set_start(start_t))
 
-        # E. MIX & RENDER
-        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
+        # F. MIX & MULTI-CORE RENDER
+        m_files =[f for f in os.listdir("music") if f.endswith(".mp3")]
         bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06)
         
         final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print("🎬 Multi-Core Rendering final.mp4...")
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="14000k", threads=os.cpu_count() or 4, preset="ultrafast")
+        threads_count = os.cpu_count() or 4
+        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="14000k", threads=threads_count, preset="ultrafast")
 
-        # F. UPLOADS
+        # G. UPLOADS
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
         cl = Client()
         if os.path.exists("session.json"): cl.load_settings("session.json")
