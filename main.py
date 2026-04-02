@@ -1,6 +1,6 @@
 import requests, json, feedparser, os, random, asyncio, edge_tts, re, platform, time
 import concurrent.futures
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip
+from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
@@ -8,6 +8,7 @@ from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 from PIL import Image
 
+# ---------- FIX PIL ANTIALIAS ----------
 if not hasattr(Image, "ANTIALIAS"):
     Image.ANTIALIAS = Image.Resampling.LANCZOS
 
@@ -19,7 +20,6 @@ GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "Montserrat-Bold.ttf"
 
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
@@ -66,19 +66,26 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split())
 
+# ---------- LEARNING ----------
+def get_best_hooks():
+    try:
+        with open("data.json", "r") as f:
+            data = [json.loads(line) for line in f]
+    except:
+        return []
+
+    data = [d for d in data if d.get("views")]
+    data = sorted(data, key=lambda x: x["views"], reverse=True)[:3]
+
+    return [d["title"] for d in data]
+
 # ---------- AUDIO ----------
 async def generate_audio(text):
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural")
-    timestamps = []
     with open("voice.mp3", "wb") as f:
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start = chunk["offset"] / 1e7
-                end = start + chunk["duration"] / 1e7
-                timestamps.append({"word": chunk["text"], "start": start, "end": end})
-    return timestamps
 
 # ---------- PEXELS ----------
 def get_video(keyword):
@@ -118,15 +125,23 @@ def select_topic():
     return random.choice(items) if items else None
 
 def generate_script(article):
+    best_hooks = get_best_hooks()
+
     prompt = f"""
-    Create a viral 60s script.
+    Create a viral short video script.
 
     RULES:
-    - First sentence must be shocking (hook)
-    - Max 10 words per sentence
-    - Simple language
-    - Return JSON with:
-        header, scenes(text, kw), caption
+    - Maximum 5 scenes only
+    - Each sentence max 10 words
+    - First sentence must be shocking
+    - Total video length under 60 seconds
+
+    Use style similar to:
+    {best_hooks}
+
+    Return JSON:
+    header, scenes(text, kw), caption
+
     Topic: {article.title}
     """
 
@@ -144,15 +159,14 @@ def job():
 
     article = select_topic()
     if not article:
-        log("❌ No article")
         return
 
     data = generate_script(article)
-    if not data:
+    if not data or "scenes" not in data:
         return
 
     speech = " ".join([clean_text(s['text']) for s in data['scenes']])
-    timestamps = asyncio.run(generate_audio(speech))
+    asyncio.run(generate_audio(speech))
     audio = AudioFileClip("voice.mp3")
 
     # Download videos
@@ -161,36 +175,43 @@ def job():
         concurrent.futures.wait(futures)
 
     clips = []
-    for i, scene in enumerate(data['scenes']):
+    for i in range(len(data['scenes'])):
         path = os.path.join(TEMP_DIR, f"v{i}.mp4")
         if not os.path.exists(path):
             continue
-        clip = VideoFileClip(path).without_audio().resize(height=1920)
+
+        clip = VideoFileClip(path).subclip(0, 3)  # 🔥 LIMIT LENGTH
+        clip = clip.without_audio().resize(height=1920)
         clip = clip.crop(x_center=clip.w/2, width=1080)
         clips.append(clip)
 
-    if not clips:
-        log("❌ No clips")
+    if len(clips) < 2:
+        log("❌ Not enough clips")
         return
 
     video = concatenate_videoclips(clips).set_audio(audio)
     video.write_videofile("final.mp4", fps=24)
 
-    # ---------- SAVE DATA (ANALYTICS) ----------
+    # ---------- SAVE DATA ----------
+    record = {
+        "title": data.get('header'),
+        "caption": data.get('caption'),
+        "topic": article.title,
+        "time": time.time(),
+        "views": None
+    }
+
     with open("data.json", "a", encoding="utf-8") as f:
-        record = {
-            "title": data.get('header'),
-            "caption": data.get('caption'),
-            "time": time.time()
-        }
         f.write(json.dumps(record) + "\n")
+
+    log(f"DATA SAVED: {record}")
 
     # ---------- INSTAGRAM ----------
     try:
         cl = Client()
         time.sleep(random.randint(5,15))
         cl.login(INSTA_USER, INSTA_PASS)
-        cl.clip_upload("final.mp4", caption=data['caption'])
+        cl.clip_upload("final.mp4", caption=data.get('caption', 'Follow for more 🔥'))
         log("✅ Instagram uploaded")
     except Exception as e:
         log(f"IG error: {e}")
@@ -202,13 +223,22 @@ def job():
             youtube = build('youtube','v3',credentials=creds)
             youtube.videos().insert(
                 part='snippet,status',
-                body={'snippet':{'title':data['header']},'status':{'privacyStatus':'public'}},
+                body={'snippet':{'title':data.get('header','Short Video')},'status':{'privacyStatus':'public'}},
                 media_body=MediaFileUpload("final.mp4")
             ).execute()
             log("✅ YouTube uploaded")
     except Exception as e:
         log(f"YT error: {e}")
 
+    # ---------- CLEANUP ----------
+    for f in os.listdir(TEMP_DIR):
+        try:
+            os.remove(os.path.join(TEMP_DIR, f))
+        except:
+            pass
+
+    for c in clips:
+        c.close()
     video.close()
     audio.close()
 
