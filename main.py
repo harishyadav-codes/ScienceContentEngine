@@ -238,9 +238,48 @@ def job():
     final_video = CompositeVideoClip([bg_video] + subs, size=(1080, 1920)).set_audio(final_audio)
     threads_count = os.cpu_count() or 4
     final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
+    # ... (previous code)
+    final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
     
+    # --- MISSING INSTAGRAM UPLOAD BLOCK START ---
+    print("📸 Extracting thumbnail...")
+    # Grabs a frame at the 1-second mark to use as the reel cover
+    Image.fromarray(final_video.get_frame(1.0)).convert("RGB").save("cover.jpg")
+    
+    try:
+        if not INSTA_USER or not INSTA_PASS:
+            print("⚠️ Instagram credentials missing. Skipping upload.")
+        else:
+            print("📱 Uploading to Instagram Reels...")
+            from instagrapi import Client
+            cl = Client()
+            
+            # Load session to avoid repeated login blocks from Instagram
+            if os.path.exists("session.json"): 
+                cl.load_settings("session.json")
+                
+            cl.login(INSTA_USER, INSTA_PASS)
+            cl.dump_settings("session.json")
+            
+            # Create an engaging caption using the generated hook title
+            caption = f"{data['hook_title']} 🌌\n\nFollow @DailySciDrop for daily secrets of the universe! 🚀\n\n#science #space #astronomy #facts #documentary"
+            
+            cl.clip_upload(
+                "final.mp4", 
+                caption=caption, 
+                thumbnail="cover.jpg"
+            )
+            print("✅ SUCCESS: Post is Live on Instagram!")
+            
+    except Exception as e:
+        print(f"❌ IG Upload Failed: {e}")
+    # --- MISSING INSTAGRAM UPLOAD BLOCK END ---
+
     cleanup_workspace()
-    print("✅ SUCCESS: Optimized Video Rendered!")
+    print("✅ SUCCESS: Optimized Video Rendered and Pipeline Completed!")
 
 if __name__ == "__main__":
+    job()
+    
+    
     job()
