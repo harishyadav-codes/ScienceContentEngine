@@ -8,6 +8,9 @@ from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 from PIL import Image
 
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.Resampling.LANCZOS
+
 # ---------- CONFIG ----------
 TEMP_DIR = "temp"
 os.makedirs(TEMP_DIR, exist_ok=True)
