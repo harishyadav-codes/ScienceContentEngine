@@ -15,7 +15,6 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 
-# Smart ImageMagick Routing
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
 else:
@@ -43,8 +42,6 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_perfect_sync_audio(text):
-    """Generates ultra-fast neural audio with precise millisecond boundary mapping"""
-    # AndrewNeural at +25% forces the fast-paced, high-retention TikTok style
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+25%", pitch="-1Hz")
     word_timestamps =[]
     try:
@@ -60,7 +57,6 @@ async def generate_perfect_sync_audio(text):
     return word_timestamps
 
 def pop_text_clip(txt, fsize, clr, duration, pos='center'):
-    """Generates the MASSIVE 1-word kinetic pop-in animation"""
     clean_txt = clean_text(txt)
     if not clean_txt or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
@@ -69,7 +65,6 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
             stroke_color='black', stroke_width=10, method='caption', size=(950, None)
         ).set_duration(duration).set_position(pos)
         
-        # POP ANIMATION: Scale from 75% to 100% in the first 0.08 seconds
         pop_speed = 0.08
         start_scale = 0.75
         def pop_anim(t):
@@ -80,24 +75,19 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
 
 # --- 3. AI IMAGE GENERATION (GOOGLE IMAGEN 3) ---
 def generate_ai_image_task(i, prompt):
-    """Uses Google's free Imagen API to generate a bespoke 9:16 cinematic image"""
     print(f"🎨 Generating AI Scene {i+1}...")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key={GEMINI_KEY}"
-    
     enhanced_prompt = f"{prompt}. Hyper-realistic, highly detailed, visually striking, 8k resolution, cinematic lighting, vertical photography."
     payload = {"instances": [{"prompt": enhanced_prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "9:16"}}
     
     try:
         response = requests.post(url, json=payload, timeout=30).json()
-        
         if 'predictions' in response: img_b64 = response['predictions'][0]['bytesBase64Encoded']
         elif 'generatedImages' in response: img_b64 = response['generatedImages'][0]['image']['imageBytes']
         else: raise ValueError("No image data in response")
 
         img_data = base64.b64decode(img_b64)
         img = Image.open(BytesIO(img_data)).convert("RGBA")
-        
-        # Darken image significantly (0.4) so the Pop-Text is extremely legible
         img = ImageEnhance.Brightness(img).enhance(0.4)
         img_path = f"scene_{i}.png"
         img.save(img_path, "PNG")
@@ -106,11 +96,24 @@ def generate_ai_image_task(i, prompt):
         print(f"❌ AI Image Error for scene {i}: {e}")
         return (i, False, None)
 
+def upload_to_youtube(video_path, title, description):
+    if not os.path.exists("youtube_token.json"): return
+    try:
+        print("📺 Uploading to YouTube Shorts...")
+        creds = Credentials.from_authorized_user_file('youtube_token.json')
+        youtube = build('youtube', 'v3', credentials=creds)
+        youtube.videos().insert(part='snippet,status', body={
+            'snippet': {'title': title[:100].upper(), 'description': description + "\n#shorts #science", 'categoryId': '28'},
+            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
+        }, media_body=MediaFileUpload(video_path, chunksize=-1, resumable=True)).execute()
+        print("✅ YouTube Success!")
+    except Exception as e: print(f"❌ YouTube Error: {e}")
+
 # --- 4. THE VIRAL CURATOR ---
 def select_viral_topic(posted_links):
     print("📡 Scouring global journals for the ultimate topic...")
     candidates = []
-    boring_words =['knee', 'pain', 'exercise', 'diet', 'health', 'cancer', 'syndrome']
+    boring_words =['knee', 'pain', 'exercise', 'diet', 'health', 'cancer', 'syndrome', 'dementia']
     for url in SCIENCE_FEEDS:
         try:
             for e in feedparser.parse(url).entries[:4]:
@@ -128,23 +131,9 @@ def select_viral_topic(posted_links):
         return candidates[idx] if 0 <= idx < len(candidates) else candidates[0]
     except: return candidates[0]
 
-# --- 5. DUAL UPLOADER ---
-def upload_to_youtube(video_path, title, description):
-    if not os.path.exists("youtube_token.json"): return
-    try:
-        print("📺 Uploading to YouTube Shorts...")
-        creds = Credentials.from_authorized_user_file('youtube_token.json')
-        youtube = build('youtube', 'v3', credentials=creds)
-        youtube.videos().insert(part='snippet,status', body={
-            'snippet': {'title': title[:100].upper(), 'description': description + "\n#shorts #science", 'categoryId': '28'},
-            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
-        }, media_body=MediaFileUpload(video_path, chunksize=-1, resumable=True)).execute()
-        print("✅ YouTube Success!")
-    except Exception as e: print(f"❌ YouTube Error: {e}")
-
-# --- 6. THE AI-CINEMA MASTER JOB ---
+# --- 5. THE AI-CINEMA MASTER JOB ---
 def job():
-    print(f"🚀 V100.0 CINEMA-AI ARCHITECT STARTING...")
+    print(f"🚀 V101.0 CRASH-PROOF CINEMA ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
 
     try:
@@ -152,16 +141,16 @@ def job():
         if not article: return
         print(f"🌟 WINNING TOPIC: {article['title']}")
 
-        # A. DYNAMIC NARRATIVE ARCHITECT (GEMINI)
+        # A. DYNAMIC NARRATIVE ARCHITECT
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         prompt = f"""
         Article: '{article['title']}'. Info: '{article['summary']}'
-        Task: Create a dynamic script for a 60s viral video.
+        Task: Create a dynamic, highly-dense script for a 60s viral video.
         Rules: 
-        1. DYNAMIC LENGTH: Exactly 8 to 12 sentences based on topic complexity.
+        1. DYNAMIC LENGTH: Exactly 8 to 10 sentences.
         2. PACING: 5th-grade reading level. High-energy. Max 15 words per sentence.
-        3. NARRATIVE ARC: Sentence 1 (Hook) -> Sentences 2-3 (Problem/Mystery) -> Middle (Educational Insight) -> Second to last (Transformation) -> Last (Call to Action).
-        4. VISUAL PROMPT: Write a highly detailed, photorealistic prompt for an AI Image Generator for EACH sentence.
+        3. NARRATIVE ARC: Hook -> Problem -> Educational Insight -> Transformation -> Call to Action.
+        4. VISUAL PROMPT: Write a highly detailed, photorealistic prompt for Google Imagen for EACH sentence.
         Return ONLY JSON:
         {{
           "header": "3-word shocking title",
@@ -172,19 +161,30 @@ def job():
           "caption": "Viral caption #shorts #science"
         }}
         """
-        r = requests.post(g_url, json={"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}, timeout=20).json()
-        data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
+        payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
+        
+        r = requests.post(g_url, json=payload, timeout=20).json()
+        raw_json = r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', '')
+        data = json.loads(raw_json)
 
-        # B. AUDIO & 0.2s BREATHING GAP
-        # Adding periods ensures Edge-TTS adds natural 'breathing gaps' between scenes
+        # B. AUDIO & SYNTHETIC TIMESTAMPS (CRASH FIX)
         full_speech = " ".join([clean_text(s['text']) + "." for s in data['scenes']])
-        print("🎙️ Generating Neural Voice & Extracting Timestamps...")
+        print("🎙️ Generating Neural Voice & Sync Data...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        if not word_timestamps: raise ValueError("TTS failed to return timestamps.")
+        # 🛠️ THE FIX: Synthetic Sync Math if Microsoft drops timestamps
+        if not word_timestamps or len(word_timestamps) == 0:
+            print("⚠️ Microsoft API missed timestamps. Activating Synthetic Sync Math...")
+            words = full_speech.split()
+            total_chars = sum(len(w) for w in words)
+            curr_t = 0
+            for w in words:
+                dur = (len(w) / max(1, total_chars)) * audio.duration
+                word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur})
+                curr_t += dur
 
-        # C. PARALLEL AI IMAGE GENERATION (Imagen 3)
+        # C. PARALLEL AI IMAGE GENERATION
         print(f"⚡ Concurrent Threading: Generating {len(data['scenes'])} Bespoke AI Images...")
         media_results =[None] * len(data['scenes'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
@@ -203,17 +203,22 @@ def job():
             if curr_idx >= len(word_timestamps): break
             
             start_t = word_timestamps[curr_idx]['start']
-            # Duration logic covers the sentence + the natural TTS breathing gap
-            dur = audio.duration - start_t if i == len(data['scenes']) - 1 else word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start'] - start_t
+            
+            if i == len(data['scenes']) - 1:
+                dur = audio.duration - start_t
+            else:
+                next_start = word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start']
+                dur = next_start - start_t
+            
             curr_idx += num_w
             
             if filename and os.path.exists(filename):
-                # Advanced Ken Burns: Alternating Zoom In / Zoom Out
-                img_clip = ImageClip(filename).set_duration(dur).resize(height=1920).crop(x_center=540, width=1080)
+                img_clip = ImageClip(filename).set_duration(dur).resize(height=1920)
+                img_clip = img_clip.crop(x_center=img_clip.w/2, width=1080).fx(vfx.colorx, 0.6)
                 
                 zoom_dir = 1 if i % 2 == 0 else -1
-                if zoom_dir == 1: img_clip = img_clip.resize(lambda t: 1 + 0.03*t) # Slow zoom in
-                else: img_clip = img_clip.resize(lambda t: 1.1 - 0.03*t)           # Slow zoom out
+                if zoom_dir == 1: img_clip = img_clip.resize(lambda t: 1 + 0.03*t)
+                else: img_clip = img_clip.resize(lambda t: 1.1 - 0.03*t)
                 
                 media_clips.append(img_clip.crossfadein(0.3))
             else:
@@ -223,11 +228,10 @@ def job():
         
         # E. THE 2.5s THUMBNAIL HOOK MODULE
         hook_text = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
-        # Massive, thick, static text for the first 2.5 seconds
         hook_clip = TextClip(hook_text.upper(), fontsize=150, color='#FFD700', font=FONT_FILE, stroke_color='black', stroke_width=12, method='caption', size=(950, None))
         hook_clip = hook_clip.set_duration(2.5).set_position(('center', 350)).crossfadeout(0.3)
 
-        # F. KINETIC TEXT (POP-ANIMATION & FILLER HIGHLIGHTING)
+        # F. KINETIC TEXT (POP-ANIMATION)
         subs =[hook_clip]
         FILLER_WORDS =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF']
         
@@ -236,9 +240,8 @@ def job():
             start_t = w_info['start']
             dur = (word_timestamps[idx+1]['start'] - start_t) if idx + 1 < len(word_timestamps) else (audio.duration - start_t)
 
-            # Highlighting Logic: Important words are Yellow and Huge. Fillers are White and slightly smaller.
-            clr = 'white' if word in FILLER_WORDS else '#FFD700'
-            fsize = 120 if word in FILLER_WORDS else 145
+            clr = '#E0E0E0' if word in FILLER_WORDS else 'white'
+            fsize = 130 if word in FILLER_WORDS else 145
             
             s = pop_text_clip(word, fsize, clr, dur, 'center').set_start(start_t)
             subs.append(s)
@@ -249,11 +252,11 @@ def job():
         
         final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print("🎬 Rendering Cinema-AI Architect Video...")
-        # Multi-core ultra-fast render
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
         # H. UPLOAD PIPELINE
         Image.fromarray(final_video.get_frame(1.0)).convert("RGB").save("cover.jpg")
+        title_str = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
         
         try:
             cl = Client()
@@ -264,14 +267,13 @@ def job():
             print("✅ Instagram Success!")
         except Exception as e: print(f"❌ IG Error: {e}")
 
-        upload_to_youtube("final.mp4", hook_text, data['caption'])
+        upload_to_youtube("final.mp4", title_str, data['caption'])
 
-        # I. MEMORY & CLEANUP
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
+        print("✅ SUCCESS: High-Production Reel Live!")
+
         for file in media_results:
             if file and os.path.exists(file): os.remove(file)
-            
-        print("✅ SUCCESS: 100% Automated Faceless Cinema Reel is Live!")
 
     except Exception as e:
         print(f"❌ Fatal Error: {e}")
