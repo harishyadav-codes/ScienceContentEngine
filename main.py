@@ -22,7 +22,7 @@ else:
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-HF_TOKEN = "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"
+HF_TOKEN = os.getenv("os.getenv("HF_TOKEN"))
 FONT_FILE = "Montserrat-Bold.ttf" 
 
 SCIENCE_FEEDS = [
@@ -103,8 +103,18 @@ def create_hook_thumbnail(headline, duration=2.5):
 def generate_ai_image(prompt, filename):
     print(f"🎨 Synthesizing AI Visual via Hugging Face: {prompt[:45]}...")
     
-    # We are using Stable Diffusion XL via Hugging Face's free inference API
-    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
+    # 🚨 UPDATED URL to the new Hugging Face Router
+    API_URL = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
+    
+    # Fetch the token from your environment
+    HF_TOKEN = os.getenv("HF_TOKEN")
+    if not HF_TOKEN:
+        print("❌ ERROR: HF_TOKEN is missing! Please add it to your GitHub Secrets.")
+        # Failsafe placeholder so it doesn't crash
+        img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
+        img.save(filename)
+        return False
+
     headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     
     style = "Cinematic IMAX documentary vertical format, hyper-realistic, 8k resolution, highly detailed, dark moody volumetric lighting. "
@@ -122,7 +132,7 @@ def generate_ai_image(prompt, filename):
                 with open(filename, 'wb') as f: 
                     f.write(res.content)
                 
-                # Crop to 9:16 vertical format (SDXL outputs 1024x1024 by default here)
+                # Crop to 9:16 vertical format (SDXL outputs 1024x1024 by default)
                 img = Image.open(filename)
                 width, height = img.size
                 new_width = height * 9 // 16
@@ -142,7 +152,6 @@ def generate_ai_image(prompt, filename):
     img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
     img.save(filename)
     return False
-
 def download_image_task(i, scene):
     # Added a slight staggered start to avoid hitting the free tier limits instantly
     time.sleep(i * 1.5) 
