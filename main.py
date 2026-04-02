@@ -9,7 +9,6 @@ if not hasattr(PIL.Image, 'ANTIALIAS'):
 from PIL import Image
 
 import ssl
-ssl._create_default_https_context = ssl._create_unverified_context
 from moviepy.editor import (VideoFileClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips,
                             CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip, ImageClip, AudioClip)
 from moviepy.config import change_settings
@@ -22,6 +21,8 @@ else:
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 HF_TOKEN = os.getenv("HF_TOKEN")  
+INSTA_USER = os.getenv("INSTA_USER")
+INSTA_PASS = os.getenv("INSTA_PASS")
 
 # --- DSA OPTIMIZATION: HASH CACHING SYSTEM ---
 # Caches generation assets to prevent redundant O(N) network calls and speed up regeneration
@@ -161,6 +162,8 @@ def job():
     print(f"🚀 SCIDROP VIRAL ENGINE STARTING...")
 
     # A. SCRIPT GENERATION (With Hook & CTA logic)
+    if not GEMINI_KEY:
+    raise ValueError("❌ GEMINI_KEY is missing")
     prompt = f"""
     Create a highly engaging 40s viral documentary script about a fascinating space/science fact.
     Rules:
@@ -180,10 +183,20 @@ def job():
     g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
     r = requests.post(g_url, json={"contents":[{"parts":[{"text": prompt}]}]}, timeout=20).json()
     raw_text = r['candidates'][0]['content']['parts'][0]['text']
-    data = json.loads(re.search(r'\{.*\}', raw_text.strip(), re.DOTALL).group(0))
+    match = re.search(r'\{.*\}', raw_text.strip(), re.DOTALL)
+if not match:
+    raise ValueError("Invalid JSON response from Gemini")
+
+data = json.loads(match.group(0))
 
     # B. PARALLEL GENERATION
+    try:
     audio_results, image_results = asyncio.run(generate_assets_concurrently(data['sentences']))
+except RuntimeError:
+    loop = asyncio.get_event_loop()
+    audio_results, image_results = loop.run_until_complete(
+        generate_assets_concurrently(data['sentences'])
+    )
 
     # C. ASSEMBLY & TIMING
     global_words, audio_clips, scene_durs = [], [], []
@@ -213,7 +226,7 @@ def job():
     
     # 1. Static Hook Header (First 3.5 seconds)
     try:
-        header = TextClip(data['hook_title'].upper(), fontsize=80, color='white', font='Arial-Bold', bg_color='red', size=(900, None), method='caption').set_position(('center', 150)).set_duration(3.5).crossfadeout(0.5)
+        header = TextClip(data['hook_title'].upper(), fontsize=80, color='white', font='Arial-Bold' if platform.system() == "Windows" else 'DejaVu-Sans-Bold', bg_color='red', size=(900, None), method='caption').set_position(('center', 150)).set_duration(3.5).crossfadeout(0.5)
         subs.append(header)
     except: pass
 
@@ -222,7 +235,7 @@ def job():
         dur = max(0.15, w['end'] - w['start'] + 0.1)
         # Bold Yellow Text, thick black stroke
         try:
-            txt_clip = TextClip(w['word'].upper(), fontsize=110, color='yellow', font='Arial-Bold', stroke_color='black', stroke_width=6).set_position(('center', 'center')).set_duration(dur).set_start(w['start'])
+            txt_clip = TextClip(w['word'].upper(), fontsize=110, color='yellow', font='Arial-Bold' if platform.system() == "Windows" else 'DejaVu-Sans-Bold', stroke_color='black', stroke_width=6).set_position(('center', 'center')).set_duration(dur).set_start(w['start'])
             subs.append(txt_clip)
         except: pass
 
@@ -238,9 +251,7 @@ def job():
     final_video = CompositeVideoClip([bg_video] + subs, size=(1080, 1920)).set_audio(final_audio)
     threads_count = os.cpu_count() or 4
     final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
-    # ... (previous code)
-    final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
-    
+  
     # --- MISSING INSTAGRAM UPLOAD BLOCK START ---
     print("📸 Extracting thumbnail...")
     # Grabs a frame at the 1-second mark to use as the reel cover
@@ -279,7 +290,4 @@ def job():
     print("✅ SUCCESS: Optimized Video Rendered and Pipeline Completed!")
 
 if __name__ == "__main__":
-    job()
-    
-    
     job()
