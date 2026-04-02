@@ -22,6 +22,7 @@ else:
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
+HF_TOKEN = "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"
 FONT_FILE = "Montserrat-Bold.ttf" 
 
 SCIENCE_FEEDS = [
@@ -100,47 +101,43 @@ def create_hook_thumbnail(headline, duration=2.5):
         return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(duration)
 
 def generate_ai_image(prompt, filename):
-    print(f"🎨 Synthesizing AI Visual via Imagen 3: {prompt[:45]}...")
-    style = "Cinematic IMAX documentary shot, hyper-realistic, 8k, scientific phenomenon, dark moody volumetric lighting, "
-    full_prompt = style + prompt
+    print(f"🎨 Synthesizing AI Visual via Hugging Face: {prompt[:45]}...")
     
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key={GEMINI_KEY}"
+    # We are using Stable Diffusion XL via Hugging Face's free inference API
+    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
+    headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     
-    headers = {'Content-Type': 'application/json'}
+    style = "Cinematic IMAX documentary vertical format, hyper-realistic, 8k resolution, highly detailed, dark moody volumetric lighting. "
     payload = {
-        "instances": [
-            {"prompt": full_prompt}
-        ],
+        "inputs": style + prompt,
         "parameters": {
-            "sampleCount": 1,
-            "aspectRatio": "9:16", # Forces perfect vertical generation for Reels/Shorts
-            "outputOptions": {"mimeType": "image/jpeg"}
+            "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted"
         }
     }
     
-    # Retry loop to handle Free Tier rate limiting
     for attempt in range(3):
         try:
-            res = requests.post(url, headers=headers, json=payload, timeout=45)
+            res = requests.post(API_URL, headers=headers, json=payload, timeout=45)
             if res.status_code == 200:
-                data = res.json()
-                if "predictions" in data and len(data["predictions"]) > 0:
-                    # Google returns the image as a base64 encoded string
-                    img_b64 = data["predictions"][0]["bytesBase64Encoded"]
-                    img_bytes = base64.b64decode(img_b64)
-                    with open(filename, 'wb') as f: 
-                        f.write(img_bytes)
-                    return True
-                else:
-                    print(f"⚠️ Try {attempt+1} Failed: No predictions found. Might be a safety block.")
+                with open(filename, 'wb') as f: 
+                    f.write(res.content)
+                
+                # Crop to 9:16 vertical format (SDXL outputs 1024x1024 by default here)
+                img = Image.open(filename)
+                width, height = img.size
+                new_width = height * 9 // 16
+                left = (width - new_width) / 2
+                right = (width + new_width) / 2
+                img.crop((left, 0, right, height)).save(filename)
+                
+                return True
             else:
                 print(f"⚠️ Try {attempt+1} Failed (Status: {res.status_code}). Response: {res.text}")
         except Exception as e: 
             print(f"⚠️ Try {attempt+1} Network Error: {e}. Retrying in 5s...")
         
-        time.sleep(5) # Cooldown for rate limits
+        time.sleep(5) 
         
-    # Failsafe: Create a dark fallback image to PREVENT pipeline crash
     print(f"❌ API failed for {filename}. Generating fallback placeholder.")
     img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
     img.save(filename)
