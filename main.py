@@ -95,8 +95,8 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
 def generate_ai_image(prompt, filename):
     print(f"🎨 Synthesizing AI Visual via Hugging Face (SDXL): {prompt[:45]}...")
     
-    # Standard Inference URL (More stable than the router for Free Tier)
-    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
+    # 🚨 RESTORED: Hugging Face Router URL
+    API_URL = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
     
     if not HF_TOKEN:
         print("❌ ERROR: HF_TOKEN is missing! Please add it to your environment variables.")
@@ -109,7 +109,7 @@ def generate_ai_image(prompt, filename):
         "inputs": style + prompt,
         "parameters": {
             "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted, extra limbs",
-            "width": 768,  # Request vertical image directly to prevent blurring!
+            "width": 768,  # Forces HF to generate a vertical image to prevent blurriness
             "height": 1344
         }
     }
@@ -206,7 +206,7 @@ def select_viral_topic(posted_links):
 
 # --- 6. THE MAIN ENGINE JOB ---
 def job():
-    print(f"🚀 V49.3 DYNAMIC ENGINE (HF Perfected) STARTING...")
+    print(f"🚀 V49.4 DYNAMIC ENGINE (HF Router Restored) STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
