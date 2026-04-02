@@ -20,7 +20,7 @@ else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
-HF_TOKEN = os.getenv("HF_TOKEN")  # Hugging Face Token required for images
+HF_TOKEN = os.getenv("HF_TOKEN")  
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
@@ -95,7 +95,8 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
 def generate_ai_image(prompt, filename):
     print(f"🎨 Synthesizing AI Visual via Hugging Face (SDXL): {prompt[:45]}...")
     
-    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
+    # 🚨 FIX: Updated to the new Hugging Face Router URL
+    API_URL = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
     
     if not HF_TOKEN:
         print("❌ ERROR: HF_TOKEN is missing! Please add it to your environment variables.")
@@ -127,7 +128,7 @@ def generate_ai_image(prompt, filename):
                     target_ratio = 9 / 16
                     current_ratio = width / height
                     
-                    if current_ratio > target_ratio: # Too wide (SDXL default is 1024x1024, which is 1.0 > 0.5625)
+                    if current_ratio > target_ratio: # Too wide
                         new_width = int(height * target_ratio)
                         left = (width - new_width) // 2
                         img = img.crop((left, 0, left + new_width, height))
@@ -196,7 +197,7 @@ def select_viral_topic(posted_links):
 
 # --- 6. THE MAIN ENGINE JOB ---
 def job():
-    print(f"🚀 V49.1 DYNAMIC ENGINE (Hugging Face Images) STARTING...")
+    print(f"🚀 V49.2 DYNAMIC ENGINE (HF Router Fix) STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
