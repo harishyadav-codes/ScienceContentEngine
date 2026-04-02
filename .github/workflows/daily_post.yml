@@ -40,6 +40,7 @@ jobs:
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           INSTA_USER: ${{ secrets.INSTA_USER }}
           INSTA_PASS: ${{ secrets.INSTA_PASS }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }} 
         run: python main.py
 
       - name: Save memory
