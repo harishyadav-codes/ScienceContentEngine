@@ -163,7 +163,7 @@ def job():
 
     # A. SCRIPT GENERATION (With Hook & CTA logic)
     if not GEMINI_KEY:
-    raise ValueError("❌ GEMINI_KEY is missing")
+        raise ValueError("❌ GEMINI_KEY is missing")
     prompt = f"""
     Create a highly engaging 40s viral documentary script about a fascinating space/science fact.
     Rules:
