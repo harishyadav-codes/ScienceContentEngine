@@ -1,19 +1,20 @@
-import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, urllib.parse, time, glob, base64
+import requests, json, os, random, asyncio, edge_tts, re, platform, sys, time, glob, hashlib
 import concurrent.futures
 from io import BytesIO
 
-# --- 1. CORE REPAIRS & SECURITY ---
+# --- CORE REPAIRS & SECURITY ---
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): 
     PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
-from PIL import Image, ImageEnhance, ImageFilter, ImageDraw, ImageFont
+from PIL import Image
 
+import ssl
 ssl._create_default_https_context = ssl._create_unverified_context
 from moviepy.editor import (VideoFileClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips,
                             CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip, ImageClip, AudioClip)
 from moviepy.config import change_settings
-from instagrapi import Client
 
+# Automatically detect OS for ImageMagick
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
 else:
@@ -21,355 +22,225 @@ else:
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 HF_TOKEN = os.getenv("HF_TOKEN")  
-INSTA_USER = os.getenv("INSTA_USER")
-INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "Montserrat-Bold.ttf" 
 
-SCIENCE_FEEDS = [
-    "https://www.quantamagazine.org/feed/",
-    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-    "https://phys.org/rss-feed/",
-    "https://www.sciencealert.com/feed"
-]
+# --- DSA OPTIMIZATION: HASH CACHING SYSTEM ---
+# Caches generation assets to prevent redundant O(N) network calls and speed up regeneration
+CACHE_DIR = "engine_cache"
+os.makedirs(CACHE_DIR, exist_ok=True)
+os.makedirs("music", exist_ok=True)
 
-# --- 2. STORAGE CLEANUP PROTOCOL ---
+def get_hash(text):
+    return hashlib.md5(text.encode('utf-8')).hexdigest()
+
 def cleanup_workspace():
-    print("🧹 Wiping temporary files to free up storage space...")
-    files_to_delete = (
-        glob.glob("voice_*.mp3") + 
-        glob.glob("scene_*.jpg") + 
-        glob.glob("*TEMP_MPY*") + 
-        ["final.mp4", "cover.jpg"]
-    )
-    
-    for f in files_to_delete:
+    print("🧹 Wiping temporary un-cached files...")
+    for f in glob.glob("*TEMP_MPY*") + ["final.mp4", "cover.jpg"]:
         try:
-            if os.path.exists(f):
-                os.remove(f)
-                print(f"🗑️ Deleted: {f}")
-        except Exception as e:
-            print(f"⚠️ Could not delete {f}: {e}")
-    print("✅ Workspace storage cleared!")
+            if os.path.exists(f): os.remove(f)
+        except: pass
 
-# --- 3. LINGUISTIC & ASYNC AUDIO UTILS ---
+# --- AUDIO PIPELINE (SLOWED DOWN FOR CLARITY) ---
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
-    text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
-    return " ".join(text.split()).strip()
+    return " ".join(re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text).split()).strip()
 
 async def generate_sentence_audio(text, idx):
-    communicate = edge_tts.Communicate(text, "en-IN-PrabhatNeural", rate="+0%", pitch="+0Hz")
+    # RATE FIXED: -12% for better viewer comprehension and natural pacing
+    communicate = edge_tts.Communicate(text, "en-IN-PrabhatNeural", rate="-12%", pitch="+0Hz")
     word_timestamps = []
-    audio_file = f"voice_{idx}.mp3"
+    
+    # Hashed Audio Cache Check
+    audio_hash = get_hash(text)
+    audio_file = os.path.join(CACHE_DIR, f"voice_{audio_hash}.mp3")
+    
     try:
-        with open(audio_file, "wb") as file:
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio": 
-                    file.write(chunk["data"])
-                elif chunk["type"] == "WordBoundary":
-                    start_sec = chunk["offset"] / 10000000.0
-                    dur_sec = chunk["duration"] / 10000000.0
-                    word_timestamps.append({"word": chunk["text"], "start": start_sec, "end": start_sec + dur_sec})
+        if not os.path.exists(audio_file):
+            with open(audio_file, "wb") as file:
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio": 
+                        file.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        start_sec = chunk["offset"] / 10000000.0
+                        dur_sec = chunk["duration"] / 10000000.0
+                        word_timestamps.append({"word": chunk["text"], "start": start_sec, "end": start_sec + dur_sec})
+            
+            # Cache timestamps mapping
+            with open(audio_file.replace('.mp3', '.json'), 'w') as f:
+                json.dump(word_timestamps, f)
+        else:
+            with open(audio_file.replace('.mp3', '.json'), 'r') as f:
+                word_timestamps = json.load(f)
+                
     except Exception as e:
-        print(f"TTS Error on sentence {idx}: {e}")
+        print(f"⚠️ TTS Error: {e}")
+        
     return audio_file, word_timestamps
 
-async def process_all_audio(sentences):
-    results = []
-    for i, s in enumerate(sentences):
-        audio_f, w_times = await generate_sentence_audio(s['text'], i)
-        results.append((audio_f, w_times))
-    return results
-
-# --- 4. HIGH-END VISUAL & TEXT PIPELINE (HUGGING FACE SDXL) ---
-def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
-    clean_txt = clean_text(txt)
-    if not clean_txt: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
-    try:
-        return TextClip(clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE, stroke_color='black', 
-                        stroke_width=12, method='caption', align='center', size=(width, None)).set_duration(duration).set_position(pos)
-    except: 
-        return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
-
+# --- IMAGE PIPELINE (STRICT HUGGING FACE ROUTER) ---
 def generate_ai_image(prompt, filename):
-    print(f"🎨 Synthesizing AI Visual via Hugging Face (SDXL): {prompt[:45]}...")
-    
-    # 🚨 RESTORED: Hugging Face Router URL
+    # STRICT CONSTRAINT: Only using HF Router
     API_URL = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
     
     if not HF_TOKEN:
-        print("❌ ERROR: HF_TOKEN is missing! Please add it to your environment variables.")
-        return create_fallback_image(filename)
+        print("❌ HF_TOKEN missing!")
+        Image.new('RGB', (1080, 1920), color=(20, 20, 25)).save(filename); return False
 
     headers = {"Authorization": f"Bearer {HF_TOKEN}"}
-    
     style = "Cinematic vertical documentary format, hyper-realistic, 8k resolution, highly detailed. "
+    
     payload = {
         "inputs": style + prompt,
-        "parameters": {
-            "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted, extra limbs",
-            "width": 768,  # Forces HF to generate a vertical image to prevent blurriness
-            "height": 1344
-        }
+        "parameters": {"negative_prompt": "blurry, text, ugly", "width": 768, "height": 1344}
     }
     
     for attempt in range(3):
         try:
             res = requests.post(API_URL, headers=headers, json=payload, timeout=60)
-            
-            # Check if response is actually an image (Prevents PIL Crash on JSON Error)
-            if res.status_code == 200:
-                if 'image' not in res.headers.get('content-type', ''):
-                    print(f"⚠️ HF API returned non-image data: {res.text[:100]}")
-                    continue
-                    
-                with open(filename, 'wb') as f: 
-                    f.write(res.content)
+            if res.status_code == 200 and 'image' in res.headers.get('content-type', ''):
+                with open(filename, 'wb') as f: f.write(res.content)
                 
-                # STRICT 1080x1920 ENFORCEMENT
-                try:
-                    img = Image.open(filename).convert("RGB")
-                    width, height = img.size
-                    target_ratio = 9 / 16
-                    current_ratio = width / height
-                    
-                    if current_ratio > target_ratio:
-                        new_width = int(height * target_ratio)
-                        left = (width - new_width) // 2
-                        img = img.crop((left, 0, left + new_width, height))
-                    elif current_ratio < target_ratio:
-                        new_height = int(width / target_ratio)
-                        top = (height - new_height) // 2
-                        img = img.crop((0, top, width, top + new_height))
-                        
-                    img = img.resize((1080, 1920), Image.Resampling.LANCZOS)
-                    img.save(filename)
-                    return True
-                except Exception as e:
-                    print(f"⚠️ Image processing error: {e}")
-            
-            elif res.status_code == 503:
-                print(f"⚠️ Model is loading (503). Retrying in 15s...")
-                time.sleep(15)
-                continue
-            else:
-                print(f"⚠️ Try {attempt+1} Failed (Status: {res.status_code}). Response: {res.text[:100]}")
+                # Image processing to strict 1080x1920
+                img = Image.open(filename).convert("RGB")
+                width, height = img.size
+                target_ratio = 9 / 16
+                current_ratio = width / height
                 
-        except Exception as e: 
-            print(f"⚠️ Try {attempt+1} Network Error: {e}. Retrying in 5s...")
-        time.sleep(5) 
+                if current_ratio > target_ratio:
+                    new_width = int(height * target_ratio)
+                    left = (width - new_width) // 2
+                    img = img.crop((left, 0, left + new_width, height))
+                elif current_ratio < target_ratio:
+                    new_height = int(width / target_ratio)
+                    top = (height - new_height) // 2
+                    img = img.crop((0, top, width, top + new_height))
+                    
+                img.resize((1080, 1920), Image.Resampling.LANCZOS).save(filename)
+                return True
+        except Exception as e:
+            pass
+        time.sleep(5)
         
-    print(f"❌ API failed for {filename}. Generating fallback placeholder.")
-    return create_fallback_image(filename)
-
-def create_fallback_image(filename):
-    img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
-    img.save(filename)
+    Image.new('RGB', (1080, 1920), color=(20, 20, 25)).save(filename)
     return False
-
-def download_image_task(i, scene):
-    time.sleep(i * 1.5) 
-    filename = f"scene_{i}.jpg"
-    generate_ai_image(scene['prompt'], filename)
-    return (i, filename)
 
 def get_ken_burns_clip(image_path, target_duration, index):
     clip = ImageClip(image_path).set_duration(target_duration).resize(height=2100) 
-    if index % 4 == 0:
-        return clip.resize(lambda t: 1 + 0.05 * (t / target_duration)).set_position(('center', 'center'))
-    elif index % 4 == 1:
-        return clip.set_position(lambda t: (-75 + int(150 * (t / target_duration)), 'center'))
-    elif index % 4 == 2:
-        return clip.resize(lambda t: 1.10 - 0.05 * (t / target_duration)).set_position(('center', 'center'))
+    if index % 2 == 0:
+        return clip.resize(lambda t: 1 + 0.04 * (t / target_duration)).set_position(('center', 'center'))
     else:
-        return clip.set_position(lambda t: (75 - int(150 * (t / target_duration)), 'center'))
+        return clip.resize(lambda t: 1.08 - 0.04 * (t / target_duration)).set_position(('center', 'center'))
 
-# --- 5. THE VIRAL CURATOR ---
-def fetch_feed_task(url):
-    try: return feedparser.parse(url).entries[:3]
-    except: return []
+# --- DSA: PARALLEL ASSET GENERATION ---
+async def generate_assets_concurrently(sentences):
+    print("⚡ [Pipeline] Launching Audio & Image generation in parallel...")
+    
+    # Task 1: Async Audio Generation
+    audio_tasks = [generate_sentence_audio(s['text'], i) for i, s in enumerate(sentences)]
+    audio_results = await asyncio.gather(*audio_tasks)
+    
+    # Task 2: ThreadPool Image Generation (Hash Cached)
+    image_results = [None] * len(sentences)
+    def fetch_img(idx, prompt):
+        img_hash = get_hash(prompt)
+        filepath = os.path.join(CACHE_DIR, f"scene_{img_hash}.jpg")
+        if not os.path.exists(filepath):
+            generate_ai_image(prompt, filepath)
+        return idx, filepath
 
-def select_viral_topic(posted_links):
-    print("📡 Parallel Scouring of Science Journals...")
-    candidates = []
-    boring_words = ['health', 'patient', 'exercise', 'diet']
-    with concurrent.futures.ThreadPoolExecutor() as executor:
-        results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
-        for entries in results:
-            for e in entries:
-                if e.link not in posted_links and not any(w in e.title.lower() for w in boring_words):
-                    candidates.append({"title": e.title, "link": e.link, "summary": e.get('summary', '')})
-    if not candidates: return None
-    random.shuffle(candidates)
-    return candidates[0]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        futures = {executor.submit(fetch_img, i, s['prompt']): i for i, s in enumerate(sentences)}
+        for future in concurrent.futures.as_completed(futures):
+            idx, filepath = future.result()
+            image_results[idx] = filepath
 
-# --- 6. THE MAIN ENGINE JOB ---
+    return audio_results, image_results
+
+# --- MAIN ENGINE ---
 def job():
-    print(f"🚀 V49.4 DYNAMIC ENGINE (HF Router Restored) STARTING...")
-    posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
+    print(f"🚀 SCIDROP VIRAL ENGINE STARTING...")
 
+    # A. SCRIPT GENERATION (With Hook & CTA logic)
+    prompt = f"""
+    Create a highly engaging 40s viral documentary script about a fascinating space/science fact.
+    Rules:
+    1. First sentence MUST be a dramatic hook.
+    2. Exactly 6 short sentences.
+    3. Sentence 6 MUST EXACTLY BE: "Follow Daily SciDrop to uncover more secrets of the universe."
+    4. Provide an AI image prompt for EVERY sentence.
+    
+    Return strict JSON:
+    {{
+      "hook_title": "THE 3-WORD TITLE",
+      "sentences": [
+        {{"text": "Sentence 1...", "prompt": "Image prompt..."}}
+      ]
+    }}
+    """
+    g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+    r = requests.post(g_url, json={"contents":[{"parts":[{"text": prompt}]}]}, timeout=20).json()
+    raw_text = r['candidates'][0]['content']['parts'][0]['text']
+    data = json.loads(re.search(r'\{.*\}', raw_text.strip(), re.DOTALL).group(0))
+
+    # B. PARALLEL GENERATION
+    audio_results, image_results = asyncio.run(generate_assets_concurrently(data['sentences']))
+
+    # C. ASSEMBLY & TIMING
+    global_words, audio_clips, scene_durs = [], [], []
+    current_time, gap = 0.0, 0.2 
+
+    for i, (audio_file, w_times) in enumerate(audio_results):
+        a_clip = AudioFileClip(audio_file)
+        for w in w_times:
+            global_words.append({"word": w["word"], "start": w["start"] + current_time, "end": w["end"] + current_time})
+        
+        dur = a_clip.duration + gap
+        scene_durs.append(dur)
+        audio_clips.extend([a_clip, AudioClip(lambda t: [0, 0], duration=gap)])
+        current_time += dur
+
+    final_voice = concatenate_audioclips(audio_clips)
+
+    # D. VISUALS & CROSSFADES
+    media_clips = []
+    for i, filename in enumerate(image_results):
+        clip = get_ken_burns_clip(filename, scene_durs[i], i).crossfadein(0.3)
+        media_clips.append(clip)
+    bg_video = concatenate_videoclips(media_clips, method="compose")
+
+    # E. HORMOZI SUBTITLES & HEADER HOOK
+    subs = []
+    
+    # 1. Static Hook Header (First 3.5 seconds)
     try:
-        # A. AGGREGATE TOPIC
-        article = select_viral_topic(posted)
-        if not article: 
-            print("⏭️ No fresh topics. Idling."); return
-        print(f"🌟 TOPIC AQUIRED: {article['title']}")
+        header = TextClip(data['hook_title'].upper(), fontsize=80, color='white', font='Arial-Bold', bg_color='red', size=(900, None), method='caption').set_position(('center', 150)).set_duration(3.5).crossfadeout(0.5)
+        subs.append(header)
+    except: pass
 
-        # B. DYNAMIC SCRIPTING via GEMINI
-        prompt = f"""
-        Article: '{article['title']}' | Info: '{article['summary']}'
-        Task: Create a highly engaging 45-60s viral documentary script.
-        Rules:
-        1. Tone must be thrilling and informative. Paced perfectly for a fast-scrolling audience.
-        2. Generate exactly 6 to 8 clear, impactful short sentences.
-        3. Narrative Arc Must Follow: Strong Hook -> Problem -> Educational Insight -> Transformation.
-        4. THE FINAL SENTENCE MUST BE EXACTLY: "What else is hiding out there? Subscribe to Daily Sci Drop to find out."
-        5. Provide an AI image prompt for EVERY sentence (Cinematic IMAX 16:9 descriptor).
-
-        Return ONLY strict JSON:
-        {{
-          "sentences": [
-            {{"text": "Sentence 1...", "prompt": "Hyper-realistic rendering of..."}},
-            {{"text": "Sentence 2...", "prompt": "..."}}
-          ],
-          "caption": "Viral caption with hashtags"
-        }}
-        """
-        
-        print("🧠 Injecting prompt into Gemini LLM...")
-        g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
-        r = requests.post(g_url, json={"contents":[{"parts":[{"text": prompt}]}]}, timeout=20).json()
-        raw_text = r['candidates'][0]['content']['parts'][0]['text']
-        
-        # Robust JSON extraction
-        json_match = re.search(r'\{.*\}', raw_text.strip(), re.DOTALL)
-        if json_match:
-            data = json.loads(json_match.group(0))
-        else:
-            raise ValueError("Gemini did not return valid JSON.")
-
-        # C. TIMESTAMPS & PACING
-        print("🎙️ Generating Paced Voice & Extracting Timestamps...")
-        audio_results = asyncio.run(process_all_audio(data['sentences']))
-        
-        global_word_timestamps = []
-        audio_clips = []
-        scene_durations = []
-        current_time = 0.0
-        gap_duration = 0.4 
-
-        for i, (audio_file, w_times) in enumerate(audio_results):
-            a_clip = AudioFileClip(audio_file)
-            for w in w_times:
-                global_word_timestamps.append({
-                    "word": w["word"], "start": w["start"] + current_time, "end": w["end"] + current_time
-                })
-            scene_duration = a_clip.duration + gap_duration
-            scene_durations.append(scene_duration)
-            
-            audio_clips.append(a_clip)
-            audio_clips.append(AudioClip(lambda t: [0, 0], duration=gap_duration))
-            current_time += scene_duration
-
-        final_voice_track = concatenate_audioclips(audio_clips)
-
-        # D. THREADING VISUALS (HUGGING FACE)
-        print("⚡ Synthesizing AI Visuals via Hugging Face...")
-        media_results = [None] * len(data['sentences'])
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            futures = {executor.submit(download_image_task, i, scene): i for i, scene in enumerate(data['sentences'])}
-            for future in concurrent.futures.as_completed(futures):
-                idx, filename = future.result()
-                media_results[idx] = filename
-
-        # E. MOTION ASSEMBLY
-        print("🎥 Applying Ken Burns Motion...")
-        media_clips = []
-        for i, filename in enumerate(media_results):
-            dur = scene_durations[i]
-            clip = get_ken_burns_clip(filename, dur, i).crossfadein(0.3).fx(vfx.colorx, 0.85)
-            media_clips.append(clip)
-
-        bg_video = concatenate_videoclips(media_clips, method="compose")
-
-        # F. HORMOZI-STYLE DYNAMIC SUBTITLES
-        print("🔠 Generating Dynamic Typography...")
-        subs = []
-        chunks = []
-        w_idx = 0
-        
-        while w_idx < len(global_word_timestamps):
-            chunk = [global_word_timestamps[w_idx]]
-            words_in_chunk = 1
-            
-            while w_idx + 1 < len(global_word_timestamps) and words_in_chunk < 3:
-                gap = global_word_timestamps[w_idx+1]['start'] - global_word_timestamps[w_idx]['end']
-                if gap < 0.2:
-                    chunk.append(global_word_timestamps[w_idx+1])
-                    w_idx += 1
-                    words_in_chunk += 1
-                else:
-                    break
-            chunks.append(chunk)
-            w_idx += 1
-
-        colors = ['white', '#FFD700', '#00FFFF', 'white', '#FF3366']
-        for i, chunk in enumerate(chunks):
-            text = " ".join([w['word'] for w in chunk])
-            start_t = chunk[0]['start']
-            end_t = chunk[-1]['end']
-            duration = max(0.15, end_t - start_t + 0.1) 
-            
-            col = random.choice(colors) if i % 4 == 0 else 'white'
-            txt_clip = safe_text_clip(text, 115, col, duration, ('center', 1300))
-            subs.append(txt_clip.set_start(start_t))
-
-        # G. MUSIC DUCKING
-        print("🎵 Mixing Audio Tracks...")
-        os.makedirs("music", exist_ok=True) # Prevent crash if folder doesn't exist
-        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        if m_files:
-            try:
-                bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice_track.duration).volumex(0.03)
-                final_audio = CompositeAudioClip([final_voice_track, bg_m])
-            except Exception as e:
-                print(f"⚠️ Music mix failed, using voice only: {e}")
-                final_audio = final_voice_track
-        else:
-            print("⚠️ No music found in 'music/' folder. Proceeding with voice-only.")
-            final_audio = final_voice_track
-
-        # H. RENDER 
-        final_video = CompositeVideoClip([bg_video] + subs, size=(1080, 1920)).set_audio(final_audio)
-        print(f"🎬 Rendering final.mp4...")
-        threads_count = os.cpu_count() or 4
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
-
-        # I. UPLOAD
-        Image.fromarray(final_video.get_frame(1.0)).convert("RGB").save("cover.jpg")
-        
+    # 2. Dynamic Center Subtitles (1-2 words per chunk)
+    for w in global_words:
+        dur = max(0.15, w['end'] - w['start'] + 0.1)
+        # Bold Yellow Text, thick black stroke
         try:
-            print("📱 Uploading to Instagram...")
-            cl = Client()
-            if os.path.exists("session.json"): cl.load_settings("session.json")
-            cl.login(INSTA_USER, INSTA_PASS)
-            cl.dump_settings("session.json")
-            cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
-            
-            # Update Memory
-            with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
-            print("✅ SUCCESS: Post is Live!")
-        except Exception as e:
-            print(f"❌ IG Upload Failed: {e}")
+            txt_clip = TextClip(w['word'].upper(), fontsize=110, color='yellow', font='Arial-Bold', stroke_color='black', stroke_width=6).set_position(('center', 'center')).set_duration(dur).set_start(w['start'])
+            subs.append(txt_clip)
+        except: pass
 
-    except Exception as e:
-        print(f"❌ Critical Pipeline Error: {e}")
-        sys.exit(1)
-        
-    finally:
-        # J. ALWAYS CLEAN UP STORAGE
-        cleanup_workspace()
+    # F. AUDIO DUCKING (Strict Music Suppression)
+    m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
+    if m_files:
+        bg_m = AudioFileClip(os.path.join("music", m_files[0])).fx(vfx.loop, duration=final_voice.duration).volumex(0.02) # MASSIVE REDUCTION
+        final_audio = CompositeAudioClip([final_voice, bg_m])
+    else:
+        final_audio = final_voice
+
+    # G. RENDER WITH MULTITHREADING
+    final_video = CompositeVideoClip([bg_video] + subs, size=(1080, 1920)).set_audio(final_audio)
+    threads_count = os.cpu_count() or 4
+    final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="8000k", threads=threads_count, preset="ultrafast")
+    
+    cleanup_workspace()
+    print("✅ SUCCESS: Optimized Video Rendered!")
 
 if __name__ == "__main__":
     job()
