@@ -74,7 +74,13 @@ async def generate_audio(text):
     return path
 
 # ---------- IMAGE ----------
+# ---------- IMAGE ----------
 def generate_image(prompt, path):
+    if not HF_TOKEN:
+        log("❌ HF_TOKEN missing → using blank image")
+        Image.new("RGB", (1080,1920),(20,20,25)).save(path)
+        return
+
     if os.path.exists(path):
         return
 
@@ -85,7 +91,7 @@ def generate_image(prompt, path):
             json={"inputs": prompt},
             timeout=60
         )
-        if res.status_code != 200:
+        if res.status_code != 200 or "image" not in res.headers.get("content-type",""):
             raise ValueError(res.text)
         return res
 
@@ -122,30 +128,76 @@ async def generate_assets(data):
     return audio, images
 
 # ---------- MAIN ----------
+def generate_script_with_fallback(prompt):
+    models = [
+        "gemini-3.1-pro",
+        "gemini-3.1-flash",
+        "gemini-3.0-pro",
+        "gemini-3.0-flash"
+    ]
+
+    for model in models:
+        try:
+            log(f"⚡ Trying model: {model}")
+
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+
+            response = requests.post(
+                url,
+                json={"contents":[{"parts":[{"text": prompt}]}]},
+                timeout=20
+            )
+
+            if response.status_code != 200:
+                raise ValueError(response.text)
+
+            r = response.json()
+
+            try:
+                raw = r['candidates'][0]['content']['parts'][0]['text']
+            except (KeyError, IndexError):
+                raise ValueError(f"Bad response: {r}")
+
+            match = re.search(r'\{.*\}', raw, re.DOTALL)
+            if not match:
+                raise ValueError("Invalid JSON")
+
+            data = json.loads(match.group(0))
+
+            log(f"✅ Success with {model}")
+            return data
+
+        except Exception as e:
+            log(f"❌ {model} failed: {e}")
+
+    log("⚠️ All Gemini models failed → using fallback script")
+    return fallback_script()
+    
 def job():
     log("🚀 START")
 
     if not GEMINI_KEY:
         raise ValueError("No GEMINI_KEY")
+    prompt = f"""
+    Create a highly engaging 40s viral documentary script about a fascinating space/science fact.
+
+    Rules:
+    1. First sentence MUST be a dramatic hook.
+    2. Exactly 6 short sentences.
+    3. Sentence 6 MUST EXACTLY BE: "Follow Daily SciDrop to uncover more secrets of the universe."
+    4. Provide an AI image prompt for EVERY sentence.
+
+    Return strict JSON:
+    {{
+      "hook_title": "THE 3-WORD TITLE",
+      "sentences": [
+        {{"text": "Sentence 1...", "prompt": "Image prompt..."}}
+      ]
+    }}
+    """
 
     # GEMINI
-    def gemini():
-        r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}",
-            json={"contents":[{"parts":[{"text":"6 line viral science script JSON"}]}]},
-            timeout=20
-        )
-        if r.status_code != 200:
-            raise ValueError(r.text)
-        return r.json()
-
-    try:
-        r = retry_request(gemini, name="Gemini")
-        raw = r['candidates'][0]['content']['parts'][0]['text']
-        data = json.loads(re.search(r'\{.*\}', raw, re.DOTALL).group(0))
-    except:
-        log("⚠️ Using fallback script")
-        data = fallback_script()
+    data = generate_script_with_fallback(prompt)
 
     # ASSETS
     try:
@@ -156,14 +208,26 @@ def job():
 
     # AUDIO COMBINE
     clips = []
-    for a in audio:
-        clips.append(AudioFileClip(a))
-        clips.append(AudioClip(lambda t: 0, duration=0.2))
+    audio_clips = []
 
+    for a in audio:
+        a_clip = AudioFileClip(a)
+        audio_clips.append(a_clip)
+
+        clips.append(a_clip)
+        clips.append(AudioClip(lambda t: 0, duration=0.2))
     final_audio = concatenate_audioclips(clips)
 
     # VIDEO
-    vids = [ImageClip(p).set_duration(3) for p in images]
+    vids = []
+    for i, (img, aud) in enumerate(zip(images, audio)):
+        a_clip = AudioFileClip(aud)
+        duration = a_clip.duration + 0.2  # same gap as audio
+        a_clip.close()
+        clip = ImageClip(img).set_duration(duration)
+        vids.append(clip)
+
+
     video = concatenate_videoclips(vids)
 
     final = CompositeVideoClip([video]).set_audio(final_audio)
@@ -174,9 +238,16 @@ def job():
     except Exception as e:
         log(f"Render failed: {e}")
         return
-
     # THUMB
     Image.fromarray(final.get_frame(1)).save("cover.jpg")
+    final.close()
+    video.close()
+
+    for clip in audio_clips:
+        try:
+            clip.close()
+        except:
+            pass
 
     # INSTAGRAM
     try:
