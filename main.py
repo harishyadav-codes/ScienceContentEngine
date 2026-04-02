@@ -20,6 +20,7 @@ else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
+HF_TOKEN = os.getenv("HF_TOKEN")  # Hugging Face Token required for images
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
@@ -50,7 +51,7 @@ def cleanup_workspace():
             print(f"⚠️ Could not delete {f}: {e}")
     print("✅ Workspace storage cleared!")
 
-# --- 3. LINGUISTIC & ASYNC AUDIO UTILS (UPDATED FOR INDIAN ENGLISH) ---
+# --- 3. LINGUISTIC & ASYNC AUDIO UTILS (INDIAN ENGLISH) ---
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
@@ -58,7 +59,6 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_sentence_audio(text, idx):
-    # CHANGED: Using a premium Indian English voice, standard pacing for better comprehension
     communicate = edge_tts.Communicate(text, "en-IN-PrabhatNeural", rate="+0%", pitch="+0Hz")
     word_timestamps = []
     audio_file = f"voice_{idx}.mp3"
@@ -82,9 +82,8 @@ async def process_all_audio(sentences):
         results.append((audio_f, w_times))
     return results
 
-# --- 4. HIGH-END VISUAL & TEXT PIPELINE (UPDATED CAPTIONS & 9:16 ENFORCEMENT) ---
+# --- 4. HIGH-END VISUAL & TEXT PIPELINE (HUGGING FACE SDXL) ---
 def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
-    # Added heavy stroke and slightly reduced width so text stays safely inside phone screens
     clean_txt = clean_text(txt)
     if not clean_txt: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
@@ -94,60 +93,62 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
         return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
 def generate_ai_image(prompt, filename):
-    print(f"🎨 Synthesizing AI Visual via Google Imagen 3: {prompt[:45]}...")
-    API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key={GEMINI_KEY}"
+    print(f"🎨 Synthesizing AI Visual via Hugging Face (SDXL): {prompt[:45]}...")
     
-    if not GEMINI_KEY:
-        print("❌ ERROR: GEMINI_KEY is missing!")
+    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
+    
+    if not HF_TOKEN:
+        print("❌ ERROR: HF_TOKEN is missing! Please add it to your environment variables.")
         img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
         img.save(filename)
         return False
 
-    headers = {"Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     
-    # Force 9:16 descriptor in the prompt text as well as parameters
-    style = "Cinematic vertical 9:16 format, hyper-realistic, 8k resolution, highly detailed. "
+    style = "Cinematic vertical documentary format, hyper-realistic, 8k resolution, highly detailed. "
     payload = {
-        "instances": [{"prompt": style + prompt}],
-        "parameters": {"sampleCount": 1, "aspectRatio": "9:16"}
+        "inputs": style + prompt,
+        "parameters": {
+            "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted, extra limbs"
+        }
     }
     
     for attempt in range(3):
         try:
-            res = requests.post(API_URL, headers=headers, json=payload, timeout=45)
+            res = requests.post(API_URL, headers=headers, json=payload, timeout=60)
             if res.status_code == 200:
-                data = res.json()
-                if "predictions" in data and len(data["predictions"]) > 0:
-                    b64_data = data["predictions"][0].get("bytesBase64Encoded", "")
-                    if b64_data:
-                        img_data = base64.b64decode(b64_data)
-                        with open(filename, 'wb') as f: 
-                            f.write(img_data)
+                with open(filename, 'wb') as f: 
+                    f.write(res.content)
+                
+                # STRICT 1080x1920 ENFORCEMENT to remove black bars
+                try:
+                    img = Image.open(filename).convert("RGB")
+                    width, height = img.size
+                    target_ratio = 9 / 16
+                    current_ratio = width / height
+                    
+                    if current_ratio > target_ratio: # Too wide (SDXL default is 1024x1024, which is 1.0 > 0.5625)
+                        new_width = int(height * target_ratio)
+                        left = (width - new_width) // 2
+                        img = img.crop((left, 0, left + new_width, height))
+                    elif current_ratio < target_ratio: # Too tall
+                        new_height = int(width / target_ratio)
+                        top = (height - new_height) // 2
+                        img = img.crop((0, top, width, top + new_height))
                         
-                        # STRICT 1080x1920 ENFORCEMENT to remove black bars
-                        img = Image.open(filename).convert("RGB")
-                        width, height = img.size
-                        target_ratio = 9 / 16
-                        current_ratio = width / height
-                        
-                        if current_ratio > target_ratio: # Too wide
-                            new_width = int(height * target_ratio)
-                            left = (width - new_width) // 2
-                            img = img.crop((left, 0, left + new_width, height))
-                        elif current_ratio < target_ratio: # Too tall
-                            new_height = int(width / target_ratio)
-                            top = (height - new_height) // 2
-                            img = img.crop((0, top, width, top + new_height))
-                            
-                        # Final resize to guarantee exactly 1080x1920
-                        img = img.resize((1080, 1920), Image.Resampling.LANCZOS)
-                        img.save(filename)
-                        return True
-                print(f"⚠️ Try {attempt+1} Failed: Unexpected response format.")
-            elif res.status_code == 429:
-                print(f"⚠️ Rate limited (429). Retrying in 10s...")
-                time.sleep(10)
+                    # Final resize to guarantee exactly 1080x1920
+                    img = img.resize((1080, 1920), Image.Resampling.LANCZOS)
+                    img.save(filename)
+                    return True
+                except Exception as e:
+                    print(f"⚠️ Image processing error: {e}")
+            
+            elif res.status_code == 503:
+                print(f"⚠️ Model is loading (503). Retrying in 15s...")
+                time.sleep(15)
                 continue
+            else:
+                print(f"⚠️ Try {attempt+1} Failed (Status: {res.status_code}). Response: {res.text[:100]}")
         except Exception as e: 
             print(f"⚠️ Try {attempt+1} Network Error: {e}. Retrying in 5s...")
         time.sleep(5) 
@@ -164,7 +165,6 @@ def download_image_task(i, scene):
     return (i, filename)
 
 def get_ken_burns_clip(image_path, target_duration, index):
-    # Base height slightly larger than 1920 to allow for panning/zooming without exposing borders
     clip = ImageClip(image_path).set_duration(target_duration).resize(height=2100) 
     if index % 4 == 0:
         return clip.resize(lambda t: 1 + 0.05 * (t / target_duration)).set_position(('center', 'center'))
@@ -196,7 +196,7 @@ def select_viral_topic(posted_links):
 
 # --- 6. THE MAIN ENGINE JOB ---
 def job():
-    print(f"🚀 V49.0 DYNAMIC ENGINE (INDIA-OPTIMIZED) STARTING...")
+    print(f"🚀 V49.1 DYNAMIC ENGINE (Hugging Face Images) STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -206,7 +206,7 @@ def job():
             print("⏭️ No fresh topics. Idling."); return
         print(f"🌟 TOPIC AQUIRED: {article['title']}")
 
-        # B. DYNAMIC SCRIPTING (UPDATED PROMPT STRUCTURE)
+        # B. DYNAMIC SCRIPTING via GEMINI
         prompt = f"""
         Article: '{article['title']}' | Info: '{article['summary']}'
         Task: Create a highly engaging 45-60s viral documentary script.
@@ -241,8 +241,6 @@ def job():
         audio_clips = []
         scene_durations = []
         current_time = 0.0
-        
-        # Increased gap for better dramatic pacing
         gap_duration = 0.4 
 
         for i, (audio_file, w_times) in enumerate(audio_results):
@@ -260,8 +258,8 @@ def job():
 
         final_voice_track = concatenate_audioclips(audio_clips)
 
-        # D. THREADING VISUALS 
-        print("⚡ Synthesizing AI Visuals via Google Imagen 3...")
+        # D. THREADING VISUALS (HUGGING FACE)
+        print("⚡ Synthesizing AI Visuals via Hugging Face...")
         media_results = [None] * len(data['sentences'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             futures = {executor.submit(download_image_task, i, scene): i for i, scene in enumerate(data['sentences'])}
@@ -285,14 +283,12 @@ def job():
         chunks = []
         w_idx = 0
         
-        # Group 1 to 3 words together for punchy reading
         while w_idx < len(global_word_timestamps):
             chunk = [global_word_timestamps[w_idx]]
             words_in_chunk = 1
             
             while w_idx + 1 < len(global_word_timestamps) and words_in_chunk < 3:
                 gap = global_word_timestamps[w_idx+1]['start'] - global_word_timestamps[w_idx]['end']
-                # If words are spoken quickly together, group them
                 if gap < 0.2:
                     chunk.append(global_word_timestamps[w_idx+1])
                     w_idx += 1
@@ -309,10 +305,7 @@ def job():
             end_t = chunk[-1]['end']
             duration = max(0.15, end_t - start_t + 0.1) 
             
-            # Rotate colors for visual engagement
             col = random.choice(colors) if i % 4 == 0 else 'white'
-            
-            # Positioned at ('center', 1300) to be in the lower-middle, avoiding UI elements
             txt_clip = safe_text_clip(text, 115, col, duration, ('center', 1300))
             subs.append(txt_clip.set_start(start_t))
 
@@ -320,15 +313,13 @@ def job():
         print("🎵 Mixing Audio Tracks...")
         try:
             m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-            # Reduced volume to 0.03 to ensure voiceover is dominant
             bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice_track.duration).volumex(0.03)
             final_audio = CompositeAudioClip([final_voice_track, bg_m])
         except Exception as e:
             print(f"⚠️ Music mix failed, using voice only: {e}")
             final_audio = final_voice_track
 
-        # H. RENDER (FORCED 1080x1920)
-        # Added explicit size=(1080, 1920) to ensure the canvas is strict 9:16 vertical
+        # H. RENDER 
         final_video = CompositeVideoClip([bg_video] + subs, size=(1080, 1920)).set_audio(final_audio)
         print(f"🎬 Rendering final.mp4...")
         threads_count = os.cpu_count() or 4
