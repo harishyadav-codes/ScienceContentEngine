@@ -22,7 +22,7 @@ else:
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-HF_TOKEN = os.getenv("os.getenv("HF_TOKEN"))
+HF_TOKEN = os.getenv("HF_TOKEN")
 FONT_FILE = "Montserrat-Bold.ttf" 
 
 SCIENCE_FEEDS = [
