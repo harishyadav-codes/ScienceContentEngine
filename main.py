@@ -51,7 +51,7 @@ def cleanup_workspace():
             print(f"⚠️ Could not delete {f}: {e}")
     print("✅ Workspace storage cleared!")
 
-# --- 3. LINGUISTIC & ASYNC AUDIO UTILS (INDIAN ENGLISH) ---
+# --- 3. LINGUISTIC & ASYNC AUDIO UTILS ---
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
@@ -95,14 +95,12 @@ def safe_text_clip(txt, fsize, clr, duration, pos, width=900):
 def generate_ai_image(prompt, filename):
     print(f"🎨 Synthesizing AI Visual via Hugging Face (SDXL): {prompt[:45]}...")
     
-    # 🚨 FIX: Updated to the new Hugging Face Router URL
-    API_URL = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0"
+    # Standard Inference URL (More stable than the router for Free Tier)
+    API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
     
     if not HF_TOKEN:
         print("❌ ERROR: HF_TOKEN is missing! Please add it to your environment variables.")
-        img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
-        img.save(filename)
-        return False
+        return create_fallback_image(filename)
 
     headers = {"Authorization": f"Bearer {HF_TOKEN}"}
     
@@ -110,34 +108,41 @@ def generate_ai_image(prompt, filename):
     payload = {
         "inputs": style + prompt,
         "parameters": {
-            "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted, extra limbs"
+            "negative_prompt": "blurry, low quality, text, watermarks, ugly, distorted, extra limbs",
+            "width": 768,  # Request vertical image directly to prevent blurring!
+            "height": 1344
         }
     }
     
     for attempt in range(3):
         try:
             res = requests.post(API_URL, headers=headers, json=payload, timeout=60)
+            
+            # Check if response is actually an image (Prevents PIL Crash on JSON Error)
             if res.status_code == 200:
+                if 'image' not in res.headers.get('content-type', ''):
+                    print(f"⚠️ HF API returned non-image data: {res.text[:100]}")
+                    continue
+                    
                 with open(filename, 'wb') as f: 
                     f.write(res.content)
                 
-                # STRICT 1080x1920 ENFORCEMENT to remove black bars
+                # STRICT 1080x1920 ENFORCEMENT
                 try:
                     img = Image.open(filename).convert("RGB")
                     width, height = img.size
                     target_ratio = 9 / 16
                     current_ratio = width / height
                     
-                    if current_ratio > target_ratio: # Too wide
+                    if current_ratio > target_ratio:
                         new_width = int(height * target_ratio)
                         left = (width - new_width) // 2
                         img = img.crop((left, 0, left + new_width, height))
-                    elif current_ratio < target_ratio: # Too tall
+                    elif current_ratio < target_ratio:
                         new_height = int(width / target_ratio)
                         top = (height - new_height) // 2
                         img = img.crop((0, top, width, top + new_height))
                         
-                    # Final resize to guarantee exactly 1080x1920
                     img = img.resize((1080, 1920), Image.Resampling.LANCZOS)
                     img.save(filename)
                     return True
@@ -150,11 +155,15 @@ def generate_ai_image(prompt, filename):
                 continue
             else:
                 print(f"⚠️ Try {attempt+1} Failed (Status: {res.status_code}). Response: {res.text[:100]}")
+                
         except Exception as e: 
             print(f"⚠️ Try {attempt+1} Network Error: {e}. Retrying in 5s...")
         time.sleep(5) 
         
     print(f"❌ API failed for {filename}. Generating fallback placeholder.")
+    return create_fallback_image(filename)
+
+def create_fallback_image(filename):
     img = Image.new('RGB', (1080, 1920), color=(20, 20, 25))
     img.save(filename)
     return False
@@ -197,7 +206,7 @@ def select_viral_topic(posted_links):
 
 # --- 6. THE MAIN ENGINE JOB ---
 def job():
-    print(f"🚀 V49.2 DYNAMIC ENGINE (HF Router Fix) STARTING...")
+    print(f"🚀 V49.3 DYNAMIC ENGINE (HF Perfected) STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -232,7 +241,13 @@ def job():
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         r = requests.post(g_url, json={"contents":[{"parts":[{"text": prompt}]}]}, timeout=20).json()
         raw_text = r['candidates'][0]['content']['parts'][0]['text']
-        data = json.loads(raw_text.strip().replace('```json', '').replace('```', ''))
+        
+        # Robust JSON extraction
+        json_match = re.search(r'\{.*\}', raw_text.strip(), re.DOTALL)
+        if json_match:
+            data = json.loads(json_match.group(0))
+        else:
+            raise ValueError("Gemini did not return valid JSON.")
 
         # C. TIMESTAMPS & PACING
         print("🎙️ Generating Paced Voice & Extracting Timestamps...")
@@ -312,12 +327,17 @@ def job():
 
         # G. MUSIC DUCKING
         print("🎵 Mixing Audio Tracks...")
-        try:
-            m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice_track.duration).volumex(0.03)
-            final_audio = CompositeAudioClip([final_voice_track, bg_m])
-        except Exception as e:
-            print(f"⚠️ Music mix failed, using voice only: {e}")
+        os.makedirs("music", exist_ok=True) # Prevent crash if folder doesn't exist
+        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
+        if m_files:
+            try:
+                bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice_track.duration).volumex(0.03)
+                final_audio = CompositeAudioClip([final_voice_track, bg_m])
+            except Exception as e:
+                print(f"⚠️ Music mix failed, using voice only: {e}")
+                final_audio = final_voice_track
+        else:
+            print("⚠️ No music found in 'music/' folder. Proceeding with voice-only.")
             final_audio = final_voice_track
 
         # H. RENDER 
@@ -336,12 +356,12 @@ def job():
             cl.login(INSTA_USER, INSTA_PASS)
             cl.dump_settings("session.json")
             cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
+            
+            # Update Memory
+            with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
+            print("✅ SUCCESS: Post is Live!")
         except Exception as e:
             print(f"❌ IG Upload Failed: {e}")
-
-        # Update Memory
-        with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
-        print("✅ SUCCESS: Post is Live!")
 
     except Exception as e:
         print(f"❌ Critical Pipeline Error: {e}")
