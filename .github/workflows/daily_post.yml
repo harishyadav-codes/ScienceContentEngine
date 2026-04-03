@@ -61,3 +61,13 @@ jobs:
           # 3. Single commit and push to prevent Git history conflicts
           git commit -m "Auto-update memory, session, and data files" || echo "No changes to commit"
           git push
+# ---------- UNIFIED SAVE STEP ----------
+      - name: Save memory & session data
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@github.com"
+          touch posted.txt history.json
+          git add posted.txt session.json history.json || echo "Nothing to add"
+          git commit -m "Auto-update AI memory and session" || echo "No changes to commit"
+          git push
+      
