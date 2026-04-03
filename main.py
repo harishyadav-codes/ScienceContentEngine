@@ -1,6 +1,6 @@
 import requests, json, feedparser, os, random, asyncio, edge_tts, re, platform, time
 import concurrent.futures
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, TextClip, CompositeVideoClip
+from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, TextClip, CompositeVideoClip, vfx
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
@@ -65,6 +65,31 @@ def clean_text(text):
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text or "")
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split())
+
+def create_word_subtitles(text, duration):
+    words = text.split()
+    word_duration = duration / max(len(words), 1)
+
+    clips = []
+    for i, word in enumerate(words):
+
+        color = "red" if word.lower() in ["not", "never", "secret", "hidden"] else "yellow"
+
+        txt = TextClip(
+            word,
+            fontsize=60,
+            color=color,
+            bg_color="black",
+            method="caption",
+            size=(900, 200)
+        ).set_position(("center", "bottom")) \
+         .set_start(i * word_duration) \
+         .set_duration(word_duration)
+
+        clips.append(txt)
+
+    return clips
+    
 def hook_score(hook):
     score = 0
     power_words = ["not", "never", "impossible", "secret", "hidden", "break"]
@@ -102,7 +127,7 @@ async def generate_audio(text):
 
 # ---------- PEXELS ----------
 def get_video(keyword):
-    queries = [keyword, "space", "galaxy"]
+    queries = [keyword, keyword + " nature", keyword + " environment"]
     for q in queries:
         url = f"https://api.pexels.com/v1/videos/search?query={q}&orientation=portrait&per_page=1"
         res = safe_request("GET", url, headers={"Authorization": PEXELS_KEY})
@@ -213,16 +238,17 @@ def job():
         if not os.path.exists(path):
             continue
 
-        clip = VideoFileClip(path).subclip(0, 3)  # 🔥 LIMIT LENGTH
-        text = TextClip(
-            clean_text(data['scenes'][i]['text']),
-            fontsize=50,
-            color="white",
-            method="caption",
-            size=(900, 300)
-        ).set_position(("center", "bottom")).set_duration(3)
+        clip = VideoFileClip(path).subclip(0, 3)
+        clip = clip.resize(lambda t: 1 + 0.05 * t)  # smooth zoom # 🔥 LIMIT LENGTH
+        clip = clip.fx(vfx.speedx, 1.1)
+        duration = clip.duration
 
-        clip = CompositeVideoClip([clip, text])
+        subs = create_word_subtitles(
+        clean_text(data['scenes'][i]['text']),
+        duration
+        )
+
+        clip = CompositeVideoClip([clip] + subs)
         clip = clip.without_audio().resize(height=1920)
         clip = clip.crop(x_center=clip.w/2, width=1080)
         clips.append(clip)
