@@ -1,4 +1,4 @@
-import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, base64
+import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, base64, time
 import concurrent.futures
 from io import BytesIO
 
@@ -22,6 +22,7 @@ else:
 
 # --- CREDENTIALS ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
+PEXELS_KEY = os.getenv("PEXELS_KEY") # Kept as a safety fallback
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
@@ -62,71 +63,72 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
         return txt_clip.resize(lambda t: min(1.0, 0.8 + (t / max(0.01, duration*0.2)) * 0.2))
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. AI IMAGE GENERATION ---
+# --- 3. AI IMAGE GENERATION (WITH PEXELS FALLBACK) ---
 def generate_ai_image_task(i, prompt):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key={GEMINI_KEY}"
     enhanced_prompt = f"{prompt}. Hyper-realistic, 8k resolution, cinematic lighting, vertical photography."
     payload = {"instances": [{"prompt": enhanced_prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "9:16"}}
+    
     try:
         response = requests.post(url, json=payload, timeout=30).json()
         if 'predictions' in response: img_b64 = response['predictions'][0]['bytesBase64Encoded']
         elif 'generatedImages' in response: img_b64 = response['generatedImages'][0]['image']['imageBytes']
-        else: raise ValueError("No image data")
+        else: raise ValueError("AI Image Blocked")
+        
         img = Image.open(BytesIO(base64.b64decode(img_b64))).convert("RGBA")
         img = ImageEnhance.Brightness(img).enhance(0.4)
         img_path = f"scene_{i}.png"
         img.save(img_path, "PNG")
         return (i, True, img_path)
-    except: return (i, False, None)
+    except Exception as e:
+        print(f"⚠️ Imagen failed for scene {i} ({e}). Using Pexels Fallback...")
+        # IRONCLAD FALLBACK: If AI blocks the prompt, get a Pexels photo using the first 2 words
+        try:
+            fallback_kw = " ".join(prompt.split()[:2])
+            headers = {"Authorization": PEXELS_KEY}
+            p_res = requests.get(f"https://api.pexels.com/v1/search?query={fallback_kw}&per_page=1&orientation=portrait", headers=headers).json()
+            img_url = p_res['photos'][0]['src']['large2x'] if p_res.get('photos') else "https://images.pexels.com/photos/2098428/pexels-photo-2098428.jpeg"
+            img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGBA").resize((1080, 1920))
+            img = ImageEnhance.Brightness(img).enhance(0.4)
+            img_path = f"scene_{i}.png"
+            img.save(img_path, "PNG")
+            return (i, True, img_path)
+        except: return (i, False, None)
 
-# --- 4. NEW: THE AI ANALYST & FEEDBACK LOOP ---
+# --- 4. THE AI ANALYST & FEEDBACK LOOP ---
 def get_ai_optimization_rule():
     print("📊 AI ANALYST: Checking past performance...")
-    if not os.path.exists("history.json"): return "Be aggressive and highly engaging."
+    if not os.path.exists("history.json") or not os.path.exists("youtube_token.json"): 
+        return "Use a highly mysterious hook."
     
     try:
         with open("history.json", "r") as f: history = json.load(f)
         if not history: return "Use a shocking mystery hook."
         
-        # Fetch real views from YouTube API for the last 3 videos
         creds = Credentials.from_authorized_user_file('youtube_token.json')
         youtube = build('youtube', 'v3', credentials=creds)
         
-        analysis_data = "Here is the performance of my last few videos:\n"
+        analysis_data = "Past video performance:\n"
         for post in history[-3:]:
+            if not post.get('yt_id'): continue
             req = youtube.videos().list(part="statistics", id=post['yt_id']).execute()
             views = req['items'][0]['statistics']['viewCount'] if req['items'] else 0
             analysis_data += f"- Hook Used: '{post['hook']}' -> Views: {views}\n"
 
-        print("🧠 Analyzing Data to optimize today's script...")
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
-        prompt = f"""
-        You are an elite YouTube Shorts Strategist. Review this data:
-        {analysis_data}
-        Analyze why the higher-view hooks worked, and the lower-view hooks failed. 
-        Return ONLY ONE SENTENCE: A new 'Golden Rule' for writing today's video hook to maximize retention.
-        """
+        prompt = f"Analyze this YouTube data:\n{analysis_data}\nReturn ONLY ONE SENTENCE: A new 'Golden Rule' for writing today's video hook to maximize retention."
         r = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}]}).json()
-        golden_rule = r['candidates'][0]['content']['parts'][0]['text'].strip()
-        print(f"📈 NEW GOLDEN RULE: {golden_rule}")
-        return golden_rule
-    except Exception as e:
-        print(f"⚠️ Analytics error (skipping): {e}")
-        return "Use a controversial or highly mysterious hook."
+        rule = r['candidates'][0]['content']['parts'][0]['text'].strip()
+        print(f"📈 GOLDEN RULE: {rule}")
+        return rule
+    except: return "Use a controversial hook."
 
 # --- 5. THE AI-CINEMA MASTER JOB ---
 def job():
-    print(f"🚀 V100.0 SELF-OPTIMIZING ENGINE STARTING...")
+    print(f"🚀 THE MASTER ARCHITECT ENGINE STARTING...")
     
-    # Check old memory file
-    if os.path.exists("posted.txt"):
-        with open("posted.txt", "r") as f: posted = f.read().splitlines()
-    else: posted =[]
-
-    # Load History Database
-    history =[]
-    if os.path.exists("history.json"):
-        with open("history.json", "r") as f: history = json.load(f)
+    posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
+    history = json.load(open("history.json", "r")) if os.path.exists("history.json") else[]
 
     try:
         # A. SOURCING
@@ -141,7 +143,7 @@ def job():
         random.shuffle(candidates)
         article = candidates[0]
         
-        # B. SELF-OPTIMIZATION (Run Analytics)
+        # B. SELF-OPTIMIZATION
         golden_rule = get_ai_optimization_rule()
 
         # C. DYNAMIC NARRATIVE ARCHITECT
@@ -153,11 +155,11 @@ def job():
         Rules: 
         1. 8 to 12 sentences. High-energy. Max 15 words per sentence.
         2. The LAST sentence must grammatically loop back into the FIRST sentence.
-        3. Write a photorealistic DALL-E prompt for EACH sentence.
+        3. Write a photorealistic AI Image prompt for EACH sentence.
         Return ONLY JSON:
         {{
           "header": "3-word shocking title",
-          "scenes": [ {{"text": "Sentence 1 hook.", "img_prompt": "visual prompt"}} ],
+          "scenes":[ {{"text": "Sentence 1 hook.", "img_prompt": "visual prompt"}} ],
           "caption": "Viral caption",
           "pinned_comment": "Thought-provoking question"
         }}
@@ -172,13 +174,10 @@ def job():
         audio = AudioFileClip("voice.mp3")
 
         if not word_timestamps:
-            words = full_speech.split()
-            total_chars = sum(len(w) for w in words)
-            curr_t = 0
+            words = full_speech.split(); total_chars = sum(len(w) for w in words); curr_t = 0
             for w in words:
                 dur = (len(w) / max(1, total_chars)) * audio.duration
-                word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur})
-                curr_t += dur
+                word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur}); curr_t += dur
 
         # E. PARALLEL IMAGEN 3 GENERATION
         media_results =[None] * len(data['scenes'])
@@ -190,7 +189,7 @@ def job():
 
         # F. SCENE ASSEMBLY (Ken Burns)
         media_clips =[]
-        words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
+        words_per_scene =[len(clean_text(s['text']).split()) for s in data['scenes']]
         curr_idx = 0
         
         for i, filename in enumerate(media_results):
@@ -208,7 +207,7 @@ def job():
 
         bg_video = concatenate_videoclips(media_clips, method="compose")
         
-        # G. KINETIC TEXT
+        # G. KINETIC TEXT & HOOK
         hook_text = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
         hook_clip = TextClip(hook_text.upper(), fontsize=150, color='#FFD700', font=FONT_FILE, stroke_color='black', stroke_width=10, method='caption', size=(950, None)).set_duration(2.5).set_position(('center', 350)).crossfadeout(0.3)
 
@@ -238,9 +237,9 @@ def job():
             try:
                 creds = Credentials.from_authorized_user_file('youtube_token.json')
                 youtube = build('youtube', 'v3', credentials=creds)
-                request_body = {'snippet': {'title': hook_text.upper()[:100], 'description': data['caption'], 'categoryId': '28'}, 'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}}
-                req = youtube.videos().insert(part='snippet,status', body=request_body, media_body=MediaFileUpload("final.mp4", chunksize=-1, resumable=True)).execute()
+                req = youtube.videos().insert(part='snippet,status', body={'snippet': {'title': hook_text.upper()[:100], 'description': data['caption'] + "\n#shorts #science", 'categoryId': '28'}, 'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}}, media_body=MediaFileUpload("final.mp4", chunksize=-1, resumable=True)).execute()
                 yt_id = req.get('id', '')
+                print("✅ YT Upload Success!")
             except Exception as e: print(f"❌ YT Error: {e}")
 
         try:
@@ -249,22 +248,23 @@ def job():
             cl.login(INSTA_USER, INSTA_PASS)
             cl.dump_settings("session.json")
             media = cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
+            
             # AUTO-COMMENT FOR ALGORITHM BOOST
-            asyncio.run(asyncio.sleep(5))
+            time.sleep(5)
             cl.media_comment(media.pk, f"👇 {data['pinned_comment']}")
+            print("✅ IG Upload & Comment Success!")
         except Exception as e: print(f"❌ IG Error: {e}")
 
-        # SAVE THE DATA TO MEMORY FOR TOMORROW'S ANALYSIS
+        # UPDATE MEMORY
         with open("posted.txt", "a") as f: f.write(article.link + "\n")
-        
-        history.append({
-            "title": article.title,
-            "hook": data['scenes'][0]['text'],
-            "yt_id": yt_id
-        })
+        history.append({"title": article.title, "hook": data['scenes'][0]['text'], "yt_id": yt_id})
         with open("history.json", "w") as f: json.dump(history, f, indent=4)
 
-        print("✅ SUCCESS: Self-Optimized Reel Live!")
+        # CLEANUP
+        for file in media_results:
+            if file and os.path.exists(file): os.remove(file)
+
+        print("✅ SUCCESS: The Master Architect Run is Complete!")
 
     except Exception as e:
         print(f"❌ Fatal Error: {e}")
