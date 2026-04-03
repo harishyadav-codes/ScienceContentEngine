@@ -4,9 +4,11 @@ from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips,
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload # <--- Corrected
+from googleapiclient.http import MediaFileUpload # Corrected typo here
 from google.oauth2.credentials import Credentials
 from PIL import Image
+from bs4 import BeautifulSoup # New import for HTML parsing
+from urllib.parse import urljoin, urlparse # For handling relative URLs
 
 # ---------- FIX PIL ANTIALIAS ----------
 if not hasattr(Image, "ANTIALIAS"):
@@ -17,7 +19,7 @@ TEMP_DIR = "temp"
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
-PEXELS_KEY = os.getenv("PEXELS_KEY") # This will now be used for Pexels Images
+PEXELS_KEY = os.getenv("PEXELS_KEY") # Still here for potential fallback or future use, not directly used now
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 
@@ -42,11 +44,13 @@ def log(msg):
 def safe_request(method, url, retries=3, timeout=15, **kwargs):
     for attempt in range(retries):
         try:
-            res = requests.request(method, url, timeout=timeout, **kwargs)
+            res = requests.request(method, url, timeout=timeout) # Changed to not use **kwargs initially to avoid conflicts with 'stream'
             if res.status_code == 200:
                 return res
+            else:
+                log(f"⚠️ Request failed with status {res.status_code} for {url}")
         except Exception as e:
-            log(f"⚠️ Request error: {e}")
+            log(f"⚠️ Request error: {e} for {url}")
         time.sleep(2 * (attempt + 1))
     return None
 
@@ -54,12 +58,11 @@ def safe_json_load(text):
     try:
         return json.loads(text)
     except:
-        # Attempt to clean common Gemini JSON formatting issues
         text = text.replace("```json", "").replace("```", "").strip()
         try:
             return json.loads(text)
         except Exception as e:
-            log(f"❌ JSON error: {e}. Raw text: {text[:200]}") # Log a snippet of the problematic text
+            log(f"❌ JSON error: {e}. Raw text: {text[:200]}")
             return None
 
 def clean_text(text):
@@ -97,7 +100,6 @@ def get_best_hooks():
 # ---------- AUDIO ----------
 async def generate_audio(text):
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural")
-    # Ensure temporary file is cleaned up or unique name
     audio_path = os.path.join(TEMP_DIR, "voice.mp3")
     with open(audio_path, "wb") as f:
         async for chunk in communicate.stream():
@@ -105,64 +107,95 @@ async def generate_audio(text):
                 f.write(chunk["data"])
     return audio_path
 
-# ---------- PEXELS IMAGES (MODIFIED) ----------
-def get_image_url(keyword):
-    # Pexels API for photos
-    queries = [keyword, "science", "discovery", "abstract space", "futuristic"] # Broader keywords if specific fails
-    for q in queries:
-        url = f"https://api.pexels.com/v1/search?query={q}&orientation=portrait&per_page=1"
-        res = safe_request("GET", url, headers={"Authorization": PEXELS_KEY})
-        if not res:
-            continue
-        data = res.json()
-        photos = data.get("photos", [])
-        if photos:
-            # Pexels provides various sizes, 'landscape' or 'original' is usually good
-            # 'portrait' is also good for reels
-            return photos[0]["src"]["portrait"] # Using portrait size for vertical video
-    return None
+# ---------- IMAGE EXTRACTION & DOWNLOAD (MODIFIED) ----------
+def extract_images_from_article(article_url):
+    """Fetches article HTML and extracts absolute URLs of images."""
+    log(f"Fetching article content from: {article_url}")
+    res = safe_request("GET", article_url)
+    if not res:
+        log(f"❌ Failed to fetch article content for {article_url}")
+        return []
 
-def download_image(i, keyword):
-    url = get_image_url(keyword)
-    if not url:
-        log(f"❌ No image found for keyword: {keyword}")
+    soup = BeautifulSoup(res.text, 'html.parser')
+    img_urls = []
+    for img_tag in soup.find_all('img', src=True):
+        src = img_tag.get('src')
+        if src:
+            # Convert relative URLs to absolute URLs
+            abs_url = urljoin(article_url, src)
+            # Basic filtering for common non-content images or very small ones
+            if not any(f"/{ext}" in abs_url for ext in ["gif", "svg", "icon", "logo", "avatar"]) and \
+               not (img_tag.get('width') and int(img_tag['width']) < 100) and \
+               not (img_tag.get('height') and int(img_tag['height']) < 100):
+                img_urls.append(abs_url)
+    log(f"Found {len(img_urls)} candidate images in article.")
+    return list(set(img_urls)) # Remove duplicates
+
+def download_specific_image(i, image_url):
+    """Downloads a specific image from a given URL."""
+    if not image_url or not image_url.startswith("http"):
+        log(f"❌ Invalid or empty image URL provided for scene {i}: {image_url}")
         return False
-    res = safe_request("GET", url, stream=True)
+    
+    log(f"Attempting to download image for scene {i} from: {image_url}")
+    res = safe_request("GET", image_url, stream=True)
     if not res:
         return False
-    path = os.path.join(TEMP_DIR, f"img_{i}.jpg") # Renamed to img_ for clarity
+    
+    # Infer file extension from URL
+    parsed_url = urlparse(image_url)
+    filename = os.path.basename(parsed_url.path)
+    if '.' not in filename: # Fallback if no extension in path
+        ext = 'jpg' # Default to jpg
+    else:
+        ext = filename.split('.')[-1].lower()
+        if ext not in ['jpg', 'jpeg', 'png', 'webp']: # Only allow common image formats
+            ext = 'jpg'
+    
+    path = os.path.join(TEMP_DIR, f"img_{i}.{ext}")
     try:
         with open(path, "wb") as f:
             for chunk in res.iter_content(1024 * 1024):
                 f.write(chunk)
+        log(f"✅ Downloaded image for scene {i} to {path}")
         return True
     except Exception as e:
-        log(f"❌ Error downloading image {url}: {e}")
+        log(f"❌ Error downloading image {image_url}: {e}")
         return False
 
-# ---------- CORE ----------
+# ---------- CORE (MODIFIED) ----------
 def select_topic():
     items = []
     for url in SCIENCE_FEEDS:
         try:
-            items += feedparser.parse(url).entries[:3]
+            feed = feedparser.parse(url)
+            for entry in feed.entries:
+                # Prioritize entries with a link that can be fetched
+                if hasattr(entry, 'link') and entry.link:
+                    items.append(entry)
+                    if len(items) >= 9: # Limit entries to avoid huge lists
+                        break
+            if len(items) >= 9:
+                break
         except Exception as e:
             log(f"❌ Error parsing feed {url}: {e}")
-            pass
     return random.choice(items) if items else None
 
-def generate_script(article):
+def generate_script(article_title, article_url, candidate_image_urls):
     best_hooks = get_best_hooks()
-    # MODIFIED PROMPT: Ask Gemini to suggest keywords for IMAGES
+    # MODIFIED PROMPT: Ask Gemini to select image URLs from the provided list
+    # or return "NONE" if no suitable image is found for the scene.
     prompt = f"""
-    Create a viral short video script for a science reel.
+    Create a viral short video script for a science reel based on the topic.
+    For each scene, suggest the best image URL from the provided `candidate_images` list that visually represents the scene's text.
+    If no image in the list is suitable for a scene, return "NONE" for `image_url`.
     
     RULES:
     - Give 3 different hooks (short, powerful, curiosity-based)
     - Max 10 words per hook
     - Maximum 5 scenes only
     - Each scene short and visually descriptive
-    - Each scene MUST include a single, concise keyword or phrase for a related IMAGE. This keyword should be for visual search.
+    - Each scene MUST include an "image_url" field, which is a direct URL from the `candidate_images` list, or "NONE".
     - Total video under 60 seconds
     
     Caption must:
@@ -176,11 +209,12 @@ def generate_script(article):
     Return JSON:
     {{
      "hooks": ["...", "...", "..."],
-     "scenes":[{{"text":"...", "image_kw":"..."}}], # Changed "kw" to "image_kw"
+     "scenes":[{{"text":"...", "image_url":"..."}}], # Changed from "image_kw" to "image_url"
      "caption":"..."
     }}
     
-    Topic: {article.title}
+    Topic: {article_title}
+    Candidate Images: {json.dumps(candidate_image_urls)}
     """
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
@@ -190,7 +224,6 @@ def generate_script(article):
         return None
 
     response_json = res.json()
-    # Check for errors in the response
     if 'error' in response_json:
         log(f"❌ Gemini API error: {response_json['error']}")
         return None
@@ -200,18 +233,35 @@ def generate_script(article):
 
 # ---------- MAIN ----------
 def job():
-    log("🚀 STARTING SYSTEM - Image Version")
+    log("🚀 STARTING SYSTEM - Direct Image Download Version")
 
     article = select_topic()
-    if not article:
-        log("❌ No topic selected.")
+    if not article or not hasattr(article, 'link'):
+        log("❌ No valid topic with a link selected.")
         return
 
-    data = generate_script(article)
+    article_url = article.link
+    log(f"Selected article: {article.title} ({article_url})")
+
+    # STEP 1: Extract candidate image URLs from the selected article
+    candidate_image_urls = extract_images_from_article(article_url)
+    if not candidate_image_urls:
+        log(f"❌ No suitable images found in the article for {article_url}. Aborting.")
+        return
+
+    # STEP 2: Generate script, asking Gemini to pick images from candidates
+    data = generate_script(article.title, article_url, candidate_image_urls)
 
     if not data or "scenes" not in data:
-        log("❌ Invalid script data or 'scenes' missing.")
+        log("❌ Invalid script data or 'scenes' missing after Gemini generation.")
         return
+
+    # Filter out scenes where Gemini returned "NONE" for image_url
+    valid_scenes = [s for s in data['scenes'] if s.get('image_url') and s['image_url'] != "NONE"]
+    if not valid_scenes:
+        log("❌ Gemini did not suggest any valid image URLs for scenes. Aborting.")
+        return
+    data['scenes'] = valid_scenes # Update scenes to only include those with images
 
     # ---------- HOOK SELECTION ----------
     hooks = data.get("hooks", [])
@@ -222,41 +272,45 @@ def job():
     data["header"] = best_hook
 
     speech = " ".join([clean_text(s['text']) for s in data['scenes']])
-    audio_path = asyncio.run(generate_audio(speech)) # Get the path from generate_audio
+    audio_path = asyncio.run(generate_audio(speech))
     audio = AudioFileClip(audio_path)
 
-    # Download images
-    # Use 'image_kw' field from the script for downloading
+    # Download specific images identified by Gemini
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-        futures = [ex.submit(download_image, i, s.get('image_kw')) for i,s in enumerate(data['scenes'])]
+        futures = [ex.submit(download_specific_image, i, s.get('image_url')) for i,s in enumerate(data['scenes'])]
         concurrent.futures.wait(futures)
 
     clips = []
-    total_duration = 0
     for i in range(len(data['scenes'])):
-        image_path = os.path.join(TEMP_DIR, f"img_{i}.jpg")
-        scene_text = clean_text(data['scenes'][i]['text'])
+        scene_data = data['scenes'][i]
+        image_url = scene_data.get('image_url')
+        scene_text = clean_text(scene_data['text'])
         
-        # Calculate approximate duration for this scene's audio
-        # A very rough estimate: 1 word per 0.5 seconds
+        # Determine image file extension from URL, default to jpg
+        ext = 'jpg'
+        if image_url:
+            parsed_url = urlparse(image_url)
+            filename = os.path.basename(parsed_url.path)
+            if '.' in filename:
+                ext_from_url = filename.split('.')[-1].lower()
+                if ext_from_url in ['jpg', 'jpeg', 'png', 'webp']:
+                    ext = ext_from_url
+
+        image_path = os.path.join(TEMP_DIR, f"img_{i}.{ext}")
+        
         words_in_scene = len(scene_text.split())
-        approx_scene_duration = max(3, words_in_scene * 0.4) # Minimum 3 seconds per image
+        approx_scene_duration = max(3, words_in_scene * 0.4)
 
         if not os.path.exists(image_path):
-            log(f"❌ Image not found for scene {i} (keyword: {data['scenes'][i].get('image_kw')}). Skipping.")
+            log(f"❌ Downloaded image file not found for scene {i} (URL: {image_url}). Skipping scene.")
             continue
 
-        # Load image as ImageClip
         img_clip = ImageClip(image_path)
-        
-        # Ensure image fits vertical video format (1080x1920)
-        # Resize the image to fit the height, then crop to width
         img_clip = img_clip.resize(height=1920)
-        if img_clip.w < 1080: # If image is too narrow, resize width instead and center crop
+        if img_clip.w < 1080:
             img_clip = img_clip.resize(width=1080)
         img_clip = img_clip.crop(x_center=img_clip.w/2, width=1080)
-
-        img_clip = img_clip.set_duration(approx_scene_duration) # Set duration for the image
+        img_clip = img_clip.set_duration(approx_scene_duration)
         
         text_clip = TextClip(
             scene_text,
@@ -264,49 +318,46 @@ def job():
             color="white",
             method="caption",
             size=(900, 300),
-            bg_color="transparent" # Changed to transparent for better overlay
+            bg_color="transparent"
         ).set_position(("center", "bottom")).set_duration(approx_scene_duration)
 
         clip = CompositeVideoClip([img_clip, text_clip])
         clips.append(clip)
-        total_duration += approx_scene_duration
 
     if len(clips) < 2:
-        log("❌ Not enough valid image clips to create video.")
+        log("❌ Not enough valid image clips to create video after processing. Aborting.")
         return
 
     video = concatenate_videoclips(clips)
 
-    # Match video duration to audio duration
     if audio.duration < video.duration:
         video = video.subclip(0, audio.duration)
     elif audio.duration > video.duration:
-        # If audio is longer, extend the last image clip
+        # Extend the last image clip if audio is longer
         last_clip = clips[-1]
         remaining_audio_duration = audio.duration - video.duration
         extended_last_clip = last_clip.set_duration(last_clip.duration + remaining_audio_duration)
         clips[-1] = extended_last_clip
-        video = concatenate_videoclips(clips) # Re-concatenate with extended last clip
-        video = video.set_duration(audio.duration) # Ensure video duration now matches audio
+        video = concatenate_videoclips(clips)
+        video = video.set_duration(audio.duration)
     
     audio = audio.audio_fadein(0.5).audio_fadeout(0.5)
     video = video.set_audio(audio)
 
-    # HEADER TEXT (top)
     header = TextClip(
         data.get("header", ""),
         fontsize=70,
         color="white",
         method="caption",
         size=(900, 200),
-        bg_color="transparent" # Changed to transparent
+        bg_color="transparent"
     ).set_position(("center", "top")).set_duration(video.duration)
 
     video = CompositeVideoClip([video, header])
     
-    output_video_path = "final.mp4"
+    output_video_path = os.path.join(TEMP_DIR, "final.mp4") # Save to TEMP_DIR before moving/uploading
     log(f"Writing final video to {output_video_path}...")
-    video.write_videofile(output_video_path, fps=24, preset="medium", threads=4) # Added preset and threads for faster encoding
+    video.write_videofile(output_video_path, fps=24, preset="medium", threads=4)
     log(f"✅ Video created: {output_video_path}")
 
     # ---------- SAVE DATA ----------
@@ -315,6 +366,7 @@ def job():
         "hooks": data.get("hooks"),
         "caption": data.get('caption', 'Follow for more 🔥'),
         "topic": article.title,
+        "article_url": article_url, # Add original article URL
         "time": time.time(),
         "views": None
     }
@@ -342,7 +394,6 @@ def job():
             creds = Credentials.from_authorized_user_file('youtube_token.json')
             youtube = build('youtube','v3',credentials=creds)
             
-            # Check if token is expired/invalid, try to refresh
             if creds.expired and creds.refresh_token:
                 creds.refresh(requests.Request())
                 with open("youtube_token.json", "w") as token:
@@ -367,11 +418,12 @@ def job():
         except Exception as e:
             log(f"Error deleting {f}: {e}")
 
-    # Ensure moviepy clips are closed
     for c in clips:
+        if c.audio: c.audio.close() # Ensure audio is closed if present
+        if c.reader: c.reader.close() # Ensure video reader is closed
         c.close()
-    video.close()
-    audio.close()
+    if 'video' in locals() and video: video.close()
+    if 'audio' in locals() and audio: audio.close()
 
 
 # ---------- MULTI RUN ----------
@@ -384,8 +436,7 @@ def run_multiple():
             time.sleep(random.randint(300, 900))
         except Exception as e:
             log(f"Run {i+1} failed: {e}")
-            # Optionally, add a shorter sleep or specific error handling here
-            time.sleep(60) # Short sleep on failure to avoid rapid retries
+            time.sleep(60)
 
 if __name__ == "__main__":
     run_multiple()
