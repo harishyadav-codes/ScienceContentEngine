@@ -59,7 +59,12 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
     clean_txt = clean_text(txt)
     if not clean_txt or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
-        txt_clip = TextClip(clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE, stroke_color='black', stroke_width=8, method='caption', size=(950, None)).set_duration(duration).set_position(pos)
+        # THE FIX: Reduced stroke_width to 3 to prevent the 'Swiss Cheese' holes in the font
+        txt_clip = TextClip(
+            clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
+            stroke_color='black', stroke_width=3, method='caption', size=(950, None)
+        ).set_duration(duration).set_position(pos)
+        
         return txt_clip.resize(lambda t: min(1.0, 0.8 + (t / max(0.01, duration*0.2)) * 0.2))
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
@@ -209,8 +214,11 @@ def job():
         
         # G. KINETIC TEXT & HOOK
         hook_text = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
-        hook_clip = TextClip(hook_text.upper(), fontsize=150, color='#FFD700', font=FONT_FILE, stroke_color='black', stroke_width=10, method='caption', size=(950, None)).set_duration(2.5).set_position(('center', 350)).crossfadeout(0.3)
-
+         # THE FIX: Reduced stroke_width to 4 for the massive header
+        hook_clip = TextClip(
+            hook_text.upper(), fontsize=150, color='#FFD700', font=FONT_FILE, 
+            stroke_color='black', stroke_width=4, method='caption', size=(950, None)
+        ).set_duration(2.5).set_position(('center', 350)).crossfadeout(0.3)
         subs =[hook_clip]
         FILLER_WORDS =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF']
         
