@@ -1,4 +1,5 @@
 import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, base64, time
+import urllib.parse # ADDED: Required for Pollinations AI URL encoding
 import concurrent.futures
 from io import BytesIO
 
@@ -25,7 +26,7 @@ GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY") # Kept as a safety fallback
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "Montserrat-Bold.ttf" 
+FONT_FILE = "Montserrat-Bold.ttf" # Make sure this file is in your GitHub repo!
 
 SCIENCE_FEEDS =[
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
@@ -63,37 +64,56 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
         return txt_clip.resize(lambda t: min(1.0, 0.8 + (t / max(0.01, duration*0.2)) * 0.2))
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. AI IMAGE GENERATION (WITH PEXELS FALLBACK) ---
+# --- 3. FREE AI IMAGE GENERATION (POLLINATIONS) ---
 def generate_ai_image_task(i, prompt):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key={GEMINI_KEY}"
+    img_path = f"scene_{i}.png"
     enhanced_prompt = f"{prompt}. Hyper-realistic, 8k resolution, cinematic lighting, vertical photography."
-    payload = {"instances": [{"prompt": enhanced_prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "9:16"}}
     
-    try:
-        response = requests.post(url, json=payload, timeout=30).json()
-        if 'predictions' in response: img_b64 = response['predictions'][0]['bytesBase64Encoded']
-        elif 'generatedImages' in response: img_b64 = response['generatedImages'][0]['image']['imageBytes']
-        else: raise ValueError("AI Image Blocked")
+    # URL ENCODING FOR POLLINATIONS
+    safe_prompt = urllib.parse.quote(enhanced_prompt)
+    url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true"
+    
+    # BYPASS GITHUB ACTIONS IP BLOCK
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
+    for attempt in range(3):
+        try:
+            print(f"🎨 Generating AI Image {i} via Pollinations (Attempt {attempt+1})...")
+            # 45 second timeout is CRUCIAL for free image APIs
+            res = requests.get(url, headers=headers, timeout=45)
+            
+            if res.status_code == 200:
+                img = Image.open(BytesIO(res.content)).convert("RGBA")
+                # Apply your dark cinematic filter
+                img = ImageEnhance.Brightness(img).enhance(0.4)
+                img.save(img_path, "PNG")
+                return (i, True, img_path)
+            else:
+                print(f"⚠️ Pollinations returned status {res.status_code}. Retrying...")
+        except requests.exceptions.Timeout:
+            print(f"⚠️ Pollinations timed out. The server is busy. Retrying...")
+        except Exception as e:
+            print(f"⚠️ Pollinations error: {e}")
         
-        img = Image.open(BytesIO(base64.b64decode(img_b64))).convert("RGBA")
+        time.sleep(5) # Wait before retry
+
+    print(f"⚠️ Pollinations failed for scene {i}. Using Pexels Fallback...")
+    
+    # IRONCLAD FALLBACK: If AI completely fails, get a Pexels photo
+    try:
+        fallback_kw = " ".join(prompt.split()[:2])
+        p_headers = {"Authorization": PEXELS_KEY}
+        p_res = requests.get(f"https://api.pexels.com/v1/search?query={fallback_kw}&per_page=1&orientation=portrait", headers=p_headers).json()
+        img_url = p_res['photos'][0]['src']['large2x'] if p_res.get('photos') else "https://images.pexels.com/photos/2098428/pexels-photo-2098428.jpeg"
+        img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGBA").resize((1080, 1920))
         img = ImageEnhance.Brightness(img).enhance(0.4)
-        img_path = f"scene_{i}.png"
         img.save(img_path, "PNG")
         return (i, True, img_path)
-    except Exception as e:
-        print(f"⚠️ Imagen failed for scene {i} ({e}). Using Pexels Fallback...")
-        # IRONCLAD FALLBACK: If AI blocks the prompt, get a Pexels photo using the first 2 words
-        try:
-            fallback_kw = " ".join(prompt.split()[:2])
-            headers = {"Authorization": PEXELS_KEY}
-            p_res = requests.get(f"https://api.pexels.com/v1/search?query={fallback_kw}&per_page=1&orientation=portrait", headers=headers).json()
-            img_url = p_res['photos'][0]['src']['large2x'] if p_res.get('photos') else "https://images.pexels.com/photos/2098428/pexels-photo-2098428.jpeg"
-            img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGBA").resize((1080, 1920))
-            img = ImageEnhance.Brightness(img).enhance(0.4)
-            img_path = f"scene_{i}.png"
-            img.save(img_path, "PNG")
-            return (i, True, img_path)
-        except: return (i, False, None)
+    except Exception as e: 
+        print(f"❌ Fallback failed: {e}")
+        return (i, False, None)
 
 # --- 4. THE AI ANALYST & FEEDBACK LOOP ---
 def get_ai_optimization_rule():
@@ -179,7 +199,7 @@ def job():
                 dur = (len(w) / max(1, total_chars)) * audio.duration
                 word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur}); curr_t += dur
 
-        # E. PARALLEL IMAGEN 3 GENERATION
+        # E. PARALLEL IMAGE GENERATION
         media_results =[None] * len(data['scenes'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             futures = {executor.submit(generate_ai_image_task, i, scene['img_prompt']): i for i, scene in enumerate(data['scenes'])}
@@ -223,10 +243,15 @@ def job():
             subs.append(pop_text_clip(word, fsize, clr, dur, 'center').set_start(start_t))
 
         # H. MIX & RENDER
-        m_files =[f for f in os.listdir("music") if f.endswith(".mp3")]
-        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06).audio_fadein(2.0)
-        
-        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
+        # NOTE: Ensure you have a 'music' folder with at least one .mp3 file in your GitHub Repo!
+        m_files =[f for f in os.listdir("music") if f.endswith(".mp3")] if os.path.exists("music") else []
+        if m_files:
+            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06).audio_fadein(2.0)
+            final_audio = CompositeAudioClip([audio, bg_m])
+        else:
+            final_audio = audio # Fallback if no music folder found
+            
+        final_video = CompositeVideoClip([bg_video] + subs).set_audio(final_audio)
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
         # I. UPLOAD & RECORD ANALYTICS
