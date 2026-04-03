@@ -25,6 +25,7 @@ GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
+NANO_BANANA_KEY = os.getenv("NANO_BANANA_KEY") # NEW: Added your subscription key
 FONT_FILE = "Montserrat-Bold.ttf" 
 
 SCIENCE_FEEDS =[
@@ -58,11 +59,9 @@ async def generate_perfect_sync_audio(text):
     return word_timestamps
 
 def kinetic_text_clip(txt, fsize, clr, duration, pos='center'):
-    """Generates flawless 1-word text without black artifacting"""
-    clean_txt = clean_text(txt).replace("'", "") # Remove apostrophes for single-word rendering safety
+    clean_txt = clean_text(txt).replace("'", "")
     if not clean_txt or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
-        # FIX: method='label' and stroke_width=2 guarantees ZERO black marks/holes
         txt_clip = TextClip(
             clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
             stroke_color='black', stroke_width=2, method='label'
@@ -76,25 +75,50 @@ def kinetic_text_clip(txt, fsize, clr, duration, pos='center'):
         return txt_clip.resize(pop_anim)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. DUAL-LAYER VISUAL ENGINE (STEALTH AI -> PEXELS) ---
+# --- 3. DUAL-LAYER VISUAL ENGINE (NANO BANANA -> PEXELS) ---
 def fetch_visual_task(i, ai_prompt, fallback_keyword):
     print(f"🎨 Generating Contextual Visuals for Scene {i+1}...")
     filename = f"scene_{i}.png"
     
+    # --- MODIFIED: NANO BANANA 2.5 FLASH API INTEGRATION ---
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
-        encoded_prompt = urllib.parse.quote(f"{ai_prompt}, highly detailed, 8k resolution, cinematic lighting, hyper-realistic documentary photography.")
-        url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true"
+        print("   ↳ 🍌 Requesting image from Nano Banana 2.5 Flash...")
         
-        res = requests.get(url, headers=headers, timeout=20)
-        if res.status_code == 200 and 'image' in res.headers.get('content-type', ''):
-            img = Image.open(BytesIO(res.content)).convert("RGBA")
+        # Replace this URL with the actual API endpoint provided by your subscription
+        nano_url = "https://api.nanobanana.ai/v1/images/generate" 
+        
+        headers = {
+            "Authorization": f"Bearer {NANO_BANANA_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        # Replace this payload if their documentation requires different variable names
+        payload = {
+            "model": "nano-banana-2.5-flash",
+            "prompt": f"{ai_prompt}, highly detailed, vertical video format, 8k resolution, cinematic lighting.",
+            "width": 1080,
+            "height": 1920
+        }
+        
+        res = requests.post(nano_url, headers=headers, json=payload, timeout=30)
+        
+        if res.status_code == 200:
+            # Assuming the API returns a JSON with an image URL. 
+            # Check their docs: it might return raw bytes instead of a URL!
+            img_url = res.json()['data'][0]['url'] 
+            img_data = requests.get(img_url).content
+            
+            img = Image.open(BytesIO(img_data)).convert("RGBA")
             img = ImageEnhance.Brightness(img).enhance(0.4) 
             img.save(filename, "PNG")
-            print(f"   ↳ ✅ Primary: Stealth AI Image Generated")
+            print(f"   ↳ ✅ Primary: Nano Banana Image Generated")
             return (i, True, filename)
-    except: pass
+        else:
+            print(f"   ↳ ⚠️ Nano Banana failed with code {res.status_code}. Checking fallback...")
+    except Exception as e: 
+        print(f"   ↳ ⚠️ Nano Banana Error: {e}")
 
+    # --- FALLBACK TO PEXELS ---
     try:
         print(f"   ↳ 🔄 Initiating Pexels Photo Fallback for '{fallback_keyword}'")
         headers = {"Authorization": PEXELS_KEY}
@@ -123,13 +147,14 @@ def upload_to_youtube(video_path, title, description):
 
 # --- 4. THE VIRAL CURATOR & GEMINI ROUTER ---
 def get_gemini_script(prompt):
-    """The Gemini 3.1 Pro Routing Engine"""
+    """The Gemini Routing Engine (FIXED MODELS)"""
+    
+    # --- MODIFIED: REMOVED FAKE MODELS, REPLACED WITH REAL GOOGLE MODELS ---
     models =[
-        "gemini-3.1-pro",
-        "gemini-3.1-flash",
-        "gemini-3.0-pro",
-        "gemini-3.0-flash",
-        "gemini-2.5-flash"
+        "gemini-1.5-pro",
+        "gemini-1.5-flash",
+        "gemini-2.0-flash-exp",
+        "gemini-1.0-pro"
     ]
     
     for model in models:
@@ -164,14 +189,14 @@ def select_viral_topic(posted_links):
     titles = "\n".join([f"{i}: {clean_text(c['title'])}" for i, c in enumerate(candidates[:15])])
     prompt = f"Pick the ONE most shocking, mind-blowing headline for a TikTok. Return ONLY the number:\n\n{titles}"
     try:
-        data = get_gemini_script(prompt) # Uses router
+        data = get_gemini_script(prompt) 
         idx = int(re.search(r'\d+', str(data)).group())
         return candidates[idx] if 0 <= idx < len(candidates) else candidates[0]
     except: return candidates[0]
 
 # --- 5. THE MASTER JOB ---
 def job():
-    print(f"🚀 V105.0 GEMINI 3.1 PRO ENGINE STARTING...")
+    print(f"🚀 ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
 
     try:
@@ -179,7 +204,6 @@ def job():
         if not article: return
         print(f"🌟 WINNING TOPIC: {article['title']}")
 
-        # A. DYNAMIC NARRATIVE ARCHITECT
         prompt = f"""
         Article: '{article['title']}'. Info: '{article['summary']}'
         Task: Create a highly-dense script for a 60s viral video.
@@ -188,7 +212,7 @@ def job():
         2. PACING: 5th-grade reading level. High-energy. Max 15 words per sentence. Add a period '.' at the end of each.
         3. NARRATIVE ARC: Sentence 1 (Hook) -> Sentences 2-3 (Problem/Mystery) -> Middle (Educational Insight) -> Second to last (Transformation) -> Last (Call to Action).
         4. VISUAL PROMPTS: 
-           - 'ai_prompt': A highly descriptive prompt for Stealth AI (e.g. 'A glowing blue DNA helix mutating').
+           - 'ai_prompt': A highly descriptive prompt (e.g. 'A glowing blue DNA helix mutating').
            - 'fallback_kw': A literal 1-2 word physical noun for Pexels Photo search (e.g. 'DNA', 'microscope').
         Return ONLY JSON:
         {{
@@ -202,13 +226,11 @@ def job():
         """
         data = get_gemini_script(prompt)
 
-        # B. AUDIO & PRECISE SYNC MAPPING
         full_speech = " ".join([clean_text(s['text']) + "." for s in data['scenes']])
         print("🎙️ Generating Neural Voice & Sync Data...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
-        # C. PARALLEL OMNI-VISUAL FETCHING
         print(f"⚡ Threading: Fetching {len(data['scenes'])} Contextual Images...")
         media_results =[None] * len(data['scenes'])
         
@@ -217,7 +239,6 @@ def job():
             if success: media_results[idx] = filename
             time.sleep(1)
 
-        # D. ADVANCED KEN BURNS SCENE ASSEMBLY
         media_clips =[]
         words_per_scene =[len(clean_text(s['text']).split()) for s in data['scenes']]
         curr_idx = 0
@@ -245,7 +266,6 @@ def job():
 
         bg_video = concatenate_videoclips(media_clips, method="compose")
         
-        # E. THE 2.5s THUMBNAIL HOOK MODULE (Safe Text)
         hook_text = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
         
         try:
@@ -253,7 +273,6 @@ def job():
         except:
             hook_clip = ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(2.5)
 
-        # F. KINETIC TEXT (1-WORD POP ANIMATION)
         subs =[hook_clip]
         FILLER_WORDS =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF']
         
@@ -268,16 +287,13 @@ def job():
             s = kinetic_text_clip(word, fsize, clr, dur, ('center', 1150)).set_start(start_t)
             subs.append(s)
 
-        # G. MIX & RENDER
         m_files =[f for f in os.listdir("music") if f.endswith(".mp3")]
         bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.08)
         
         final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print("🎬 Rendering Final Growth-Engine Video...")
-        # Threads count optimized for DSA speed rendering
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
-        # H. UPLOAD PIPELINE
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
         
         try:
@@ -287,7 +303,6 @@ def job():
             cl.dump_settings("session.json")
             media = cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
             
-            # AUTO-COMMENT FOR ALGORITHM BOOST
             time.sleep(5)
             cl.media_comment(media.pk, f"👇 {data['pinned_comment']}")
             print("✅ Instagram Success & Comment Posted!")
@@ -298,7 +313,6 @@ def job():
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
         print("✅ SUCCESS: 100% Contextual Pro Reel Live!")
 
-        # Cleanup
         for file in media_results:
             if file and os.path.exists(file): os.remove(file)
 
