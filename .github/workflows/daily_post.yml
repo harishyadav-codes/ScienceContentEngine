@@ -5,7 +5,6 @@ on:
     - cron: '0 10,19 * * *'
   workflow_dispatch:
 
-# --- THIS SECTION FIXES THE PERMISSION ERROR ---
 permissions:
   contents: write
 
@@ -13,42 +12,53 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4 # Updated to v4
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v5 # Updated to v5
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
       - name: Install ImageMagick
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick
-          # THIS IS THE CRITICAL FIX: It removes the restrictive security policy
-          # so MoviePy can draw text using temporary files.
+          sudo apt-get install -y imagemagick ffmpeg
           sudo rm /etc/ImageMagick-6/policy.xml || true
           sudo rm /etc/ImageMagick-7/policy.xml || true
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests feedparser Pillow moviepy instagrapi edge-tts asyncio gTTS schedule google-api-python-client google-auth-oauthlib
+          pip install requests feedparser Pillow moviepy instagrapi edge-tts gTTS schedule google-api-python-client google-auth-oauthlib
+
       - name: Run script
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           INSTA_USER: ${{ secrets.INSTA_USER }}
           INSTA_PASS: ${{ secrets.INSTA_PASS }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }} 
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: python main.py
 
+      # ---------- SAVE DATA.JSON (NEW - IMPORTANT) ----------
+      - name: Save data.json
+        run: |
+          touch data.json
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@github.com"
+          git add data.json
+          git commit -m "Update data.json" || echo "No changes"
+          git push
+
+      # ---------- EXISTING MEMORY SAVE ----------
       - name: Save memory
         run: |
           git config --global user.name 'github-actions'
           git config --global user.email 'github-actions@github.com'
-          # This creates the file if it doesn't exist so it doesn't crash
-          touch posted.txt 
+          touch posted.txt
           git add posted.txt session.json || echo "Nothing to add"
           git commit -m "Update posted links" || echo "Nothing to commit"
           git push
