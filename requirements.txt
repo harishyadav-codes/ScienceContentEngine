@@ -8,3 +8,4 @@ asyncio
 re
 google-api-python-client
 google-auth-oauthlib
+beautifulsoup4 
