@@ -1,6 +1,6 @@
 import requests, json, feedparser, os, random, asyncio, edge_tts, re, platform, time
 import concurrent.futures
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips
+from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, TextClip, CompositeVideoClip
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
@@ -65,7 +65,20 @@ def clean_text(text):
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text or "")
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split())
+def hook_score(hook):
+    score = 0
+    power_words = ["not", "never", "impossible", "secret", "hidden", "break"]
 
+    if len(hook.split()) <= 10:
+        score += 1
+
+    if any(word in hook.lower() for word in power_words):
+        score += 2
+
+    if "..." in hook or "?" in hook:
+        score += 1
+
+    return score
 # ---------- LEARNING ----------
 def get_best_hooks():
     try:
@@ -126,22 +139,31 @@ def select_topic():
 
 def generate_script(article):
     best_hooks = get_best_hooks()
-
     prompt = f"""
     Create a viral short video script.
-
+    
     RULES:
+    - Give 3 different hooks (short, powerful, curiosity-based)
+    - Max 10 words per hook
     - Maximum 5 scenes only
-    - Each sentence max 10 words
-    - First sentence must be shocking
-    - Total video length under 60 seconds
-
+    - Each scene short and visual
+    - Total video under 60 seconds
+    
+    Caption must:
+    - create curiosity
+    - include call to action
+    - include 3–5 hashtags
+    
     Use style similar to:
     {best_hooks}
-
+    
     Return JSON:
-    header, scenes(text, kw), caption
-
+    {{
+     "hooks": ["...", "...", "..."],
+     "scenes":[{{"text":"...", "kw":"..."}}],
+     "caption":"..."
+    }}
+    
     Topic: {article.title}
     """
 
@@ -162,8 +184,19 @@ def job():
         return
 
     data = generate_script(article)
+
     if not data or "scenes" not in data:
+        log("❌ Invalid script")
         return
+    # ---------- HOOK SELECTION ----------
+    hooks = data.get("hooks", [])
+
+    if hooks:
+        best_hook = max(hooks, key=hook_score)
+    else:
+        best_hook = "Amazing Science Fact"
+
+    data["header"] = best_hook
 
     speech = " ".join([clean_text(s['text']) for s in data['scenes']])
     asyncio.run(generate_audio(speech))
@@ -181,6 +214,15 @@ def job():
             continue
 
         clip = VideoFileClip(path).subclip(0, 3)  # 🔥 LIMIT LENGTH
+        text = TextClip(
+            clean_text(data['scenes'][i]['text']),
+            fontsize=50,
+            color="white",
+            method="caption",
+            size=(900, 300)
+        ).set_position(("center", "bottom")).set_duration(3)
+
+        clip = CompositeVideoClip([clip, text])
         clip = clip.without_audio().resize(height=1920)
         clip = clip.crop(x_center=clip.w/2, width=1080)
         clips.append(clip)
@@ -189,18 +231,38 @@ def job():
         log("❌ Not enough clips")
         return
 
-    video = concatenate_videoclips(clips).set_audio(audio)
+    video = concatenate_videoclips(clips)
+
+    # match durations
+    if audio.duration < video.duration:
+        video = video.subclip(0, audio.duration)
+    else:
+        audio = audio.subclip(0, video.duration)
+    
+    audio = audio.audio_fadein(0.5).audio_fadeout(0.5)
+    video = video.set_audio(audio)
+
+    # HEADER TEXT (top)
+    header = TextClip(
+        data.get("header", ""),
+        fontsize=70,
+        color="white",
+        method="caption",
+        size=(900, 200)
+    ).set_position(("center", "top")).set_duration(video.duration)
+
+    video = CompositeVideoClip([video, header])
     video.write_videofile("final.mp4", fps=24)
 
     # ---------- SAVE DATA ----------
     record = {
         "title": data.get('header'),
-        "caption": data.get('caption'),
+        "hooks": data.get("hooks"),
+        "caption": data.get('caption', 'Follow for more 🔥'),
         "topic": article.title,
         "time": time.time(),
         "views": None
     }
-
     with open("data.json", "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
