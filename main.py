@@ -4,7 +4,7 @@ from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips,
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
-from googleapri_client.http import MediaFileUpload
+from googleapiclient.http import MediaFileUpload # <--- Corrected
 from google.oauth2.credentials import Credentials
 from PIL import Image
 
