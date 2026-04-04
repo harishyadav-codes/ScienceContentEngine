@@ -86,11 +86,24 @@ def job():
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
     
     try:
-        # A. Sourcing
+        # A. SOURCING (Robust Check)
         random.shuffle(SCIENCE_FEEDS)
-        article = next((e for e in feedparser.parse(SCIENCE_FEEDS[0]).entries if e.link not in posted), None)
-        if not article: return
-        print(f"🌟 TOPIC: {article.title}")
+        article = None
+        for url in SCIENCE_FEEDS:
+            feed = feedparser.parse(url)
+            # Only pick articles with valid titles and links
+            valid_entries = [e for e in feed.entries if 'title' in e and 'link' in e]
+            
+            # Find an unposted article that isn't boring
+            boring = ['knee', 'pain', 'exercise', 'diet', 'health']
+            article = next((e for e in valid_entries if e.link not in posted and not any(w in e.title.lower() for w in boring)), None)
+            
+            if article: break # We found a good one!
+        
+        if not article: 
+            print("⏭️ No fresh viral topics found. Idling until next check."); return
+            
+        print(f"🌟 WINNING TOPIC: {article.title}")
 
         # B. Gemini Brain
         # C. DYNAMIC NARRATIVE ARCHITECT
