@@ -93,8 +93,30 @@ def job():
         print(f"🌟 TOPIC: {article.title}")
 
         # B. Gemini Brain
+        # C. DYNAMIC NARRATIVE ARCHITECT
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
-        prompt = f"Topic: '{article.title}'. Create a 60s viral science script. Rules: 8-12 sentences. 'ai_prompt' must be a physical noun keyword for image gen. Return ONLY JSON: {{'header': 'title', 'scenes': [{{'text': '...', 'ai_prompt': '...'}], 'caption': 'tags'}}"
+        
+        # We define the JSON structure using double braces {{ }} to escape them
+        json_structure = """
+        {
+          "header": "3-word title",
+          "scenes": [
+            {"text": "Sentence 1 hook.", "ai_prompt": "descriptive visual prompt"},
+            {"text": "Sentence 2 detail.", "ai_prompt": "descriptive visual prompt"}
+          ],
+          "caption": "Viral caption"
+        }
+        """
+        
+        prompt = f"""
+        Article Title: '{article.title}'
+        Task: Create a 60-second documentary script.
+        Rules:
+        1. 8-12 sentences total.
+        2. 'ai_prompt' must be a highly descriptive visual scene.
+        Return ONLY valid JSON that matches this structure:
+        {json_structure}
+        """
         r = requests.post(g_url, json={"contents": [{"parts": [{"text": prompt}]}], "safetySettings": [{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}).json()
         data = json.loads(r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', ''))
 
