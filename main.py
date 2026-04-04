@@ -1,5 +1,4 @@
 import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, urllib.parse, time
-import concurrent.futures
 from io import BytesIO
 
 # --- 1. CORE REPAIRS & SECURITY ---
@@ -20,6 +19,7 @@ if platform.system() == "Windows":
 else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
+# --- CREDENTIALS ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
@@ -42,6 +42,7 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_perfect_sync_audio(text):
+    """Generates ultra-fast neural audio with precise millisecond boundary mapping"""
     communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+25%", pitch="-1Hz")
     word_timestamps =[]
     try:
@@ -57,14 +58,17 @@ async def generate_perfect_sync_audio(text):
     return word_timestamps
 
 def pop_text_clip(txt, fsize, clr, duration, pos='center'):
+    """Generates the MASSIVE 1-word pop-in animation"""
     clean_txt = clean_text(txt).replace("'", "")
     if not clean_txt or duration <= 0: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
     try:
+        # Stroke width = 4 ensures no black marks inside text
         txt_clip = TextClip(
             clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_FILE,
             stroke_color='black', stroke_width=4, method='label'
         ).set_duration(duration).set_position(pos)
         
+        # Pop-In Animation: Scales from 75% to 100% instantly
         pop_speed = 0.08
         start_scale = 0.75
         def pop_anim(t):
@@ -73,32 +77,50 @@ def pop_text_clip(txt, fsize, clr, duration, pos='center'):
         return txt_clip.resize(pop_anim)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
 
-# --- 3. STEALTH AI IMAGE GENERATOR (POLLINATIONS -> PEXELS FALLBACK) ---
+# --- 3. 100% STEALTH AI IMAGE GENERATOR (SEQUENTIAL ONLY) ---
 def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
-    print(f"🎨[Scene {i+1}] Stealth Fetching AI Art...")
+    print(f"🎨[Scene {i+1}] Stealth Fetching AI Art: '{ai_prompt}'")
     filename = f"scene_{i}.png"
     
-    # Layer 1: Pollinations AI
-    try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"}
-        enhanced_prompt = f"{ai_prompt}, highly detailed, 8k resolution, cinematic lighting, hyper-realistic vertical documentary photography"
-        encoded_prompt = urllib.parse.quote(enhanced_prompt)
-        url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={random.randint(1,9999)}"
-        
-        for attempt in range(3):
+    # ADVANCED BROWSER SPOOFING
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Connection": "keep-alive"
+    }
+    
+    # Strip weird characters from the prompt before sending to Pollinations
+    safe_prompt = re.sub(r'[^a-zA-Z0-9 \.,]', '', ai_prompt)
+    enhanced_prompt = f"{safe_prompt}, highly detailed, 8k resolution, cinematic lighting, hyper-realistic vertical documentary photography"
+    encoded_prompt = urllib.parse.quote(enhanced_prompt)
+    
+    # The random seed forces Pollinations to generate a fresh image, bypassing their cache blocks
+    url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={random.randint(1,99999)}"
+    
+    # PROGRESSIVE DELAY RETRY LOGIC
+    for attempt in range(3):
+        try:
+            print(f"   ↳ ⏳ Attempt {attempt + 1}...")
             res = requests.get(url, headers=headers, timeout=25)
-            if res.status_code == 200 and 'image' in res.headers.get('content-type', ''):
+            
+            # Verify we got an actual image and not a Cloudflare HTML block page
+            if res.status_code == 200 and 'image' in res.headers.get('content-type', '').lower():
                 img = Image.open(BytesIO(res.content)).convert("RGBA")
-                img = ImageEnhance.Brightness(img).enhance(0.4) # Darken for contrast
+                # Darken image to make white/yellow subtitles pop
+                img = ImageEnhance.Brightness(img).enhance(0.4) 
                 img.save(filename, "PNG")
-                print(f"   ↳ ✅ Success: AI Image Downloaded!")
+                print(f"   ↳ ✅ Success: Perfect AI Image Downloaded!")
                 return filename
             else:
-                time.sleep(5)
-    except: pass
-
-    # Layer 2: Pexels Photo Fallback
-    print(f"   ↳ ❌ AI Blocked/Busy. Initiating Pexels Fallback for '{fallback_keyword}'...")
+                print(f"   ↳ ⚠️ Cloudflare block detected. Waiting {5 * (attempt + 1)} seconds...")
+                time.sleep(5 * (attempt + 1))
+        except Exception as e: 
+            print(f"   ↳ ⚠️ Network Timeout. Waiting...")
+            time.sleep(5 * (attempt + 1))
+            
+    # IRONCLAD FALLBACK: Pexels 4K Photo (If Pollinations servers are completely down)
+    print(f"   ↳ ❌ AI Blocked. Switching to Pexels 4K Photo Fallback for '{fallback_keyword}'...")
     try:
         p_headers = {"Authorization": PEXELS_KEY}
         p_url = f"https://api.pexels.com/v1/search?query={fallback_keyword}&per_page=1&orientation=portrait"
@@ -108,18 +130,33 @@ def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
             img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGBA").resize((1080, 1920))
             img = ImageEnhance.Brightness(img).enhance(0.4)
             img.save(filename, "PNG")
-            print("   ↳ ✅ Success: Pexels Photo Acquired.")
+            print("   ↳ ✅ Success: Pexels Photo acquired.")
             return filename
     except: pass
 
-    # Layer 3: Failsafe Blank Screen
+    # ULTIMATE FAILSAFE (Never crash)
     print("   ↳ ⚠️ Using Dark Background Failsafe.")
     img = Image.new('RGB', (1080, 1920), (15, 15, 20))
     img.save(filename, "PNG")
     return filename
 
-# --- 4. ANALYTICS & SOURCING ---
+# --- 4. YOUTUBE UPLOADER ---
+def upload_to_youtube(video_path, title, description):
+    if not os.path.exists("youtube_token.json"): return
+    try:
+        print("📺 Uploading to YouTube Shorts...")
+        creds = Credentials.from_authorized_user_file('youtube_token.json')
+        youtube = build('youtube', 'v3', credentials=creds)
+        youtube.videos().insert(part='snippet,status', body={
+            'snippet': {'title': title[:100].upper(), 'description': description + "\n#shorts #science", 'categoryId': '28'},
+            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
+        }, media_body=MediaFileUpload(video_path, chunksize=-1, resumable=True)).execute()
+        print("✅ YouTube Success!")
+    except Exception as e: print(f"❌ YouTube Error: {e}")
+
+# --- 5. THE VIRAL CURATOR & ANALYST ---
 def get_ai_optimization_rule():
+    print("📊 AI ANALYST: Checking past performance...")
     if not os.path.exists("history.json") or not os.path.exists("youtube_token.json"): 
         return "Start with an aggressive, mind-bending question."
     try:
@@ -136,7 +173,7 @@ def get_ai_optimization_rule():
             analysis_data += f"- Hook: '{post['hook']}' -> Views: {views}\n"
 
         prompt = f"Analyze this YouTube data:\n{analysis_data}\nReturn ONLY ONE SENTENCE: A new 'Golden Rule' for today's video hook to maximize retention."
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}", json={"contents": [{"parts":[{"text": prompt}]}]}).json()
+        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}", json={"contents": [{"parts": [{"text": prompt}]}]}).json()
         rule = r['candidates'][0]['content']['parts'][0]['text'].strip()
         print(f"📈 AI ANALYST RULE: {rule}")
         return rule
@@ -163,17 +200,15 @@ def select_viral_topic(posted_links):
         return candidates[idx] if 0 <= idx < len(candidates) else candidates[0]
     except: return candidates[0]
 
-# --- 5. THE AI-CINEMA MASTER JOB ---
+# --- 6. THE AI-CINEMA MASTER JOB ---
 def job():
-    print(f"🚀 V100.1 STEALTH-AI ENGINE STARTING...")
+    print(f"🚀 V110.0 STEALTH-SEQUENTIAL ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
     history = json.load(open("history.json", "r")) if os.path.exists("history.json") else[]
 
     try:
         article = select_viral_topic(posted)
         if not article: return
-        
-        # 🐛 THE BUG FIX: Using bracket notation article['title'] instead of article.title
         print(f"🌟 WINNING TOPIC: {article['title']}")
 
         golden_rule = get_ai_optimization_rule()
@@ -188,7 +223,7 @@ def job():
         1. DYNAMIC LENGTH: Exactly 8 to 12 sentences. High-energy. Max 15 words per sentence.
         2. VISUAL PROMPTS: Write a photorealistic AI Image prompt for EACH sentence. 
            - STRICT: NO HUMANS. NO FACES. Focus on space, macro science, or environments.
-        3. FALLBACK KW: A literal 1-2 word physical noun (e.g. 'DNA', 'microscope').
+        3. FALLBACK KW: A literal 1-2 word physical noun for stock search (e.g. 'DNA', 'microscope').
         Return ONLY JSON:
         {{
           "header": "3-word shocking title",
@@ -209,19 +244,24 @@ def job():
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         audio = AudioFileClip("voice.mp3")
 
+        # Fallback if timestamps fail
         if not word_timestamps:
             words = full_speech.split(); total_chars = sum(len(w) for w in words); curr_t = 0
             for w in words:
                 dur = (len(w) / max(1, total_chars)) * audio.duration
                 word_timestamps.append({"word": w, "start": curr_t, "end": curr_t + dur}); curr_t += dur
 
-        # C. SEQUENTIAL OMNI-VISUAL FETCHING (Anti-Ban 4s Pause)
-        print(f"⚡ Fetching {len(data['scenes'])} Contextual Images...")
+        # C. STRICTLY SEQUENTIAL IMAGE FETCHING (Anti-DDoS)
+        print(f"⚡ SEQUENTIAL MODE: Fetching {len(data['scenes'])} AI Artworks safely...")
         media_results =[]
         for i, scene in enumerate(data['scenes']):
             img_file = fetch_stealth_ai_image(i, scene['ai_prompt'], scene['fallback_kw'])
             media_results.append(img_file)
-            time.sleep(4) # 🛑 Protects against Cloudflare bans
+            
+            # HARD 5-SECOND PAUSE BETWEEN REQUESTS (Do not remove this!)
+            if i < len(data['scenes']) - 1:
+                print("   ↳ ⏸️ Pausing for 5 seconds to prevent rate limits...")
+                time.sleep(5) 
 
         # D. ADVANCED KEN BURNS SCENE ASSEMBLY
         media_clips =[]
@@ -240,11 +280,11 @@ def job():
             curr_idx += num_w
             
             if filename and os.path.exists(filename):
-                img_clip = ImageClip(filename).set_duration(dur).resize(height=1920).crop(x_center=540, width=1080)
+                img_clip = ImageClip(filename).set_duration(dur).resize(height=1920).crop(x_center=540, width=1080).fx(vfx.colorx, 0.6)
                 zoom_dir = 1 if i % 2 == 0 else -1
                 if zoom_dir == 1: img_clip = img_clip.resize(lambda t: 1 + 0.03*t)
                 else: img_clip = img_clip.resize(lambda t: 1.15 - 0.03*t)
-                media_clips.append(img_clip.crossfadein(0.4))
+                media_clips.append(img_clip.crossfadein(0.3))
             else:
                 media_clips.append(ColorClip(size=(1080, 1920), color=(15, 15, 20)).set_duration(dur))
 
@@ -259,7 +299,7 @@ def job():
             ).set_duration(2.5).set_position(('center', 450)).crossfadeout(0.3)
         except: hook_clip = ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(2.5)
 
-        # F. KINETIC TEXT (POP-ANIMATION)
+        # F. KINETIC TEXT (1-WORD POP ANIMATION)
         subs =[hook_clip]
         FILLER_WORDS =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF']
         
@@ -278,8 +318,9 @@ def job():
         m_files =[f for f in os.listdir("music") if f.endswith(".mp3")]
         bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.06).audio_fadein(2.0)
         
-        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
+        final_video = CompositeVideoClip([bg_video, header_clip] + subs).set_audio(CompositeAudioClip([audio, bg_m]))
         print("🎬 Rendering Cinema-AI Architect Video...")
+        # Since images are fetched sequentially, we make up time here by using all CPU cores for the final render
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
         # H. UPLOAD PIPELINE
@@ -302,15 +343,20 @@ def job():
             cl.dump_settings("session.json")
             media = cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
             
+            # AUTO-COMMENT FOR ALGORITHM BOOST
             time.sleep(5)
             cl.media_comment(media.pk, f"👇 {data.get('pinned_comment', 'What do you think?')}")
             print("✅ Instagram Success & Comment Posted!")
         except Exception as e: print(f"❌ IG Error: {e}")
 
-        # UPDATE MEMORY (BUG FIX APPLIED HERE TOO)
+        # UPDATE MEMORY
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
         history.append({"title": article['title'], "hook": data['scenes'][0]['text'], "yt_id": yt_id})
         with open("history.json", "w") as f: json.dump(history, f, indent=4)
+
+        # CLEANUP
+        for file in media_results:
+            if file and os.path.exists(file): os.remove(file)
 
         print("✅ SUCCESS: 100% Contextual Pro Reel Live!")
 
