@@ -160,13 +160,17 @@ def job():
         # A. DYNAMIC NARRATIVE ARCHITECT (Hook -> Problem -> Educational -> Transformation -> CTA)
         g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
         prompt = f"""
-        Article: '{article['title']}'. Info: '{article['summary']}'
+        Article: '{article.title}'. Info: '{article.get('summary', '')}'
         Task: Create a highly-dense script for a 60s viral video.
+        CRITICAL RULE FROM ANALYTICS: {golden_rule}
         Rules: 
-        1. DYNAMIC LENGTH: Exactly 8 to 12 sentences based on complexity.
-        2. PACING: 5th-grade reading level. High-energy. Add a period '.' at the end of each.
-        3. NARRATIVE ARC: Sentence 1 (Hook) -> Sentences 2-3 (Problem/Mystery) -> Middle (Educational Insight) -> Second to last (Transformation) -> Last (Call to Action).
-        4. VISUAL PROMPTS: Write a highly detailed, photorealistic prompt for AI Image Generation for EACH sentence.
+        1. DYNAMIC LENGTH: Exactly 8 to 12 sentences.
+        2. PACING: 5th-grade reading level. High-energy. Max 15 words per sentence. Add a period '.' at the end of each.
+        3. NARRATIVE ARC: Hook -> Problem -> Educational Insight -> Transformation -> CTA.
+        4. VISUAL PROMPTS (CRITICAL RESTRICTION): Write a photorealistic AI Image prompt for EACH sentence. 
+           - STRICT RULE: NO HUMANS. NO FACES. NO PEOPLE. 
+           - STRICT RULE: Focus ONLY on cinematic environments, space, macro objects, animals, or abstract science. 
+           - Keep prompts under 25 words to prevent timeouts. No "split screens" or text overlays.
         Return ONLY JSON:
         {{
           "header": "3-word shocking title",
