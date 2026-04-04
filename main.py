@@ -65,14 +65,18 @@ def pop_text_clip(txt, fsize, clr, duration, y_pos):
     if not clean_txt or duration <= 0: return []
     
     try:
-        # BULLETPROOF SUBTITLE FIX: 
-        # Using two layers (Shadow + Main) exactly as you had it before, 
-        # but REMOVED the buggy lambda resize that makes text invisible.
+        # BUG FIX: Explicit size ensures ImageMagick always draws the text.
         main_txt = TextClip(clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_TO_USE, method='caption', size=(1000, None), align='center')
         shadow_txt = TextClip(clean_txt.upper(), fontsize=fsize, color='black', font=FONT_TO_USE, method='caption', size=(1000, None), align='center')
         
-        main_txt = main_txt.set_position(('center', y_pos)).set_duration(duration)
-        shadow_txt = shadow_txt.set_position(('center', y_pos + 6)).set_opacity(0.85).set_duration(duration)
+        pop_speed = 0.08
+        start_scale = 0.8
+        def pop_anim(t):
+            return start_scale + ((1.0 - start_scale) * (t / max(0.01, pop_speed))) if t < pop_speed else 1.0
+        
+        # Explicit lambda prevents MoviePy rendering crashes
+        main_txt = main_txt.resize(lambda t: pop_anim(t)).set_position(('center', y_pos)).set_duration(duration)
+        shadow_txt = shadow_txt.resize(lambda t: pop_anim(t)).set_position(('center', y_pos + 6)).set_opacity(0.85).set_duration(duration)
         
         return [shadow_txt, main_txt]
     except Exception as e:
@@ -200,11 +204,6 @@ def job():
         payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
         
         r = requests.post(g_url, json=payload, timeout=60).json()
-        
-        # Check for Gemini API limits to prevent invisible crashes
-        if 'error' in r:
-            raise ValueError(f"Gemini API Error: {r['error'].get('message', r['error'])}")
-            
         raw_text = r['candidates'][0]['content']['parts'][0]['text']
         
         json_match = re.search(r'\{.*\}', raw_text.strip(), re.DOTALL)
@@ -289,15 +288,10 @@ def job():
                 subs.append(c.set_start(start_t)) 
 
         # G. MIX & RENDER
-        os.makedirs("music", exist_ok=True) # Safety check to prevent crash
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        if m_files:
-            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice.duration).volumex(0.03).audio_fadein(2.0)
-            final_audio = CompositeAudioClip([final_voice, bg_m])
-        else:
-            final_audio = final_voice
-            
-        final_video = CompositeVideoClip([bg_video] + subs).set_audio(final_audio)
+        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice.duration).volumex(0.03).audio_fadein(2.0)
+        
+        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([final_voice, bg_m]))
         print("🎬 Rendering Audi-Style Video with Hook...")
         final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
@@ -334,3 +328,8 @@ def job():
 
 if __name__ == "__main__":
     job()
+
+
+
+
+#it generates bg images using pollinations.ai and good voiceover
