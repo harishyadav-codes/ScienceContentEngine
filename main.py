@@ -98,7 +98,7 @@ def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
         url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={random.randint(1,99999)}&model=flux"
         
         for attempt in range(3):
-            res = requests.get(url, headers=headers, timeout=60)
+            res = requests.get(url, headers=headers, timeout=100)
             if res.status_code == 200 and 'image' in res.headers.get('content-type', '').lower():
                 # FIX: Convert strictly to RGB
                 img = Image.open(BytesIO(res.content)).convert("RGB")
