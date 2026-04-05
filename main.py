@@ -44,7 +44,6 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_scene_audio(text, idx):
-    # REFERENCE MATCH: Deep, documentary voice (Christopher) at normal pace.
     communicate = edge_tts.Communicate(text, "en-US-ChristopherNeural", rate="+0%")
     word_timestamps = []
     audio_filename = f"voice_scene_{idx}.mp3"
@@ -65,14 +64,22 @@ def pop_text_clip(txt, fsize, clr, duration, y_pos):
     if not clean_txt or duration <= 0: return []
     
     try:
-        # BULLETPROOF SUBTITLE FIX: 
-        # Using two layers (Shadow + Main) exactly as you had it before, 
-        # but REMOVED the buggy lambda resize that makes text invisible.
-        main_txt = TextClip(clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_TO_USE, method='caption', size=(1000, None), align='center')
-        shadow_txt = TextClip(clean_txt.upper(), fontsize=fsize, color='black', font=FONT_TO_USE, method='caption', size=(1000, None), align='center')
+        try:
+            # FIX: Removed `method='caption'` and `size` for single words to prevent invisible/stretched rendering
+            main_txt = TextClip(clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_TO_USE)
+            shadow_txt = TextClip(clean_txt.upper(), fontsize=fsize, color='black', font=FONT_TO_USE)
+        except:
+            # FAILSAFE: If FONT_TO_USE fails on your OS, drop the font arg to allow ImageMagick's system default
+            main_txt = TextClip(clean_txt.upper(), fontsize=fsize, color=clr)
+            shadow_txt = TextClip(clean_txt.upper(), fontsize=fsize, color='black')
         
-        main_txt = main_txt.set_position(('center', y_pos)).set_duration(duration)
-        shadow_txt = shadow_txt.set_position(('center', y_pos + 6)).set_opacity(0.85).set_duration(duration)
+        pop_speed = 0.08
+        start_scale = 0.8
+        def pop_anim(t):
+            return start_scale + ((1.0 - start_scale) * (t / max(0.01, pop_speed))) if t < pop_speed else 1.0
+        
+        main_txt = main_txt.resize(lambda t: pop_anim(t)).set_position(('center', y_pos)).set_duration(duration)
+        shadow_txt = shadow_txt.resize(lambda t: pop_anim(t)).set_position(('center', y_pos + 6)).set_opacity(0.85).set_duration(duration)
         
         return [shadow_txt, main_txt]
     except Exception as e:
@@ -200,11 +207,6 @@ def job():
         payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
         
         r = requests.post(g_url, json=payload, timeout=60).json()
-        
-        # Check for Gemini API limits to prevent invisible crashes
-        if 'error' in r:
-            raise ValueError(f"Gemini API Error: {r['error'].get('message', r['error'])}")
-            
         raw_text = r['candidates'][0]['content']['parts'][0]['text']
         
         json_match = re.search(r'\{.*\}', raw_text.strip(), re.DOTALL)
@@ -260,10 +262,14 @@ def job():
         # E. THE 2.5s THUMBNAIL HOOK MODULE (RESTORED)
         hook_text = " ".join(data['header']) if isinstance(data['header'], list) else str(data['header'])
         try:
-            h_main = TextClip(hook_text.upper(), fontsize=90, color='#FFD700', font=FONT_TO_USE, method='caption', size=(900, None), align='center')
-            h_shadow = TextClip(hook_text.upper(), fontsize=90, color='black', font=FONT_TO_USE, method='caption', size=(900, None), align='center')
+            try:
+                h_main = TextClip(hook_text.upper(), fontsize=90, color='#FFD700', font=FONT_TO_USE, method='caption', size=(900, None), align='center')
+                h_shadow = TextClip(hook_text.upper(), fontsize=90, color='black', font=FONT_TO_USE, method='caption', size=(900, None), align='center')
+            except:
+                # Failsafe if system misses the exact FONT_TO_USE
+                h_main = TextClip(hook_text.upper(), fontsize=90, color='#FFD700', method='caption', size=(900, None), align='center')
+                h_shadow = TextClip(hook_text.upper(), fontsize=90, color='black', method='caption', size=(900, None), align='center')
             
-            # Positioned perfectly in the upper middle
             h_main = h_main.set_position(('center', 450)).set_duration(2.5).crossfadeout(0.3)
             h_shadow = h_shadow.set_position(('center', 456)).set_opacity(0.85).set_duration(2.5).crossfadeout(0.3)
             header_clips = [h_shadow, h_main]
@@ -272,7 +278,7 @@ def job():
             header_clips = []
 
         # F. KINETIC TEXT (REFERENCE MATCH)
-        subs = header_clips.copy() # Inject the Hook into the subtitles list
+        subs = header_clips.copy() 
         
         FILLER_WORDS = ['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF', 'HAVE', 'HAS']
         
@@ -289,17 +295,14 @@ def job():
                 subs.append(c.set_start(start_t)) 
 
         # G. MIX & RENDER
-        os.makedirs("music", exist_ok=True) # Safety check to prevent crash
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")]
-        if m_files:
-            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice.duration).volumex(0.03).audio_fadein(2.0)
-            final_audio = CompositeAudioClip([final_voice, bg_m])
-        else:
-            final_audio = final_voice
-            
-        final_video = CompositeVideoClip([bg_video] + subs).set_audio(final_audio)
+        bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice.duration).volumex(0.03).audio_fadein(2.0)
+        
+        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([final_voice, bg_m]))
         print("🎬 Rendering Audi-Style Video with Hook...")
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
+        
+        # FIX: `audio_fps=44100` and `audio_codec="aac"` stops the Audio mixing sample-rate mismatch which caused "Slow Audio" 
+        final_video.write_videofile("final.mp4", fps=24, codec="libx264", audio_codec="aac", audio_fps=44100, bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
 
         # H. UPLOAD PIPELINE
         Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
