@@ -20,7 +20,7 @@ else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 # SECRETS & GLOBALS
-GEMINI_KEY = "AIzaSyCZuy4pggDu2doTK6qTB0QiQl9xfPurW9I"
+GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
@@ -83,8 +83,8 @@ def kinetic_text_clips(txt, fsize, clr, duration, y_pos=960):
 
 # --- 3. THE STEALTH OMNI-VISUAL FETCH ENGINE (JPEG FIX) ---
 def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
-    print(f"🎨 [Scene {i+1}] Fetching Free AI Art...")
-    filename = f"scene_{i}.jpg" # FIX: Changed to .jpg
+    print(f"🎨[Scene {i+1}] Fetching Free AI Art...")
+    filename = f"scene_{i}.jpg" # STRICTLY JPG
     
     try:
         user_agents =[
@@ -98,15 +98,14 @@ def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
         url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={random.randint(1,99999)}&model=flux"
         
         for attempt in range(3):
-            res = requests.get(url, headers=headers, timeout=100)
+            res = requests.get(url, headers=headers, timeout=25)
             if res.status_code == 200 and 'image' in res.headers.get('content-type', '').lower():
-                # FIX: Convert strictly to RGB
-                img = Image.open(BytesIO(res.content)).convert("RGB")
+                img = Image.open(BytesIO(res.content)).convert("RGB") # MUST BE RGB
                 img = ImageEnhance.Brightness(img).enhance(0.40) # Darken for contrast
-                img.save(filename, "JPEG") # FIX: Save as JPEG
+                img.save(filename, "JPEG")
                 print(f"   ↳ ✅ Success: Flux AI Image Downloaded!")
                 return filename
-            else: time.sleep(10)
+            else: time.sleep(4)
     except Exception as e: print(f"   ↳ ⚠️ Stealth AI Failed: {e}")
 
     print(f"   ↳ 🔄 Initiating Pexels Photo Fallback for '{fallback_keyword}'...")
@@ -114,18 +113,15 @@ def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
         p_headers = {"Authorization": PEXELS_KEY}
         p_res = requests.get(f"https://api.pexels.com/v1/search?query={fallback_keyword}&per_page=1&orientation=portrait", headers=p_headers, timeout=10).json()
         img_url = p_res['photos'][0]['src']['large2x'] if p_res.get('photos') else "https://images.pexels.com/photos/2098428/pexels-photo-2098428.jpeg"
-        
-        # FIX: Convert strictly to RGB
-        img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGB").resize((1080, 1920))
+        img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGB").resize((1080, 1920)) # MUST BE RGB
         img = ImageEnhance.Brightness(img).enhance(0.40)
-        img.save(filename, "JPEG") # FIX: Save as JPEG
+        img.save(filename, "JPEG")
         print(f"   ↳ ✅ Success: Pexels 4K Photo Acquired")
         return filename
     except: pass
 
-    # Failsafe Blank Screen
     img = Image.new('RGB', (1080, 1920), (15, 15, 20))
-    img.save(filename, "JPEG") # FIX: Save as JPEG
+    img.save(filename, "JPEG")
     return filename
 
 # --- 4. THE AGI ANALYTICS & CURATOR ---
@@ -193,7 +189,7 @@ def upload_to_youtube(video_path, title, description):
 
 # --- 5. THE APEX ENGINE JOB ---
 def job():
-    print(f"🚀 V300.0 APEX GROWTH ENGINE STARTING...")
+    print(f"🚀 V300.1 APEX GROWTH ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
     history = json.load(open("history.json", "r")) if os.path.exists("history.json") else[]
 
@@ -261,7 +257,7 @@ def job():
         for i, scene in enumerate(data['scenes']):
             img_file = fetch_stealth_ai_image(i, scene['ai_prompt'], scene['fallback_kw'])
             media_results.append(img_file)
-            time.sleep(10) # Protects against Cloudflare bans
+            time.sleep(4) # Protects against Cloudflare bans
 
         # D. ADVANCED KEN BURNS SCENE ASSEMBLY
         media_clips =[]
@@ -339,8 +335,8 @@ def job():
         sys.exit(1)
         
     finally:
-        # CLEANUP STORAGE (FIXED TO DELETE .jpg)
-        for f in glob.glob("voice_scene_*.mp3") + glob.glob("scene_*.jpg") + ["voice.mp3"]:
+        # CLEANUP STORAGE
+        for f in glob.glob("voice_scene_*.mp3") + glob.glob("scene_*.jpg") + ["voice.mp3", "final.mp4", "cover.jpg"]:
             try:
                 if os.path.exists(f): os.remove(f)
             except: pass
