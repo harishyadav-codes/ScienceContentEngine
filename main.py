@@ -73,9 +73,9 @@ def kinetic_text_clips(txt, fsize, clr, duration, y_pos=960):
         color=clr,
         font=FONT_TO_USE,
         method='label',
-        size=(900, 220),
+        size=(1000, 220),
         stroke_color='black',
-        stroke_width=3
+        stroke_width=2
         )
 
         bg_txt = TextClip(
@@ -84,7 +84,7 @@ def kinetic_text_clips(txt, fsize, clr, duration, y_pos=960):
         color='black',
         font=FONT_TO_USE,
         method='label',
-        size=(900, 220)
+        size=(1000, 220)
         )
         
         pop_speed = 0.08
@@ -262,7 +262,15 @@ def job():
         audio_clips = []
         global_word_timestamps =[]
         current_time_offset = 0.0
-        gap = AudioArrayClip(np.zeros((int(44100 * 0.1), 1)), fps=44100)
+        gap_duration = 0.0
+
+        if gap_duration > 0:
+            gap = AudioArrayClip(
+                np.zeros((int(44100 * gap_duration), 1)),
+                fps=44100
+            )
+        else:
+            gap = None
         
         for i, scene in enumerate(data['scenes']):
             audio_file, w_times = asyncio.run(generate_scene_audio(scene['text'] + ".", i))
@@ -271,8 +279,11 @@ def job():
 
             # Create padded clip FIRST
             padded_clip = clip
-            audio_clips.append(concatenate_audioclips([padded_clip, gap]))
-            scene['duration'] = padded_clip.duration + gap.duration
+            if gap:
+                audio_clips.append(concatenate_audioclips([padded_clip, gap]))
+            else:
+                audio_clips.append(padded_clip)
+            scene['duration'] = padded_clip.duration + (gap.duration if gap else 0)
 
             # ✅ NOW fallback works
             if not w_times:
@@ -287,12 +298,19 @@ def job():
                     })
 
             # normal timestamps
-            for w in w_times:
-                w['start'] += current_time_offset
-                w['end'] += current_time_offset
-                global_word_timestamps.append(w)
+            OFFSET_FIX = 0.09  # 🔥 tweak between 0.05–0.12
 
-            current_time_offset += padded_clip.duration + gap.duration
+            for w in w_times:
+                start = max(0, w['start'] + current_time_offset - OFFSET_FIX)
+                end = max(start + 0.06, w['end'] + current_time_offset - OFFSET_FIX)
+
+                global_word_timestamps.append({
+                    "word": w["word"],
+                    "start": start,
+                    "end": end
+                })
+
+            current_time_offset += padded_clip.duration + (gap.duration if gap else 0)
         final_voice = concatenate_audioclips(audio_clips)
         print("TOTAL WORDS:", len(global_word_timestamps))
 
