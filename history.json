@@ -38,5 +38,10 @@
         "title": "Something special is happening in space right now",
         "hook": "Stars are disappearing!",
         "yt_id": null
+    },
+    {
+        "title": "NASA\u2019s Artemis II Crew Eclipses Record for Farthest Human Spaceflight",
+        "hook": "Cosmic horror is real!",
+        "yt_id": null
     }
 ]
