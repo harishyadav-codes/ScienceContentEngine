@@ -1,35 +1,57 @@
-import requests, json, textwrap, feedparser, ssl, os, random, asyncio, edge_tts, re, platform, sys, urllib.parse, time, glob
+import requests
+import json
+import textwrap
+import feedparser
+import ssl
+import os
+import random
+import asyncio
+import edge_tts
+import re
+import platform
+import sys
+import urllib.parse
+import time
+import glob
 from io import BytesIO
-from moviepy.audio.AudioClip import AudioArrayClip
-import numpy as np
+from contextlib import contextmanager
 
-# --- 1. CORE REPAIRS & SECURITY ---
+import numpy as np
 import PIL.Image
-if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
+if not hasattr(PIL.Image, 'ANTIALIAS'):
+    PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image, ImageEnhance, ImageFilter
 
 ssl._create_default_https_context = ssl._create_unverified_context
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, concatenate_audioclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip, ImageClip
+
+from moviepy.editor import (
+    VideoFileClip, AudioFileClip, concatenate_videoclips,
+    concatenate_audioclips, CompositeAudioClip, CompositeVideoClip,
+    vfx, TextClip, ColorClip, ImageClip
+)
 from moviepy.config import change_settings
 from instagrapi import Client
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
 
+# --- PLATFORM CONFIG ---
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
 else:
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
-# SECRETS & GLOBALS
+# --- SECRETS & GLOBALS ---
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 
-FONT_FILE = "Montserrat-Bold.ttf" 
+FONT_FILE = "Montserrat-Bold.ttf"
 FONT_TO_USE = FONT_FILE if os.path.exists(FONT_FILE) else "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-SCIENCE_FEEDS =[
+
+SCIENCE_FEEDS = [
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
     "https://www.quantamagazine.org/feed/",
     "https://phys.org/rss-feed/",
@@ -37,378 +59,589 @@ SCIENCE_FEEDS =[
     "https://www.iflscience.com/rss"
 ]
 
-# --- 2. LINGUISTIC & MILLISECOND SYNC ENGINE ---
+# --- UTILITY FUNCTIONS ---
 def clean_text(text):
-    if not text: return ""
+    """Clean text for TTS and display."""
+    if not text:
+        return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
     text = text.replace("Universes", "Universe's").replace("universes", "universe's")
-    text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
+    text = re.sub(r"[^a-zA-Z0-9 .,!?']", '', text)
     return " ".join(text.split()).strip()
 
+def get_event_loop():
+    """Get or create event loop safely."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+        return loop
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop
+
+# --- NEW: GEMINI API HELPER (Fixes 429 Rate Limit crashes) ---
+def ask_gemini_with_retry(prompt_text, config=None):
+    """Safely calls Gemini API and auto-retries on rate limits."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_KEY}"
+    payload = {"contents": [{"parts": [{"text": prompt_text}]}]}
+    if config:
+        payload["generationConfig"] = config
+
+    for attempt in range(3): # Try up to 3 times
+        try:
+            res = requests.post(url, json=payload, timeout=30).json()
+            
+            if 'error' in res:
+                if res['error'].get('code') == 429:
+                    print(f"   ↳ ⏳ Gemini Rate Limit Hit. Waiting 30s to retry... (Attempt {attempt+1}/3)")
+                    time.sleep(30) # Wait out the rate limit
+                    continue
+                else:
+                    print(f"   ↳ ❌ Gemini API Error: {res['error'].get('message', 'Unknown error')}")
+                    return None
+            return res
+            
+        except requests.exceptions.RequestException as e:
+            print(f"   ↳ ⚠️ Network error contacting Gemini: {e}")
+            time.sleep(10)
+            
+    print("   ↳ ❌ Failed to get response from Gemini after 3 attempts.")
+    return None
+
+# --- AUDIO GENERATION ---
 async def generate_scene_audio(text, idx):
-    # BrianNeural at +15% pitch +2Hz = High energy, emotional storyteller
-    communicate = edge_tts.Communicate(text, "en-US-GuyNeural", rate="+8%", pitch="+0Hz")
-    word_timestamps =[]
+    """Generate TTS audio with word timestamps."""
+    communicate = edge_tts.Communicate(
+        text,
+        "en-US-GuyNeural",
+        rate="+8%",
+        pitch="+0Hz"
+    )
+    word_timestamps = []
     audio_filename = f"voice_scene_{idx}.mp3"
+    
     try:
         with open(audio_filename, "wb") as file:
             async for chunk in communicate.stream():
-                if chunk["type"] == "audio": file.write(chunk["data"])
+                if chunk["type"] == "audio":
+                    file.write(chunk["data"])
                 elif chunk["type"] == "WordBoundary":
-                    start_sec = chunk["offset"] / 10000000.0
-                    dur_sec = chunk["duration"] / 10000000.0
-                    word_timestamps.append({"word": chunk["text"], "start": start_sec, "end": start_sec + dur_sec})
-    except Exception as e: print(f"TTS Error: {e}")
+                    start_sec = chunk["offset"] / 10_000_000.0
+                    dur_sec = chunk["duration"] / 10_000_000.0
+                    word_timestamps.append({
+                        "word": chunk["text"],
+                        "start": start_sec,
+                        "end": start_sec + dur_sec
+                    })
+    except Exception as e:
+        print(f"TTS Error for scene {idx}: {e}")
+        if not os.path.exists(audio_filename):
+            from pydub import AudioSegment
+            silent = AudioSegment.silent(duration=2000)
+            silent.export(audio_filename, format="mp3")
+    
     return audio_filename, word_timestamps
 
-def kinetic_text_clips(txt, fsize, clr, duration, y_pos=960):
-    """The 3D Drop-Shadow Text Engine: Eliminates ImageMagick Artifacts"""
-    clean_txt = clean_text(txt).replace("'", "")
-    if not clean_txt or duration <= 0: return[]
-    try:
-        # method='label' is essential on Linux to prevent bounds crashing
-        fg_txt = TextClip(
-        clean_txt.upper(),
-        fontsize=fsize,
-        color=clr,
-        font=FONT_TO_USE,
-        method='label',
-        size=(1000, 220),
-        stroke_color='black',
-        stroke_width=2
-        )
+async def generate_all_audio(scenes):
+    """Generate all scene audio concurrently."""
+    tasks = [generate_scene_audio(scene['text'], i) for i, scene in enumerate(scenes)]
+    return await asyncio.gather(*tasks)
 
+
+# --- TEXT CLIPS ---
+def kinetic_text_clips(txt, fsize, clr, duration, y_pos=960):
+    """Create animated text with shadow effect."""
+    clean_txt = clean_text(txt).replace("'", "")
+    if not clean_txt or duration <= 0:
+        return []
+    
+    try:
+        fg_txt = TextClip(
+            clean_txt.upper(), fontsize=fsize, color=clr, font=FONT_TO_USE,
+            method='label', size=(1000, 220), stroke_color='black', stroke_width=2
+        )
         bg_txt = TextClip(
-        clean_txt.upper(),
-        fontsize=fsize,
-        color='black',
-        font=FONT_TO_USE,
-        method='label',
-        size=(1000, 220)
+            clean_txt.upper(), fontsize=fsize, color='black', font=FONT_TO_USE,
+            method='label', size=(1000, 220)
         )
         
         pop_speed = 0.08
-        def pop_anim(t): return 0.8 + (0.2 * min(t / max(0.01, pop_speed), 1.0))
+        def pop_anim(t):
+            return 0.8 + (0.2 * min(t / max(0.01, pop_speed), 1.0))
         
         fg_anim = fg_txt.set_duration(duration).set_position(('center', y_pos)).resize(pop_anim)
-        # Shadow offset +6y, +3x
         bg_anim = bg_txt.set_duration(duration).set_position(('center', y_pos + 6)).resize(pop_anim)
         
-        return[bg_anim, fg_anim] # Render shadow first, then color
+        return [bg_anim, fg_anim]
+    
     except Exception as e:
         print(f"Subtitle Render Error: {e}")
-        return[]
+        return []
 
-# --- 3. THE STEALTH OMNI-VISUAL FETCH ENGINE (JPEG FIX) ---
+
+# --- IMAGE FETCHING ---
 def fetch_stealth_ai_image(i, ai_prompt, fallback_keyword):
-    print(f"🎨[Scene {i+1}] Fetching Free AI Art...")
-    filename = f"scene_{i}.jpg" # STRICTLY JPG
+    """Fetch AI-generated image with fallback to Pexels."""
+    print(f"🎨 [Scene {i+1}] Fetching image...")
+    filename = f"scene_{i}.jpg"
     
-    user_agents =[
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Safari/605.1.15"
+    user_agents = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/123.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15"
     ]
     headers = {"User-Agent": random.choice(user_agents)}
+    
     enhanced_prompt = f"{ai_prompt}, highly detailed, 8k resolution, cinematic lighting, hyper-realistic vertical documentary photography"
     encoded_prompt = urllib.parse.quote(enhanced_prompt)
     
-    # THE FIX: The loop is now on the OUTSIDE
     for attempt in range(3):
-        print(f"   ↳ ⏳ Attempt {attempt + 1} of 3...")
+        print(f"   ↳ Attempt {attempt + 1}/3...")
+        seed = random.randint(1, 99999)
+        url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={seed}&model=flux"
         
-        # Move URL generation inside so it gets a new random seed every single attempt
-        url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1080&height=1920&nologo=true&seed={random.randint(1,99999)}&model=flux"
-        
-        # The Try/Except is now INSIDE the loop. If it fails, it just loops again!
         try:
-            res = requests.get(url, headers=headers, timeout=80)
+            res = requests.get(url, headers=headers, timeout=90)
+            content_type = res.headers.get('content-type', '').lower()
             
-            if res.status_code == 200 and 'image' in res.headers.get('content-type', '').lower():
+            if res.status_code == 200 and 'image' in content_type:
                 img = Image.open(BytesIO(res.content)).convert("RGB")
-                img = ImageEnhance.Brightness(img).enhance(1.1) 
-                img.save(filename, "JPEG") 
-                print(f"   ↳ ✅ Success: Flux AI Image Downloaded!")
+                img = ImageEnhance.Brightness(img).enhance(1.1)
+                img.save(filename, "JPEG", quality=95)
+                print(f"   ↳ ✅ AI image downloaded")
                 return filename
             else:
-                print(f"   ↳ ⚠️ Cloudflare/Server issue (Status: {res.status_code}). Retrying in 10s...")
+                print(f"   ↳ ⚠️ Server returned {res.status_code}, retrying...")
                 time.sleep(10)
                 
-        except Exception as e: 
-            print(f"   ↳ ⚠️ Network Error on attempt {attempt + 1}: {e}")
+        except Exception as e:
+            print(f"   ↳ ⚠️ Error: {e}")
             time.sleep(5)
-
-    print(f"   ↳ 🔄 Initiating Pexels Photo Fallback for '{fallback_keyword}'...")
-    try:
-        p_headers = {"Authorization": PEXELS_KEY}
-        p_res = requests.get(f"https://api.pexels.com/v1/search?query={fallback_keyword}&per_page=1&orientation=portrait", headers=p_headers, timeout=10).json()
-        img_url = p_res['photos'][0]['src']['large2x'] if p_res.get('photos') else "https://images.pexels.com/photos/2098428/pexels-photo-2098428.jpg"
-        img = Image.open(BytesIO(requests.get(img_url).content)).convert("RGB").resize((1080, 1920)) # MUST BE RGB
-        img = ImageEnhance.Brightness(img).enhance(1.1)
-        img.save(filename, "JPEG")
-        print(f"   ↳ ✅ Success: Pexels 4K Photo Acquired")
-        return filename
-    except: pass
-
+    
+    print(f"   ↳ 🔄 Falling back to Pexels for '{fallback_keyword}'...")
+    if PEXELS_KEY:
+        try:
+            p_headers = {"Authorization": PEXELS_KEY}
+            p_res = requests.get(
+                f"https://api.pexels.com/v1/search?query={urllib.parse.quote(fallback_keyword)}&per_page=5&orientation=portrait",
+                headers=p_headers, timeout=15
+            ).json()
+            
+            photos = p_res.get('photos', [])
+            if photos:
+                img_url = random.choice(photos)['src']['large2x']
+                img = Image.open(BytesIO(requests.get(img_url, timeout=15).content))
+                img = img.convert("RGB").resize((1080, 1920), Image.LANCZOS)
+                img = ImageEnhance.Brightness(img).enhance(1.1)
+                img.save(filename, "JPEG", quality=95)
+                print(f"   ↳ ✅ Pexels image acquired")
+                return filename
+        except Exception as e:
+            print(f"   ↳ ⚠️ Pexels error: {e}")
+    
+    print(f"   ↳ ⚠️ Using placeholder image")
     img = Image.new('RGB', (1080, 1920), (15, 15, 20))
     img.save(filename, "JPEG")
     return filename
 
-# --- 4. THE AGI ANALYTICS & CURATOR ---
+
+# --- AI ANALYTICS ---
 def get_ai_optimization_rule():
-    print("📊 AGI ANALYST: Checking past algorithmic performance...")
-    if not os.path.exists("history.json") or not os.path.exists("youtube_token.json"): 
-        return "Start with an explosive, mind-bending hook."
+    """Analyze past performance to generate optimization rules."""
+    print("📊 Checking past performance...")
+    
+    if not os.path.exists("history.json") or not os.path.exists("youtube_token.json"):
+        return "Start with an explosive, mind-bending hook that creates curiosity."
     
     try:
-        with open("history.json", "r") as f: history = json.load(f)
-        if not history: return "Start with a controversial science hook."
+        with open("history.json", "r") as f:
+            history = json.load(f)
+        
+        if not history:
+            return "Start with a controversial science hook."
         
         creds = Credentials.from_authorized_user_file('youtube_token.json')
+        
+        if creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            with open('youtube_token.json', 'w') as f:
+                f.write(creds.to_json())
+        
         youtube = build('youtube', 'v3', credentials=creds)
+        
         analysis_data = "Past video performance:\n"
-        for post in history[-3:]:
-            if not post.get('yt_id'): continue
-            req = youtube.videos().list(part="statistics", id=post['yt_id']).execute()
-            views = req['items'][0]['statistics']['viewCount'] if req['items'] else 0
-            analysis_data += f"- Hook Used: '{post['hook']}' -> Views: {views}\n"
+        for post in history[-5:]:
+            yt_id = post.get('yt_id')
+            if not yt_id: continue
+            
+            try:
+                req = youtube.videos().list(part="statistics", id=yt_id).execute()
+                items = req.get('items', [])
+                if items:
+                    stats = items[0]['statistics']
+                    analysis_data += f"- Hook: '{post.get('hook', 'N/A')}' -> Views: {stats.get('viewCount', 0)}, Likes: {stats.get('likeCount', 0)}\n"
+            except Exception as e:
+                print(f"   ↳ Could not fetch stats for {yt_id}. Skipping.")
+        
+        prompt = f"Analyze this YouTube Shorts performance data:\n{analysis_data}\nBased on patterns, return ONLY ONE SENTENCE: A specific 'Golden Rule' for today's video hook to maximize viewer retention and engagement."
+        
+        # Uses new helper
+        r = ask_gemini_with_retry(prompt)
+        if r and 'candidates' in r:
+            rule = r['candidates'][0]['content']['parts'][0]['text'].strip()
+            print(f"📈 Golden Rule: {rule}")
+            return rule
+            
+    except Exception as e:
+        print(f"   ↳ Analytics error: {e}. (If invalid_grant, delete youtube_token.json and re-auth).")
+        
+    return "Use a highly controversial or scary science hook to grab attention."
 
-        prompt = f"Analyze this YouTube data:\n{analysis_data}\nReturn ONLY ONE SENTENCE: A new 'Golden Rule' for today's video hook to maximize viewer retention."
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}", json={"contents": [{"parts":[{"text": prompt}]}]}).json()
-        rule = r['candidates'][0]['content']['parts'][0]['text'].strip()
-        print(f"📈 AGI RULE INJECTED: {rule}")
-        return rule
-    except: return "Use a highly controversial or scary science hook."
 
 def select_viral_topic(posted_links):
-    print("📡 Scouring global journals for high-signal science...")
-    candidates =[]
-    boring_words =['knee', 'pain', 'diet', 'health', 'cancer', 'syndrome', 'patient', 'hospital', 'pill']
+    """Select the most viral-worthy topic from RSS feeds."""
+    print("📡 Scanning science feeds...")
+    candidates = []
+    
+    boring_words = ['knee', 'pain', 'diet', 'health', 'cancer', 'syndrome', 'patient', 'hospital', 'pill', 'treatment', 'therapy']
+    
     for url in SCIENCE_FEEDS:
         try:
-            for e in feedparser.parse(url).entries[:3]:
-                if e.link not in posted_links and not any(w in e.title.lower() for w in boring_words):
-                    candidates.append({"title": e.title, "link": e.link, "summary": e.get('summary', '')})
-        except: continue
-    if not candidates: return None
-    random.shuffle(candidates)
+            feed = feedparser.parse(url)
+            for entry in feed.entries[:5]:
+                title_lower = entry.title.lower()
+                if entry.link not in posted_links and not any(w in title_lower for w in boring_words):
+                    candidates.append({
+                        "title": entry.title, "link": entry.link,
+                        "summary": entry.get('summary', entry.get('description', ''))[:500]
+                    })
+        except Exception as e:
+            continue
     
-    titles = "\n".join([f"{i}: {clean_text(c['title'])}" for i, c in enumerate(candidates[:15])])
-    prompt = f"You are a MrBeast-style producer. Pick the ONE most shocking headline. Return ONLY the number:\n\n{titles}"
-    try:
-        r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}", json={"contents": [{"parts":[{"text": prompt}]}]}).json()
-        idx = int(re.search(r'\d+', r['candidates'][0]['content']['parts'][0]['text']).group())
-        return candidates[idx] if 0 <= idx < len(candidates) else candidates[0]
-    except: return candidates[0]
+    if not candidates:
+        print("   ↳ No new topics found!")
+        return None
+    
+    random.shuffle(candidates)
+    candidates = candidates[:15]
+    titles = "\n".join([f"{i}: {clean_text(c['title'])}" for i, c in enumerate(candidates)])
+    
+    prompt = f"You are a viral content producer for YouTube Shorts. Pick the ONE most shocking, mind-blowing headline. Return ONLY the number (0-{len(candidates)-1}):\n\n{titles}"
+    
+    # Uses new helper
+    r = ask_gemini_with_retry(prompt)
+    if r and 'candidates' in r:
+        response_text = r['candidates'][0]['content']['parts'][0]['text']
+        match = re.search(r'\d+', response_text)
+        if match:
+            idx = int(match.group())
+            if 0 <= idx < len(candidates):
+                return candidates[idx]
+                
+    return candidates[0] if candidates else None
 
-def upload_to_youtube(video_path, title, description):
-    if not os.path.exists("youtube_token.json"): return None
+
+def generate_script(article, golden_rule):
+    """Generate video script using Gemini."""
+    print("🧠 Generating script...")
+    
+    prompt = f"""You are a viral science content creator for YouTube Shorts and Instagram Reels.
+
+Article Title: '{article['title']}'
+Article Summary: '{article['summary']}'
+OPTIMIZATION RULE: {golden_rule}
+
+Create a viral 60-second video script.
+STRICT REQUIREMENTS:
+- Exactly 8 scenes
+- Each scene: MAX 12 words (spoken text)
+- Scene 1 MUST be an explosive hook that creates immediate curiosity
+- NO humans in visual descriptions (use cosmic, abstract, scientific imagery)
+- Build tension and reveal throughout
+- End with a mind-blowing conclusion
+
+Return ONLY valid JSON (no markdown, no code blocks):
+{{
+  "scenes": [
+    {{
+      "text": "spoken narration text here",
+      "ai_prompt": "detailed visual description for AI image generation, cinematic, 8K",
+      "fallback_kw": "simple keyword for stock photo search"
+    }}
+  ],
+  "caption": "engaging social media caption with emojis and hashtags",
+  "pinned_comment": "engaging question to boost comments"
+}}"""
+    
+    config = {
+        "temperature": 0.9,
+        "topP": 0.95,
+        "maxOutputTokens": 2048
+    }
+    
+    # Uses new helper
+    r = ask_gemini_with_retry(prompt, config)
+    if not r or 'candidates' not in r:
+        print("   ↳ ❌ Script generation failed. Check API key/Limits.")
+        return None
+        
     try:
-        print("📺 Uploading to YouTube Shorts...")
-        creds = Credentials.from_authorized_user_file('youtube_token.json')
-        youtube = build('youtube', 'v3', credentials=creds)
-        req = youtube.videos().insert(part='snippet,status', body={
-            'snippet': {'title': title[:100].upper(), 'description': description + "\n#shorts #science", 'categoryId': '28'},
-            'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
-        }, media_body=MediaFileUpload(video_path, chunksize=-1, resumable=True)).execute()
-        print("✅ YouTube Success!")
-        return req.get('id', '')
-    except Exception as e: 
-        print(f"❌ YouTube Error: {e}")
+        text = r['candidates'][0]['content']['parts'][0]['text'].strip()
+        
+        if text.startswith("```json"): text = text[7:]
+        if text.startswith("```"): text = text[3:]
+        if text.endswith("```"): text = text[:-3]
+        text = text.strip()
+        
+        data = json.loads(text)
+        
+        if 'scenes' not in data or len(data['scenes']) < 5:
+            print("   ↳ Invalid script structure")
+            return None
+        
+        if 'caption' not in data: data['caption'] = f"🤯 {article['title']} #science #facts #shorts"
+        if 'pinned_comment' not in data: data['pinned_comment'] = "What do you think about this? 🤔"
+        
+        print(f"   ↳ Generated {len(data['scenes'])} scenes")
+        return data
+        
+    except json.JSONDecodeError as e:
+        print(f"   ↳ JSON parse error: {e}")
         return None
 
-# --- 5. THE APEX ENGINE JOB ---
-def job():
-    print(f"🚀 V300.1 APEX GROWTH ENGINE STARTING...")
-    posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else[]
-    history = json.load(open("history.json", "r")) if os.path.exists("history.json") else[]
 
+# --- YOUTUBE UPLOAD ---
+def upload_to_youtube(video_path, title, description):
+    """Upload video to YouTube with retry logic."""
+    if not os.path.exists("youtube_token.json"):
+        print("❌ No YouTube token found")
+        return None
+    
+    for attempt in range(3):
+        try:
+            print(f"📺 YouTube upload attempt {attempt + 1}/3...")
+            creds = Credentials.from_authorized_user_file('youtube_token.json')
+            
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open('youtube_token.json', 'w') as f:
+                    f.write(creds.to_json())
+            
+            youtube = build('youtube', 'v3', credentials=creds)
+            clean_title = title[:100].strip() or "Amazing Science Facts"
+            
+            body = {
+                'snippet': {
+                    'title': clean_title,
+                    'description': description[:5000],
+                    'tags': ['science', 'facts', 'shorts', 'educational'],
+                    'categoryId': '28'
+                },
+                'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
+            }
+            
+            media = MediaFileUpload(video_path, mimetype='video/mp4', resumable=True, chunksize=1024*1024)
+            request = youtube.videos().insert(part='snippet,status', body=body, media_body=media)
+            
+            response = None
+            while response is None:
+                status, response = request.next_chunk()
+                if status: print(f"   ↳ Upload progress: {int(status.progress() * 100)}%")
+            
+            video_id = response.get('id')
+            if video_id:
+                print(f"   ↳ ✅ Uploaded: https://youtube.com/shorts/{video_id}")
+                return video_id
+            
+        except Exception as e:
+            print(f"   ↳ ❌ Upload error: {e}")
+            time.sleep(10)
+    
+    return None
+
+
+# --- INSTAGRAM UPLOAD ---
+def upload_to_instagram(video_path, caption, pinned_comment, cover_path=None):
+    if not INSTA_USER or not INSTA_PASS: return None
     try:
+        print("📱 Uploading to Instagram...")
+        cl = Client()
+        if os.path.exists("session.json"):
+            try:
+                cl.load_settings("session.json")
+                cl.login(INSTA_USER, INSTA_PASS)
+            except Exception:
+                cl = Client()
+                cl.login(INSTA_USER, INSTA_PASS)
+        else:
+            cl.login(INSTA_USER, INSTA_PASS)
+        
+        cl.dump_settings("session.json")
+        upload_kwargs = {"path": video_path, "caption": caption[:2200]}
+        if cover_path and os.path.exists(cover_path): upload_kwargs["thumbnail"] = cover_path
+        
+        media = cl.clip_upload(**upload_kwargs)
+        time.sleep(5)
+        try: cl.media_comment(media.pk, f"👇 {pinned_comment}")
+        except: pass
+        
+        print(f"   ↳ ✅ Instagram upload complete")
+        return media.pk
+    except Exception as e:
+        print(f"   ↳ ❌ Instagram error: {e}")
+        return None
+
+
+# --- CLEANUP ---
+def cleanup_files():
+    for pattern in ["voice_scene_*.mp3", "scene_*.jpg", "voice.mp3", "final.mp4", "cover.jpg"]:
+        for f in glob.glob(pattern):
+            try: os.remove(f)
+            except: pass
+
+
+# --- MAIN JOB ---
+def job():
+    print("🚀 CONTENT ENGINE STARTING...")
+    print("=" * 50)
+    
+    if not GEMINI_KEY:
+        print("❌ GEMINI_KEY not set")
+        return
+    
+    posted = []
+    if os.path.exists("posted.txt"):
+        with open("posted.txt", "r") as f: posted = [line.strip() for line in f.readlines()]
+    
+    history = []
+    if os.path.exists("history.json"):
+        try:
+            with open("history.json", "r") as f: history = json.load(f)
+        except: pass
+    
+    audio_clips, media_clips = [], []
+    
+    try:
+        # 1. Topic
         article = select_viral_topic(posted)
         if not article: return
-        print(f"🌟 WINNING TOPIC: {article['title']}")
-
+        print(f"\n🌟 SELECTED: {article['title']}\n")
+        
+        # 2. Rule
         golden_rule = get_ai_optimization_rule()
-
-        # A. DYNAMIC NARRATIVE ARCHITECT (The Loop & The Emotion)
-        g_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
-        prompt = f"""
-        Article: '{article['title']}'. Info: '{article['summary']}'
-        Task: Create a highly-dense script for a 60s viral video.
-        CRITICAL RULE FROM ANALYTICS: {golden_rule}
-        Rules: 
-        1. THE HOOK: Sentence 1 MUST be a 3-5 word explosive statement ending in an exclamation point (!).
-        2. THE LOOP: The LAST sentence MUST grammatically loop perfectly back into the hook.
-        3. PACING: 8 to 10 sentences. Explain the science clearly. Max 15 words per sentence.
-        4. VISUAL PROMPTS: Descriptive prompt for AI Image Gen (NO HUMANS, NO TEXT).
-        Return ONLY JSON:
-        {{
-          "header": "3-word shocking title",
-          "scenes":[
-            {{"text": "EXPLOSIVE HOOK HERE!", "ai_prompt": "visual prompt", "fallback_kw": "noun"}},
-            {{"text": "Sentence 2 detail.", "ai_prompt": "visual prompt", "fallback_kw": "noun"}}
-          ],
-          "caption": "Viral caption #shorts #science",
-          "pinned_comment": "Thought-provoking question?"
-        }}
-        """
-        payload = {"contents": [{"parts":[{"text": prompt}]}], "safetySettings":[{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}]}
         
-        r = requests.post(g_url, json=payload, timeout=25).json()
-        raw_json = r['candidates'][0]['content']['parts'][0]['text'].strip().replace('```json', '').replace('```', '')
-        data = json.loads(raw_json)
-
-        # B. AUDIO & 0.2s BREATHING GAP SYNC
-        print("🎙️ Generating Emotion-Rich Neural Voice & Sync Data...")
-        audio_clips = []
-        global_word_timestamps =[]
+        # 3. Script
+        data = generate_script(article, golden_rule)
+        if not data: return
+        
+        # 4. Audio
+        print("\n🎙️ Generating audio...")
+        loop = get_event_loop()
+        audio_results = loop.run_until_complete(generate_all_audio(data['scenes']))
+        
+        global_word_timestamps = []
         current_time_offset = 0.0
-        gap_duration = 0.0
-
-        if gap_duration > 0:
-            gap = AudioArrayClip(
-                np.zeros((int(44100 * gap_duration), 1)),
-                fps=44100
-            )
-        else:
-            gap = None
-        
-        for i, scene in enumerate(data['scenes']):
-            audio_file, w_times = asyncio.run(generate_scene_audio(scene['text'] + ".", i))
-
+        for i, (audio_file, timestamps_all) in enumerate(audio_results):
+            if not os.path.exists(audio_file): continue
             clip = AudioFileClip(audio_file)
-
-            # Create padded clip FIRST
-            padded_clip = clip
-            if gap:
-                audio_clips.append(concatenate_audioclips([padded_clip, gap]))
+            audio_clips.append(clip)
+            
+            if timestamps_all:
+                for w in timestamps_all:
+                    start = max(0, w['start'] + current_time_offset - 0.09)
+                    end = max(start + 0.06, w['end'] + current_time_offset - 0.09)
+                    global_word_timestamps.append({"word": w["word"], "start": start, "end": end})
             else:
-                audio_clips.append(padded_clip)
-            scene['duration'] = padded_clip.duration + (gap.duration if gap else 0)
-
-            # ✅ NOW fallback works
-            if not w_times:
-                words = clean_text(scene["text"]).split()
+                words = clean_text(data['scenes'][i]['text']).split()
                 per_word = clip.duration / max(len(words), 1)
-
                 for j, word in enumerate(words):
-                    global_word_timestamps.append({
-                        "word": word,
-                        "start": current_time_offset + j * per_word,
-                        "end": current_time_offset + (j + 1) * per_word
-                    })
-
-            # normal timestamps
-            OFFSET_FIX = 0.09  # 🔥 tweak between 0.05–0.12
-
-            for w in w_times:
-                start = max(0, w['start'] + current_time_offset - OFFSET_FIX)
-                end = max(start + 0.06, w['end'] + current_time_offset - OFFSET_FIX)
-
-                global_word_timestamps.append({
-                    "word": w["word"],
-                    "start": start,
-                    "end": end
-                })
-
-            current_time_offset += padded_clip.duration + (gap.duration if gap else 0)
+                    global_word_timestamps.append({"word": word, "start": current_time_offset + j * per_word, "end": current_time_offset + (j + 1) * per_word})
+            
+            data['scenes'][i]['duration'] = clip.duration
+            current_time_offset += clip.duration
+        
+        if not audio_clips: return
         final_voice = concatenate_audioclips(audio_clips)
-        print("TOTAL WORDS:", len(global_word_timestamps))
-
-        # C. SEQUENTIAL OMNI-VISUAL FETCHING (Anti-Ban)
-        print(f"⚡ Fetching {len(data['scenes'])} Contextual Images safely...")
-        media_results =[]
+        
+        # 5. Fetch Images
+        print(f"\n⚡ Fetching images...")
+        media_results = []
         for i, scene in enumerate(data['scenes']):
-            img_file = fetch_stealth_ai_image(i, scene['ai_prompt'], scene['fallback_kw'])
+            img_file = fetch_stealth_ai_image(i, scene.get('ai_prompt', scene.get('text', '')), scene.get('fallback_kw', 'space'))
             media_results.append(img_file)
-            time.sleep(15) # Protects against Cloudflare bans
-
-        # D. ADVANCED KEN BURNS SCENE ASSEMBLY
-        media_clips =[]
+            time.sleep(2) 
+        
+        # 6. Build Video
+        print("\n🎬 Building video...")
         for i, filename in enumerate(media_results):
-            dur = data['scenes'][i]['duration']
+            dur = data['scenes'][i].get('duration', 3.0)
             if filename and os.path.exists(filename):
-                img_clip = ImageClip(filename).set_duration(dur).resize(height=1920).crop(x_center=540, width=1080).fx(vfx.colorx, 1.1)
-                zoom_dir = 1 if i % 2 == 0 else -1
-                if zoom_dir == 1: img_clip = img_clip.resize(lambda t: 1 + 0.03*t)
-                else: img_clip = img_clip.resize(lambda t: 1.15 - 0.03*t)
-                media_clips.append(img_clip.crossfadein(0.4))
+                try:
+                    img_clip = (ImageClip(filename).set_duration(dur).resize(height=1920))
+                    if img_clip.w > 1080: img_clip = img_clip.crop(x_center=img_clip.w/2, width=1080)
+                    if i % 2 == 0: img_clip = img_clip.resize(lambda t: 1 + 0.03 * t)
+                    else: img_clip = img_clip.resize(lambda t: 1.15 - 0.03 * t)
+                    img_clip = img_clip.fx(vfx.colorx, 1.1)
+                    if i > 0: img_clip = img_clip.crossfadein(0.4)
+                    media_clips.append(img_clip)
+                except:
+                    media_clips.append(ColorClip(size=(1080, 1920), color=(15, 15, 20)).set_duration(dur))
             else:
                 media_clips.append(ColorClip(size=(1080, 1920), color=(15, 15, 20)).set_duration(dur))
-
-        bg_video = concatenate_videoclips(media_clips, method="compose")
-
-        # E. KINETIC TEXT (CENTER SCREEN)
-        subs = []
-        FILLER_WORDS =['THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT', 'AS', 'BY', 'BE', 'WAS', 'OR', 'IF', 'HAVE', 'HAS']
         
+        bg_video = concatenate_videoclips(media_clips, method="compose")
+        
+        # 7. Text
+        print("   ↳ Adding text overlays...")
+        subs = []
+        FILLER_WORDS = {'THE', 'IS', 'AT', 'WHICH', 'ON', 'IN', 'A', 'AN', 'OF', 'TO', 'AND', 'BUT', 'FOR', 'WITH', 'ARE', 'IT', 'THIS', 'THAT'}
         for idx, w_info in enumerate(global_word_timestamps):
             word = w_info['word'].upper()
-            start_t = w_info['start']
-            dur = w_info['end'] - w_info['start']
-
-            # THE HOOK: First 2.5s is Massive Neon Yellow. Rest is normal kinetic style.
-            if start_t < 2.5:
-                clr = '#FFD700'
-                fsize = 145
-            else:
-                clr = '#E0E0E0' if word in FILLER_WORDS else 'white'
-                fsize = 110 if word in FILLER_WORDS else 135
-            
-            y_shift = 1200 - (idx % 2) * 40
-            clips = kinetic_text_clips(word, fsize, clr, dur, y_pos=y_shift)
-            for c in clips: subs.append(c.set_start(start_t))
-
-        # F. MIX & RENDER
-        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")] if os.path.exists("music") else []
-        # Audio Ducking: Phonk hits at 10%, fades into 100% volume in the final 2 seconds
-        if m_files:
-            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))) \
-            .fx(vfx.loop, duration=final_voice.duration) \
-            .volumex(0.10) \
-            .audio_fadein(2.0)
-        else:
-            bg_m = final_voice.volumex(0)  # silent fallback
-        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([final_voice, bg_m]))
-        print("🎬 Rendering Apex Engine Video...")
-        # Highest quality settings for algorithm clarity
-        final_video.write_videofile("final.mp4", fps=24, codec="libx264", audio_codec="aac", audio_fps=44100, bitrate="10000k", threads=os.cpu_count() or 4, preset="ultrafast")
-
-        # G. UPLOAD & ALGORITHM TRIGGERS
-        Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
+            start_t, dur = w_info['start'], max(0.1, w_info['end'] - w_info['start'])
+            clr = '#FFD700' if start_t < 2.5 else ('#E0E0E0' if word in FILLER_WORDS else 'white')
+            fsize = 145 if start_t < 2.5 else (110 if word in FILLER_WORDS else 135)
+            for c in kinetic_text_clips(word, fsize, clr, dur, y_pos=1200 - (idx % 2) * 40):
+                subs.append(c.set_start(start_t))
         
-        try:
-            cl = Client()
-            if os.path.exists("session.json"): cl.load_settings("session.json")
-            cl.login(INSTA_USER, INSTA_PASS)
-            cl.dump_settings("session.json")
-            media = cl.clip_upload("final.mp4", caption=data['caption'], thumbnail="cover.jpg")
-            
-            # The Algorithmic Engagement Trigger
-            time.sleep(5)
-            cl.media_comment(media.pk, f"👇 {data.get('pinned_comment', 'What do you think?')}")
-            print("✅ Instagram Success & Comment Posted!")
-        except Exception as e: print(f"❌ IG Error: {e}")
-
-        yt_title = " ".join(data['scenes'][0]['text'].split()[:3]).replace(".", "").replace("!", "")
-        yt_id = upload_to_youtube("final.mp4", yt_title, data['caption'])
-
-        # H. AGI MEMORY LOGGING
+        # 8. Render
+        bg_music = None
+        if os.path.exists("music"):
+            m_files = [f for f in os.listdir("music") if f.endswith(('.mp3', '.wav'))]
+            if m_files: bg_music = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=final_voice.duration).volumex(0.10).audio_fadein(2.0)
+        
+        final_video = CompositeVideoClip([bg_video] + subs).set_audio(CompositeAudioClip([final_voice, bg_music] if bg_music else [final_voice]))
+        
+        print("\n🎬 Rendering final video...")
+        output_path = "final.mp4"
+        final_video.write_videofile(output_path, fps=24, codec="libx264", audio_codec="aac", audio_fps=44100, bitrate="8000k", threads=os.cpu_count() or 4, preset="fast", logger=None)
+        
+        cover_path = "cover.jpg"
+        try: Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save(cover_path, "JPEG", quality=95)
+        except: cover_path = None
+        
+        final_video.close()
+        for clip in audio_clips + media_clips + ([bg_music] if bg_music else []): 
+            try: clip.close() 
+            except: pass
+        
+        # 9. Upload
+        print("\n📤 Uploading...")
+        yt_id = upload_to_youtube(output_path, clean_text(data['scenes'][0]['text'])[:100] or clean_text(article['title'])[:100], data['caption'])
+        ig_id = upload_to_instagram(output_path, data['caption'], data.get('pinned_comment', 'What do you think?'), cover_path)
+        
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
-        history.append({"title": article['title'], "hook": data['scenes'][0]['text'], "yt_id": yt_id})
-        with open("history.json", "w") as f: json.dump(history, f, indent=4)
-
-        print("✅ SUCCESS: The Apex Growth Engine is Complete!")
-
+        history.append({"title": article['title'], "hook": data['scenes'][0]['text'], "yt_id": yt_id, "ig_id": str(ig_id) if ig_id else None, "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")})
+        with open("history.json", "w") as f: json.dump(history, f, indent=2)
+        
+        print("\n" + "=" * 50 + "\n✅ CONTENT ENGINE COMPLETE!\n" + "=" * 50)
+        
     except Exception as e:
-        print(f"❌ Fatal Error: {e}")
-        sys.exit(1)
+        print(f"\n❌ Fatal error: {e}")
         
     finally:
-        # CLEANUP STORAGE
-        for f in glob.glob("voice_scene_*.mp3") + glob.glob("scene_*.jpg") + ["voice.mp3", "final.mp4", "cover.jpg"]:
-            try:
-                if os.path.exists(f): os.remove(f)
-            except: pass
+        time.sleep(2)
+        cleanup_files()
 
 if __name__ == "__main__":
     job()
