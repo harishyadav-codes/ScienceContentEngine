@@ -85,7 +85,7 @@ def get_event_loop():
 # --- ROBUST API HELPER (EXPONENTIAL BACKOFF) ---
 def ask_gemini_with_retry(prompt_text, config=None):
     """Safely calls Gemini API, auto-retries on rate limits with exponential backoff."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
     payload = {"contents": [{"parts": [{"text": prompt_text}]}]}
     if config:
         payload["generationConfig"] = config
