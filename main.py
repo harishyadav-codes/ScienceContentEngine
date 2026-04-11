@@ -178,7 +178,7 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_perfect_sync_audio(text):
-    communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+20%", pitch="-1Hz")
+    communicate = edge_tts.Communicate(text, "en-US-AndrewNeural", rate="+10%", pitch="-1Hz")
     word_timestamps = []
     try:
         with open("voice.mp3", "wb") as file:
