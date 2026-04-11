@@ -33,6 +33,9 @@ SCIENCE_FEEDS = [
     "https://www.nasa.gov/rss/dyn/breaking_news.rss",
     "https://phys.org/rss-feed/",
     "https://bigthink.com/feed/",
+    "https://asknature.org/",
+    "https://www.nationalgeographic.com/content/natgeo/en_us/index.rss",
+    "https://e360.yale.edu/feed.xml",
     "https://www.sciencealert.com/feed",
     "https://www.iflscience.com/rss"
 ]
