@@ -213,7 +213,7 @@ def safe_text_clip(txt, fsize, clr, duration, pos, max_width=900):
         txt_clip = TextClip(clean_txt, fontsize=fsize, color=clr, font=FONT_FILE, method='caption', align='center', size=(max_width, None)).set_duration(duration)
         if txt_clip.w > max_width: txt_clip = txt_clip.resize(width=max_width)
         
-        bg_box = ColorClip(size=(txt_clip.w + 60, txt_clip.h + 40), color=(0,0,0)).set_opacity(0).set_duration(duration)
+        bg_box = ColorClip(size=(txt_clip.w + 60, txt_clip.h + 40), color=(0,0,0)).set_opacity(0.25).set_duration(duration)
         combo = CompositeVideoClip([bg_box.set_position('center'), txt_clip.set_position('center')], size=bg_box.size)
         return combo.set_position(pos).set_duration(duration)
     except: return ColorClip(size=(1,1), color=(0,0,0)).set_opacity(0).set_duration(max(0.1, duration))
