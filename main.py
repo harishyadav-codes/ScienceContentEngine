@@ -227,7 +227,7 @@ async def generate_perfect_sync_audio(text):
         return []
 
     # 'TX3OmTkO4R1nFpXl6p0T' (Marcus) or 'JBFqnCBrubwt715RSz10' (George) - Best authoritative documentary voices for Science Facts
-    voice_id = "TX3OmTkO4R1nFpXl6p0T" 
+    voice_id = "pNInz6obpgDQGcFmaJgB"
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps"
     
     headers = {
