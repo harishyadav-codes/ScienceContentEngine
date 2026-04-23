@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V55.0 (EDGE-TTS & NO YOUTUBE)
+# PRO CONTENT CREATOR ENGINE - V55.1 (EDGE-TTS & NO YOUTUBE - ROBUST TIMELINE FIX)
 # Features: Edge-TTS Free Voice/Timestamps, Popular-only Stock, Split Visual Prompting, Dynamic Zoom Fix, Cinematic Dark Wash
 
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob
@@ -275,6 +275,9 @@ def get_best_stock_video(keyword, headers):
                 for v in videos:
                     hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080]
                     if hd_files: return max(hd_files, key=lambda x: x.get('width', 0))['link']
+                # FIX: Fallback if no 1080p source is found to prevent empty sequences
+                if videos[0].get('video_files'):
+                    return max(videos[0]['video_files'], key=lambda x: x.get('width', 0))['link']
         except Exception as e: print(f"DEBUG: Pexels error: {e}")
         
     if PIXABAY_KEY:
@@ -299,12 +302,14 @@ def download_media_sequential(i, scene, headers):
             return ("vid", f"m{i}.mp4")
         except Exception as e: print(f"DEBUG: Stock DL failed: {e}")
         
-    generate_ai_image(f"cinematic {sq} space", f"m{i}.jpg")
-    return ("img", f"m{i}.jpg")
+    if generate_ai_image(f"cinematic {sq} space", f"m{i}.jpg"): return ("img", f"m{i}.jpg")
+    
+    # FIX: Properly register complete failure instead of returning a phantom file
+    return None
 
 # --- 8. THE HIGH-PERFORMANCE MAIN PIPELINE ---
 def job():
-    print(f"🚀 V55.0 PRO CONTENT CREATOR ENGINE STARTING...")
+    print(f"🚀 V55.1 PRO CONTENT CREATOR ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -320,6 +325,17 @@ def job():
             
         audio = AudioFileClip("voice.mp3")
 
+        # FIX: Edge-TTS Fallback. If timestamps fail to generate, calculate them mathematically
+        if not word_timestamps or len(word_timestamps) == 0:
+            print("DEBUG: Edge-TTS WordBoundary missing. Using approximate calculation fallback...")
+            words = full_speech.split()
+            total_chars = sum(len(w) for w in words)
+            curr = 0
+            for w in words:
+                dur = (len(w) / total_chars) * audio.duration
+                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
+                curr += dur
+
         print("DEBUG: Processing media arrays...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
         media_results = [download_media_sequential(i, scene, headers) for i, scene in enumerate(data['scenes'])]
@@ -328,7 +344,7 @@ def job():
         clip_params = []
         curr_idx = 0
         
-        for i, (m_type, filename) in enumerate(media_results):
+        for i, res in enumerate(media_results):
             num_w = words_per_scene[i]
             if curr_idx >= len(word_timestamps): break
             start_t = word_timestamps[curr_idx]['start']
@@ -339,27 +355,35 @@ def job():
                 dur = (next_start - start_t) + 0.5 
                 
             curr_idx += num_w
-            clip_params.append((i, m_type, filename, dur))
+            
+            # FIX: If media totally failed to download, assign a fallback "color" clip to maintain timeline sync
+            if res is None:
+                clip_params.append((i, "color", None, dur))
+            else:
+                m_type, filename = res
+                clip_params.append((i, m_type, filename, dur))
 
         def build_media_clip(i, m_type, filename, dur):
             try:
-                clip = ImageClip(filename).set_duration(dur) if m_type == "img" else VideoFileClip(filename).without_audio()
-                if m_type == "vid":
+                if m_type == "color":
+                    clip = ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
+                elif m_type == "img":
+                    clip = ImageClip(filename).set_duration(dur)
+                else: 
+                    clip = VideoFileClip(filename).without_audio()
                     clip = clip.fx(vfx.loop, duration=dur) if clip.duration < dur else clip.set_duration(dur)
 
-                clip = fit_to_1080x1920(clip)
-
-                if i % 2 == 0: 
-                    clip = clip.resize(lambda t: 1.04 + 0.04*t)
-                else: 
-                    clip = clip.resize(lambda t: max(1.04, 1.15 - 0.04*t))
-                
-                clip = clip.set_position(('center', 'center'))
+                if m_type != "color":
+                    clip = fit_to_1080x1920(clip)
+                    if i % 2 == 0: clip = clip.resize(lambda t: 1.04 + 0.04*t)
+                    else: clip = clip.resize(lambda t: max(1.04, 1.15 - 0.04*t))
+                    clip = clip.set_position(('center', 'center'))
                 
                 return clip.crossfadein(0.5) if i > 0 else clip
             except Exception as e:
                 print(f"DEBUG: build_media_clip error on {filename}: {e}")
-                return None
+                # Ultimate Safety Net: If rendering still fails, return a black frame
+                return ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
 
         print("DEBUG: Compiling Video Backgrounds O(N/K)...")
         media_clips = [None] * len(clip_params)
@@ -369,6 +393,11 @@ def job():
                 media_clips[future_to_idx[future]] = future.result()
 
         media_clips = [c for c in media_clips if c is not None]
+        
+        # FIX: Ensure we never pass an empty list to MoviePy
+        if not media_clips:
+            raise Exception("All timeline media failed to generate and compile. Exiting to prevent crash.")
+
         bg_video = concatenate_videoclips(media_clips, method="compose")
         
         dark_wash = ColorClip(size=(1080, 1920), color=(0,0,0)).set_opacity(0.2).set_duration(bg_video.duration)
