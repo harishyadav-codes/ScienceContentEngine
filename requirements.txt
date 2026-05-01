@@ -7,3 +7,4 @@ edge_tts
 asyncio
 google-api-python-client
 google-auth-oauthlib
+google-generativeai==0.4.1
