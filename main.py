@@ -105,15 +105,15 @@ def ask_gemini_with_retry(prompt_text):
     
     # FIX APPLIED: Set gemini-3.1-flash-preview as FIRST priority, fallback to 2.5
     # Inside ask_gemini_with_retry
-for model_name in ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash"]:
-    try:
-        model = genai.GenerativeModel(model_name)
-        response = model.generate_content(prompt_text) # Pass the actual text
-        return response.text # Actually return the data
-    except Exception as e:
-        print(f"DEBUG: Model {model_name} failed: {e}")
-        continue
-return None
+    for model_name in ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash"]:
+        try:
+            model = genai.GenerativeModel(model_name)
+            response = model.generate_content(prompt_text) # Pass the actual text
+            return response.text # Actually return the data
+        except Exception as e:
+            print(f"DEBUG: Model {model_name} failed: {e}")
+            continue
+    return None
     
 payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
