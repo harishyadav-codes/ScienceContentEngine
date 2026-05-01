@@ -57,6 +57,6 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add used_topics.json posted.txt || true
+          git add posted.txt usage.json || true
           git diff-index --quiet HEAD || git commit -m "Update state tracking [skip ci]"
           git push
