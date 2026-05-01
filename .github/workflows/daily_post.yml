@@ -1,9 +1,9 @@
-name: Daily Science Post
+name: Zero-Touch Content Engine
 
 on:
   schedule:
-    - cron: '0 10,19 * * *'  # 10 AM and 7 PM UTC
-  workflow_dispatch:        # Allows manual triggering
+    - cron: '0 7,12 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # Increased to handle 4K video rendering
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -20,42 +20,38 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-          cache: 'pip' # This saves your libraries so they don't re-install every time!
+          python-version: '3.11'
+          cache: 'pip'
 
       - name: Install System Dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick ffmpeg
-          # Remove restrictive policies
-          sudo rm /etc/ImageMagick-6/policy.xml || true
-          sudo rm /etc/ImageMagick-7/policy.xml || true
+          sudo apt-get install -y -qq imagemagick ffmpeg libgl1
+          sudo sed -i 's/<policy domain="path" rights="none" pattern="@\*"/<!-- <policy domain="path" rights="none" pattern="@\*" -->/g' /etc/ImageMagick-6/policy.xml || true
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests feedparser Pillow moviepy instagrapi edge-tts google-api-python-client google-auth-oauthlib
+          pip install -r requirements.txt
+
+      - name: Download Font
+        run: |
+          wget -q -O Montserrat-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat-Bold.ttf"
 
       - name: Run script
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-          INSTA_USER: ${{ secrets.INSTA_USER }}
-          INSTA_PASS: ${{ secrets.INSTA_PASS }}
+          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
 
-      - name: Upload Video as Artifact
-        uses: actions/upload-artifact@v4
-        if: always() # Uploads even if the script crashes
-        with:
-          name: Viral-Video-Output
-          path: final.mp4
-
-      - name: Save memory & session
+      - name: Save memory state
         run: |
           git config --global user.name "github-actions"
           git config --global user.email "github-actions@github.com"
-          touch posted.txt history.json session.json
-          git add posted.txt session.json history.json || echo "Nothing to add"
-          git commit -m "Update memory" || echo "No changes"
-          git push
+          touch posted.txt
+          git add posted.txt || echo "Nothing to add"
+          git diff-index --quiet HEAD || git commit -m "Update state tracking [skip ci]"
+          git push || echo "No changes to push"
