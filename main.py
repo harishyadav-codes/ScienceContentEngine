@@ -115,7 +115,7 @@ for model_name in ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash"]:
         continue
 return None
     
-    payload = {
+payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
         "safetySettings": [
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
