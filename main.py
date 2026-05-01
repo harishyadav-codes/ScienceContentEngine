@@ -1,13 +1,14 @@
-# PRO CONTENT CREATOR ENGINE - V55.1 (EDGE-TTS & NO YOUTUBE - ROBUST TIMELINE FIX)
-# Features: Edge-TTS Free Voice/Timestamps, Popular-only Stock, Split Visual Prompting, Dynamic Zoom Fix, Cinematic Dark Wash
+# PRO CONTENT CREATOR ENGINE - V54.1 (SENIOR OPTIMIZED)
+# Features: Intelligent Topic Selection, Pixabay-First Media, Edge-TTS Sync, Viral Subs
 
-import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob
+import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, base64, threading
 import concurrent.futures
 from datetime import datetime
 from io import BytesIO
-import edge_tts  # NEW: Replaces ElevenLabs
 
-# --- 1. CORE REPAIRS & SECURITY ---
+# FIX APPLIED: Replaced paid ElevenLabs with stable, free Edge TTS
+import edge_tts 
+
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image, ImageEnhance, ImageFilter, ImageDraw, ImageFont
@@ -16,9 +17,8 @@ ssl._create_default_https_context = ssl._create_unverified_context
 from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip, ImageClip
 from moviepy.config import change_settings
 from instagrapi import Client
-
-# YouTube Analytics dependencies kept, Upload dependencies removed.
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 
@@ -30,9 +30,13 @@ else:
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY") 
+# UPDATED: Removed ELEVENLABS_KEY dependency
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
+
+USED_MEDIA_URLS = set()
+media_lock = threading.Lock()
 
 SCIENCE_FEEDS = [
     "https://www.quantamagazine.org/feed/",
@@ -43,7 +47,6 @@ SCIENCE_FEEDS = [
     "https://www.iflscience.com/rss"
 ]
 
-# --- 2. QUOTA SYSTEM & RATE LIMITERS ---
 LAST_CALL_TIME = 0
 MAX_DAILY_CALLS = 200
 USAGE_FILE = "usage.json"
@@ -72,7 +75,6 @@ def wait_for_rate_limit():
         time.sleep(6.5 - elapsed)
     LAST_CALL_TIME = time.time()
 
-# --- 3. YOUTUBE GROWTH ANALYTICS ENGINE (Read-Only) ---
 def get_youtube_growth_analytics():
     print("DEBUG: Fetching YouTube Analytics...")
     if not os.path.exists("youtube_token.json"): return ""
@@ -95,11 +97,13 @@ def get_youtube_growth_analytics():
         print(f"DEBUG: YouTube Analytics skipped: {e}")
     return ""
 
-# --- 4. ROBUST GEMINI API CALLER ---
 def ask_gemini_with_retry(prompt_text):
     check_daily_limit()
     wait_for_rate_limit()
-    models_to_try = ["gemini-2.5-flash", "gemini-3.1-flash-lite-preview", "gemini-1.5-flash", "gemini-1.5-pro"]
+    
+    # FIX APPLIED: Set gemini-3.1-flash-preview as FIRST priority, fallback to 2.5
+    models_to_try = ["gemini-3.1-flash-preview", "gemini-2.5-flash"]
+    
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
         "safetySettings": [
@@ -125,7 +129,6 @@ def ask_gemini_with_retry(prompt_text):
         time.sleep(10)
     return None
 
-# --- 5. UNIFIED GENERATION ---
 FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "space", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
@@ -138,29 +141,32 @@ def generate_unified_content(posted_links):
     viral_context = get_youtube_growth_analytics()
     print("DEBUG: Scouring journals...")
     candidates = []
-    boring_words = ['knee', 'pain', 'exercise', 'diet', 'health', 'cancer', 'syndrome', 'patient', 'pill']
     
+    # FIX APPLIED: Removed hardcoded "boring_words" filter to let the LLM intelligently select viral potential
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
         results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
         for entries in results:
             for e in entries:
-                if e.link not in posted_links and not any(w in e.title.lower() for w in boring_words):
+                if e.link not in posted_links:
                     candidates.append({"title": e.title, "link": e.link, "summary": e.get('summary', '')[:400]})
     
     if not candidates: return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
     random.shuffle(candidates)
-    candidates = candidates[:8]
+    candidates = candidates[:15] # Increased pool for better LLM selection
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
-Read these articles:
+    # FIX APPLIED: Rewritten prompt for Intelligent Topic Selection & High-Precision Contextual Search Queries
+    prompt = f"""You are an elite YouTube Shorts producer targeting US, UK, and Western audiences.{viral_context}
+Read these fetched articles:
 {articles_text}
+
 TASK:
-1. SYNTHESIZE the core mechanism of the most shocking article into a highly engaging narrative.
-2. Write a 60-second viral documentary script (approx 12 to 16 rapid-fire scenes).
-3. "search_query" MUST be a strictly 1-2 word generic term for stock video sites (e.g. 'nebula', 'microscope', 'desert').
-4. "image_prompt" MUST be a highly detailed, 15+ word prompt for an AI image generator describing the exact visual composition needed to explain the sentence.
+1. INTELLIGENT TOPIC SELECTION: Select the SINGLE most viral topic. Optimize for extreme curiosity gap, trending science/tech, and deep emotional or mind-blowing triggers that retain viewers.
+2. SCRIPTING: Synthesize the core mechanism into a 60-second highly engaging documentary script (12-16 rapid-fire scenes).
+3. SEARCH QUERIES (CRITICAL): "search_query" MUST be a 1-2 word LITERAL physical object or visual scene (e.g., 'nebula', 'laboratory', 'robot', 'desert') optimized for Pixabay/Pexels search engines. NEVER use abstract concepts (e.g., 'time dilation', 'quantum mechanics' will return 0 results).
+4. AI PROMPTS: "image_prompt" MUST be a highly detailed, 15+ word prompt for an AI image generator focusing on dramatic, cinematic composition matching the scientific concept.
+
 Return ONLY VALID JSON:
 {{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "galaxy", "image_prompt": "highly detailed dramatic cinematic shot of a glowing blue spiral galaxy..."}} ], "caption": "Viral educational caption with tags" }}"""
 
@@ -176,73 +182,76 @@ Return ONLY VALID JSON:
         print(f"DEBUG: JSON parse failed. Error: {e}\nRaw Text: {raw_text[:200]}...")
         return candidates[0], FALLBACK_SCRIPT
 
-# --- 6. AUDIO & LINGUISTIC (EDGE-TTS REPLACEMENT) ---
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
+# FIX APPLIED: Replaced paid ElevenLabs API with free, highly stable Edge-TTS
 async def generate_perfect_sync_audio(text):
-    print("DEBUG: Generating Free Voice & Timestamps via Edge-TTS...")
+    print("DEBUG: Generating Voice & Timestamps via Edge TTS (Free)...")
+    voice_id = "en-US-ChristopherNeural" # Deep, natural documentary-style voice
     
-    # Excellent documentary-style voices: en-US-ChristopherNeural or en-US-BrianNeural
-    VOICE_NAME = "en-US-ChristopherNeural" 
+    # Increased rate slightly for better Short-form pacing
+    communicate = edge_tts.Communicate(text, voice_id, rate="+10%")
+    
+    word_timestamps = []
+    audio_data = bytearray()
     
     try:
-        communicate = edge_tts.Communicate(text, VOICE_NAME, rate="+5%")
-        
-        audio_data = bytearray()
-        word_timestamps = []
-        
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_data.extend(chunk["data"])
             elif chunk["type"] == "WordBoundary":
-                # Edge-TTS offset and duration are in 100-nanosecond units (ticks)
-                start_time = chunk["offset"] / 10000000.0
-                duration = chunk["duration"] / 10000000.0
-                word_timestamps.append({
-                    "word": chunk["text"],
-                    "start": start_time,
-                    "end": start_time + duration
-                })
+                # Convert 100-nanosecond ticks to seconds
+                start_time = chunk["offset"] / 10_000_000.0
+                duration = chunk["duration"] / 10_000_000.0
+                clean_word = chunk["text"]
                 
+                if clean_word.strip():
+                    word_timestamps.append({
+                        "word": clean_word,
+                        "start": start_time,
+                        "end": start_time + duration
+                    })
+        
         with open("voice.mp3", "wb") as f:
             f.write(audio_data)
             
         return word_timestamps
-        
     except Exception as e:
-        print(f"DEBUG: Edge-TTS Failed: {e}")
+        print(f"DEBUG: Edge TTS Failed: {e}")
         return []
 
-# --- 7. PERFECT MEDIA FETCHING & FORMATTING ---
 def fit_to_1080x1920(clip):
-    clip_ratio = clip.w / clip.h
-    target_ratio = 1080 / 1920
-    if clip_ratio > target_ratio:
-        clip = clip.resize(height=1920)
-        clip = clip.crop(x_center=clip.w/2, width=1080)
-    else:
-        clip = clip.resize(width=1080)
-        clip = clip.crop(y_center=clip.h/2, height=1920)
-    return clip.resize((1080, 1920))
+    clip_w, clip_h = clip.size
+    target_w, target_h = 1080, 1920
+    scale = max(target_h / clip_h, target_w / clip_w)
+    res_clip = clip.resize(scale)
+    res_w, res_h = res_clip.size
+    crop_x = (res_w - target_w) / 2
+    crop_y = (res_h - target_h) / 2
+    return res_clip.crop(x1=crop_x, y1=crop_y, width=target_w, height=target_h)
 
 def build_sub(chunk_data):
     word = chunk_data['word'].upper()
     start_t = chunk_data['start']
-    duration = max(0.1, chunk_data['end'] - start_t + 0.05) 
+    duration = chunk_data['end'] - start_t
+    
+    if duration <= 0: return None
+    
     clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', '', word).strip()
     if not clean_word: return None
         
     try:
-        shadow_clip = TextClip(clean_word, fontsize=95, color='black', font=FONT_FILE, method='caption', align='center', size=(900, None))
-        main_clip = TextClip(clean_word, fontsize=95, color='white', font=FONT_FILE, method='caption', align='center', size=(900, None))
+        # FIX APPLIED: Shorts-style Subtitles -> Yellow text, thick black outline, shifted to high-retention lower-third (y=1350)
+        shadow_clip = TextClip(clean_word, fontsize=105, color='black', font=FONT_FILE, method='caption', align='center', size=(900, None))
+        main_clip = TextClip(clean_word, fontsize=105, color='yellow', font=FONT_FILE, method='caption', align='center', size=(900, None))
         
-        canvas_w, canvas_h = main_clip.w + 8, main_clip.h + 8
-        combo = CompositeVideoClip([shadow_clip.set_position((8, 8)).set_opacity(1.0), main_clip.set_position((0, 0))], size=(canvas_w, canvas_h))
-        return combo.set_position(('center', 1250)).set_start(start_t).set_duration(duration)
+        canvas_w, canvas_h = main_clip.w + 10, main_clip.h + 10
+        combo = CompositeVideoClip([shadow_clip.set_position((6, 6)).set_opacity(1.0), main_clip.set_position((0, 0))], size=(canvas_w, canvas_h))
+        return combo.set_position(('center', 1350)).set_start(start_t).set_duration(duration)
     except Exception as e: 
         print(f"DEBUG: Subtitle Error for word '{clean_word}': {e}")
         return None
@@ -265,36 +274,46 @@ def generate_ai_image(prompt, filename):
     return False
 
 def get_best_stock_video(keyword, headers):
+    global USED_MEDIA_URLS
     search_queries = [f"{keyword} 4k", f"{keyword} cinematic", keyword]
-    for query in search_queries:
-        if not query.strip(): continue
-        try:
-            print(f"DEBUG: Searching Pexels for '{query}'...")
-            res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=5&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
-            if videos := res.get('videos', []):
-                for v in videos:
-                    hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080]
-                    if hd_files: return max(hd_files, key=lambda x: x.get('width', 0))['link']
-                # FIX: Fallback if no 1080p source is found to prevent empty sequences
-                if videos[0].get('video_files'):
-                    return max(videos[0]['video_files'], key=lambda x: x.get('width', 0))['link']
-        except Exception as e: print(f"DEBUG: Pexels error: {e}")
-        
+    
+    # FIX APPLIED: Media Source Priority -> Pixabay (1st) -> Pexels (2nd) -> Returns None for AI Fallback
     if PIXABAY_KEY:
         for query in search_queries:
             try:
-                print(f"DEBUG: Searching Pixabay for '{query}'...")
-                res = requests.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=5&order=popular", timeout=12).json()
-                if hits := res.get('hits', []): return hits[0]['videos']['large']['url']
+                print(f"DEBUG: Searching Pixabay (Priority 1) for '{query}'...")
+                res = requests.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=20&order=popular", timeout=12).json()
+                if hits := res.get('hits', []): 
+                    for hit in hits:
+                        vid_url = hit['videos']['large']['url']
+                        with media_lock:
+                            if vid_url not in USED_MEDIA_URLS:
+                                USED_MEDIA_URLS.add(vid_url)
+                                return vid_url
             except Exception as e: print(f"DEBUG: Pixabay error: {e}")
+
+    for query in search_queries:
+        if not query.strip(): continue
+        try:
+            print(f"DEBUG: Searching Pexels (Priority 2) for '{query}'...")
+            res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=20&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
+            if videos := res.get('videos', []):
+                for v in videos:
+                    hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080]
+                    if hd_files: 
+                        best_file = max(hd_files, key=lambda x: x.get('width', 0))['link']
+                        with media_lock:
+                            if best_file not in USED_MEDIA_URLS:
+                                USED_MEDIA_URLS.add(best_file)
+                                return best_file
+        except Exception as e: print(f"DEBUG: Pexels error: {e}")
+            
     return None
 
 def download_media_sequential(i, scene, headers):
     img_prompt = scene.get('image_prompt', scene.get('text', 'cinematic science scene'))
     sq = scene.get('search_query', 'science')
 
-    if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
-        
     v_url = get_best_stock_video(sq, headers)
     if v_url:
         try:
@@ -302,14 +321,15 @@ def download_media_sequential(i, scene, headers):
             return ("vid", f"m{i}.mp4")
         except Exception as e: print(f"DEBUG: Stock DL failed: {e}")
         
-    if generate_ai_image(f"cinematic {sq} space", f"m{i}.jpg"): return ("img", f"m{i}.jpg")
-    
-    # FIX: Properly register complete failure instead of returning a phantom file
-    return None
+    # FALLBACK 3: AI Generation if Stock APIs fail
+    if generate_ai_image(img_prompt, f"m{i}.jpg"): 
+        return ("img", f"m{i}.jpg")
+        
+    generate_ai_image(f"cinematic {sq} space", f"m{i}.jpg")
+    return ("img", f"m{i}.jpg")
 
-# --- 8. THE HIGH-PERFORMANCE MAIN PIPELINE ---
 def job():
-    print(f"🚀 V55.1 PRO CONTENT CREATOR ENGINE STARTING...")
+    print(f"🚀 V54.1 PRO CONTENT CREATOR ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -319,22 +339,11 @@ def job():
         full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         
-        if not os.path.exists("voice.mp3"):
-            print("❌ Voice file missing. Aborting run.")
+        if not os.path.exists("voice.mp3") or not word_timestamps:
+            print("❌ Voice file or timestamps missing. Aborting run.")
             return
             
         audio = AudioFileClip("voice.mp3")
-
-        # FIX: Edge-TTS Fallback. If timestamps fail to generate, calculate them mathematically
-        if not word_timestamps or len(word_timestamps) == 0:
-            print("DEBUG: Edge-TTS WordBoundary missing. Using approximate calculation fallback...")
-            words = full_speech.split()
-            total_chars = sum(len(w) for w in words)
-            curr = 0
-            for w in words:
-                dur = (len(w) / total_chars) * audio.duration
-                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
-                curr += dur
 
         print("DEBUG: Processing media arrays...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
@@ -344,7 +353,7 @@ def job():
         clip_params = []
         curr_idx = 0
         
-        for i, res in enumerate(media_results):
+        for i, (m_type, filename) in enumerate(media_results):
             num_w = words_per_scene[i]
             if curr_idx >= len(word_timestamps): break
             start_t = word_timestamps[curr_idx]['start']
@@ -355,35 +364,28 @@ def job():
                 dur = (next_start - start_t) + 0.5 
                 
             curr_idx += num_w
-            
-            # FIX: If media totally failed to download, assign a fallback "color" clip to maintain timeline sync
-            if res is None:
-                clip_params.append((i, "color", None, dur))
-            else:
-                m_type, filename = res
-                clip_params.append((i, m_type, filename, dur))
+            clip_params.append((i, m_type, filename, dur))
 
         def build_media_clip(i, m_type, filename, dur):
             try:
-                if m_type == "color":
-                    clip = ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
-                elif m_type == "img":
-                    clip = ImageClip(filename).set_duration(dur)
-                else: 
-                    clip = VideoFileClip(filename).without_audio()
+                clip = ImageClip(filename).set_duration(dur) if m_type == "img" else VideoFileClip(filename).without_audio()
+                if m_type == "vid":
                     clip = clip.fx(vfx.loop, duration=dur) if clip.duration < dur else clip.set_duration(dur)
 
-                if m_type != "color":
-                    clip = fit_to_1080x1920(clip)
-                    if i % 2 == 0: clip = clip.resize(lambda t: 1.04 + 0.04*t)
-                    else: clip = clip.resize(lambda t: max(1.04, 1.15 - 0.04*t))
-                    clip = clip.set_position(('center', 'center'))
+                clip = fit_to_1080x1920(clip)
+
+                if i % 2 == 0: 
+                    clip = clip.resize(lambda t: 1.04 + 0.04*t)
+                else: 
+                    clip = clip.resize(lambda t: max(1.04, 1.15 - 0.04*t))
                 
-                return clip.crossfadein(0.5) if i > 0 else clip
+                clip = clip.set_position(('center', 'center'))
+                scene = CompositeVideoClip([clip], size=(1080, 1920)).set_duration(dur)
+                
+                return scene.crossfadein(0.5) if i > 0 else scene
             except Exception as e:
                 print(f"DEBUG: build_media_clip error on {filename}: {e}")
-                # Ultimate Safety Net: If rendering still fails, return a black frame
-                return ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
+                return None
 
         print("DEBUG: Compiling Video Backgrounds O(N/K)...")
         media_clips = [None] * len(clip_params)
@@ -394,12 +396,7 @@ def job():
 
         media_clips = [c for c in media_clips if c is not None]
         
-        # FIX: Ensure we never pass an empty list to MoviePy
-        if not media_clips:
-            raise Exception("All timeline media failed to generate and compile. Exiting to prevent crash.")
-
-        bg_video = concatenate_videoclips(media_clips, method="compose")
-        
+        bg_video = concatenate_videoclips(media_clips, padding=-0.5, method="compose").set_position(('center', 'center'))
         dark_wash = ColorClip(size=(1080, 1920), color=(0,0,0)).set_opacity(0.2).set_duration(bg_video.duration)
         bg_video_with_wash = CompositeVideoClip([bg_video, dark_wash])
 
@@ -422,7 +419,6 @@ def job():
         try: Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
         except: pass
         
-        # --- Upload Logic (Instagram Only) ---
         if INSTA_USER and INSTA_PASS:
             print("📱 Uploading to Instagram...")
             cl = Client()
@@ -432,7 +428,19 @@ def job():
             try: cl.clip_upload("final.mp4", caption=data.get('caption', ''), thumbnail="cover.jpg" if os.path.exists("cover.jpg") else None)
             except Exception as e: print(f"❌ IG Upload failed: {e}")
 
-        # YouTube Upload Block Successfully Removed
+        if os.path.exists("youtube_token.json"):
+            try:
+                creds = Credentials.from_authorized_user_file('youtube_token.json')
+                if creds and creds.expired and creds.refresh_token:
+                    creds.refresh(Request())
+                    with open('youtube_token.json', 'w') as token_file: token_file.write(creds.to_json())
+                youtube = build('youtube', 'v3', credentials=creds)
+                safe_title = article['title'][:85].upper() + " | 11.ai"
+                youtube.videos().insert(part='snippet,status', body={
+                    'snippet': {'title': safe_title, 'description': data.get('caption', '') + "\n#shorts #science", 'categoryId': '28'},
+                    'status': {'privacyStatus': 'public', 'selfDeclaredMadeForKids': False}
+                }, media_body=MediaFileUpload("final.mp4", chunksize=-1, resumable=True)).execute()
+            except Exception as e: print(f"❌ YouTube Error: {e}")
 
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
         print("✅ SUCCESS: Post Live!")
