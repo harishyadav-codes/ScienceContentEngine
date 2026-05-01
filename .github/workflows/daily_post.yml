@@ -34,10 +34,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Download Font
-        run: |
-          wget -q -O Montserrat-Bold.ttf "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat-Bold.ttf"
-
       - name: Run script
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
