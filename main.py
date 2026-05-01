@@ -21,6 +21,8 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
+import google.generativeai as genai
+
 
 if platform.system() == "Windows":
     change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
@@ -102,7 +104,15 @@ def ask_gemini_with_retry(prompt_text):
     wait_for_rate_limit()
     
     # FIX APPLIED: Set gemini-3.1-flash-preview as FIRST priority, fallback to 2.5
-    models_to_try = ["gemini-3.1-flash-preview", "gemini-2.5-flash"]
+    for model_name in ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash"]:
+        try:
+            time.sleep(2) 
+            model = genai.GenerativeModel(model_name)
+            response = model.generate_content(...)
+            # ... success logic ...
+            break # Exits the loop if successful
+        except Exception:
+            continue # Silently moves to the next model
     
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
@@ -113,22 +123,6 @@ def ask_gemini_with_retry(prompt_text):
             {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"}
         ]
     }
-    for attempt in range(2):
-        for m_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
-            try:
-                print(f"DEBUG: Prompting {m_name}...")
-                res = requests.post(url, json=payload, timeout=45).json()
-                if 'error' in res:
-                    print(f"DEBUG: API Error {res['error'].get('code')}: {res['error'].get('message')}")
-                    if res['error'].get('code') == 429: time.sleep(15); continue 
-                    continue
-                if 'candidates' in res and 'content' in res['candidates'][0]:
-                    return res['candidates'][0]['content']['parts'][0]['text'].strip()
-            except Exception as e: print(f"DEBUG: Request failed for {m_name}: {e}")
-        time.sleep(10)
-    return None
-
 FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "space", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
