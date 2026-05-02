@@ -1,5 +1,5 @@
-# PRO CONTENT CREATOR ENGINE - V54.2 (SENIOR OPTIMIZED & PATCHED)
-# Features: Intelligent Topic Selection, Pixabay-First Media, Edge-TTS Sync, Viral Subs
+# PRO CONTENT CREATOR ENGINE - V54.3 (STABLE & PATCHED)
+# Features: Intelligent Topic Selection, Pixabay-First Media, Bulletproof Edge-TTS Sync
 
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures
@@ -10,7 +10,6 @@ from typing import Tuple, Optional, Dict, Any
 # Free Edge TTS
 import edge_tts 
 
-# FIX APPLIED: Prevents 'Event loop is closed' crash on Windows with asyncio & edge-tts
 if platform.system() == 'Windows':
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
@@ -188,48 +187,59 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
-
-# FIX APPLIED: Completely restructured to write stream directly to disk + Exponential Retry
+# FIX APPLIED: Bulletproof TTS function with internal fallback calculation
 async def generate_perfect_sync_audio(text):
     print("DEBUG: Generating Voice & Timestamps via Edge TTS (Free)...")
-    voice_id = "en-US-ChristopherNeural" 
-    audio_filename = "voice.mp3"
+    voice_id = "en-US-ChristopherNeural"
     
-    for attempt in range(3):
+    try:
+        # Safer rate prevents WebSockets from dropping the metadata chunks
+        communicate = edge_tts.Communicate(text, voice_id, rate="+5%")  
+        
         word_timestamps = []
-        try:
-            # Re-instantiate communicate per attempt
-            communicate = edge_tts.Communicate(text, voice_id, rate="+10%")
-            
-            # Write immediately to file, protecting against stream drops and OOM memory buffers
-            with open(audio_filename, "wb") as f:
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        f.write(chunk["data"])
-                    elif chunk["type"] == "WordBoundary":
-                        start_time = chunk["offset"] / 10_000_000.0
-                        duration = chunk["duration"] / 10_000_000.0
-                        clean_word = chunk["text"]
-                        
-                        if clean_word.strip():
-                            word_timestamps.append({
-                                "word": clean_word,
-                                "start": start_time,
-                                "end": start_time + duration
-                            })
-            
-            # Validate output is safe to use
-            if os.path.exists(audio_filename) and os.path.getsize(audio_filename) > 0:
-                return word_timestamps
-            else:
-                raise Exception("Audio file saved but is 0 bytes.")
+        audio_data = bytearray()
+        
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                audio_data.extend(chunk["data"])
                 
-        except Exception as e:
-            print(f"   ↳ ⚠️ Edge TTS Attempt {attempt+1} Failed: {e}")
-            time.sleep(2 ** attempt)
+            elif chunk["type"] == "WordBoundary":
+                start_time = chunk["offset"] / 10_000_000.0
+                duration = chunk["duration"] / 10_000_000.0
+                
+                if chunk["text"].strip():
+                    word_timestamps.append({
+                        "word": chunk["text"],
+                        "start": start_time,
+                        "end": start_time + duration
+                    })
 
-    print("❌ Edge TTS completely failed after 3 attempts.")
-    return []
+        # Save audio
+        with open("voice.mp3", "wb") as f:
+            f.write(audio_data)
+
+        # CRITICAL FIX: Fallback if timestamps are missing but audio is generated
+        if not word_timestamps:
+            print("⚠️ No WordBoundary received. Generating fallback timestamps...")
+            
+            words = text.split()
+            total_chars = sum(len(w) for w in words)
+            curr_time = 0.0
+            
+            for w in words:
+                dur = (len(w) / total_chars) * (len(audio_data) / 16000)  # rough duration
+                word_timestamps.append({
+                    "word": w,
+                    "start": curr_time,
+                    "end": curr_time + dur
+                })
+                curr_time += dur
+
+        return word_timestamps
+
+    except Exception as e:
+        print(f"❌ Edge TTS Failed: {e}")
+        return []
 
 def fit_to_1080x1920(clip):
     clip_w, clip_h = clip.size
@@ -337,7 +347,7 @@ def download_media_sequential(i, scene, headers) -> Optional[Tuple[str, str]]:
     return None 
 
 def job():
-    print(f"🚀 V54.2 PRO CONTENT CREATOR ENGINE STARTING...")
+    print(f"🚀 V54.3 PRO CONTENT CREATOR ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -347,23 +357,12 @@ def job():
         full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         
-        # FIX APPLIED: Strict 0-byte file check prevents MoviePy/FFmpeg Crash
-        if not os.path.exists("voice.mp3") or os.path.getsize("voice.mp3") == 0:
-            print("❌ Voice file missing or empty. Aborting run.")
+        # FIX APPLIED: Kill switch removed. Will only abort if the actual voice file failed to save.
+        if not os.path.exists("voice.mp3"):
+            print("❌ Voice file missing. Aborting run.")
             return
             
         audio = AudioFileClip("voice.mp3")
-        
-        # FIX APPLIED: Fallback Math guarantees execution if timestamps failed but audio passed
-        if not word_timestamps or len(word_timestamps) == 0:
-            print("DEBUG: Edge-TTS WordBoundary missing. Using approximate calculation fallback...")
-            words = full_speech.split()
-            total_chars = sum(len(w) for w in words)
-            curr = 0
-            for w in words:
-                dur = (len(w) / max(total_chars, 1)) * audio.duration
-                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
-                curr += dur
 
         print("DEBUG: Processing media arrays...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
