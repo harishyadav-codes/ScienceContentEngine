@@ -27,14 +27,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq imagemagick ffmpeg
-          # Remove restrictive policies to allow text rendering
+          # Remove restrictive policies to allow ImageMagick text rendering
           sudo rm /etc/ImageMagick-6/policy.xml || true
           sudo rm /etc/ImageMagick-7/policy.xml || true
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          # OPTIMIZED: Explicitly added urllib3 to support your pooled connection logic
+          # Explicitly included urllib3 to support the high-performance connection pooling in main.py
           pip install requests urllib3 feedparser Pillow moviepy instagrapi edge-tts google-api-python-client google-auth-oauthlib
 
       - name: Run script
@@ -48,23 +48,20 @@ jobs:
 
       - name: Upload Video as Artifact
         uses: actions/upload-artifact@v4
-        if: always() # Uploads even if the script crashes
+        if: always() # Uploads even if the script crashes so you can debug the video
         with:
           name: Viral-Video-Output
           path: final.mp4
 
-      # FIX APPLIED: Completely overhauled memory state saving logic
+      # FIX APPLIED: Robust dynamic memory state saving
       - name: Save memory & session
         run: |
-          # UPDATED: Use official GitHub Actions bot identity
+          # Use the official GitHub Actions bot identity
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           
-          # FIX APPLIED: Touch all necessary script tracker files so git doesn't crash if they are missing
-          touch posted.txt usage.json session.json youtube_token.json script_cache.json
-          
-          # FIX APPLIED: Stage ALL modified/new files dynamically rather than hardcoding them
+          # Stage ALL modified or newly created files (posted.txt, usage.json, session.json, etc.)
           git add -A
           
-          # FIX APPLIED: Safe commit mechanism. Checks for actual changes before committing to avoid exit code 1 errors.
+          # Safe commit: Only commit and push IF there are staged changes
           git diff-index --quiet HEAD || (git commit -m "chore: update engine memory state [skip ci]" && git push)
