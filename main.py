@@ -10,6 +10,10 @@ from typing import Tuple, Optional, Dict, Any
 # Free Edge TTS
 import edge_tts 
 
+# FIX APPLIED: Prevents 'Event loop is closed' crash on Windows with asyncio & edge-tts
+if platform.system() == 'Windows':
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image, ImageEnhance, ImageFilter, ImageDraw, ImageFont
@@ -36,7 +40,6 @@ INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "Montserrat-Bold.ttf" 
 
-# FIX APPLIED: Crucial SDK Configuration added
 if GEMINI_KEY:
     genai.configure(api_key=GEMINI_KEY)
 else:
@@ -46,12 +49,12 @@ USED_MEDIA_URLS = set()
 media_lock = threading.Lock()
 
 SCIENCE_FEEDS = [
-    "[https://www.quantamagazine.org/feed/](https://www.quantamagazine.org/feed/)",
-    "[https://www.nasa.gov/rss/dyn/breaking_news.rss](https://www.nasa.gov/rss/dyn/breaking_news.rss)",
-    "[https://phys.org/rss-feed/](https://phys.org/rss-feed/)",
-    "[https://bigthink.com/feed/](https://bigthink.com/feed/)",
-    "[https://www.sciencealert.com/feed](https://www.sciencealert.com/feed)",
-    "[https://www.iflscience.com/rss](https://www.iflscience.com/rss)"
+    "https://www.quantamagazine.org/feed/",
+    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+    "https://phys.org/rss-feed/",
+    "https://bigthink.com/feed/",
+    "https://www.sciencealert.com/feed",
+    "https://www.iflscience.com/rss"
 ]
 
 LAST_CALL_TIME = 0
@@ -104,7 +107,6 @@ def get_youtube_growth_analytics() -> str:
         print(f"DEBUG: YouTube Analytics skipped: {e}")
     return ""
 
-# FIX APPLIED: Cleaned up orphaned payload logic. Implemented native JSON mime-type & Safety Settings in SDK.
 def ask_gemini_with_retry(prompt_text: str) -> Optional[str]:
     check_daily_limit()
     wait_for_rate_limit()
@@ -119,7 +121,6 @@ def ask_gemini_with_retry(prompt_text: str) -> Optional[str]:
     for model_name in ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash"]:
         try:
             model = genai.GenerativeModel(model_name)
-            # Utilizing response_mime_type guarantees structurally valid JSON
             response = model.generate_content(
                 prompt_text,
                 safety_settings=safety_settings,
@@ -187,37 +188,48 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
+
+# FIX APPLIED: Completely restructured to write stream directly to disk + Exponential Retry
 async def generate_perfect_sync_audio(text):
     print("DEBUG: Generating Voice & Timestamps via Edge TTS (Free)...")
     voice_id = "en-US-ChristopherNeural" 
-    communicate = edge_tts.Communicate(text, voice_id, rate="+10%")
+    audio_filename = "voice.mp3"
     
-    word_timestamps = []
-    audio_data = bytearray()
-    
-    try:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_data.extend(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_time = chunk["offset"] / 10_000_000.0
-                duration = chunk["duration"] / 10_000_000.0
-                clean_word = chunk["text"]
-                
-                if clean_word.strip():
-                    word_timestamps.append({
-                        "word": clean_word,
-                        "start": start_time,
-                        "end": start_time + duration
-                    })
-        
-        with open("voice.mp3", "wb") as f:
-            f.write(audio_data)
+    for attempt in range(3):
+        word_timestamps = []
+        try:
+            # Re-instantiate communicate per attempt
+            communicate = edge_tts.Communicate(text, voice_id, rate="+10%")
             
-        return word_timestamps
-    except Exception as e:
-        print(f"DEBUG: Edge TTS Failed: {e}")
-        return []
+            # Write immediately to file, protecting against stream drops and OOM memory buffers
+            with open(audio_filename, "wb") as f:
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        f.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        start_time = chunk["offset"] / 10_000_000.0
+                        duration = chunk["duration"] / 10_000_000.0
+                        clean_word = chunk["text"]
+                        
+                        if clean_word.strip():
+                            word_timestamps.append({
+                                "word": clean_word,
+                                "start": start_time,
+                                "end": start_time + duration
+                            })
+            
+            # Validate output is safe to use
+            if os.path.exists(audio_filename) and os.path.getsize(audio_filename) > 0:
+                return word_timestamps
+            else:
+                raise Exception("Audio file saved but is 0 bytes.")
+                
+        except Exception as e:
+            print(f"   ↳ ⚠️ Edge TTS Attempt {attempt+1} Failed: {e}")
+            time.sleep(2 ** attempt)
+
+    print("❌ Edge TTS completely failed after 3 attempts.")
+    return []
 
 def fit_to_1080x1920(clip):
     clip_w, clip_h = clip.size
@@ -254,7 +266,7 @@ def generate_ai_image(prompt, filename) -> bool:
     print(f"DEBUG: Generating AI Image for: {prompt[:50]}...")
     style = "vertical portrait 9:16, bright, vivid colors, cinematic IMAX documentary shot, hyper-realistic, 8k resolution, highly detailed, masterpiece, "
     safe_prompt = urllib.parse.quote(style + prompt)
-    url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
+    url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
     
     for _ in range(2):
         try:
@@ -275,7 +287,7 @@ def get_best_stock_video(keyword, headers) -> Optional[str]:
         for query in search_queries:
             try:
                 print(f"DEBUG: Searching Pixabay for '{query}'...")
-                res = requests.get(f"[https://pixabay.com/api/videos/?key=](https://pixabay.com/api/videos/?key=){PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=20&order=popular", timeout=12).json()
+                res = requests.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=20&order=popular", timeout=12).json()
                 if hits := res.get('hits', []): 
                     for hit in hits:
                         vid_url = hit['videos']['large']['url']
@@ -289,7 +301,7 @@ def get_best_stock_video(keyword, headers) -> Optional[str]:
         if not query.strip(): continue
         try:
             print(f"DEBUG: Searching Pexels for '{query}'...")
-            res = requests.get(f"[https://api.pexels.com/v1/videos/search?query=](https://api.pexels.com/v1/videos/search?query=){query}&per_page=20&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
+            res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=20&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
             if videos := res.get('videos', []):
                 for v in videos:
                     hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080]
@@ -303,7 +315,6 @@ def get_best_stock_video(keyword, headers) -> Optional[str]:
             
     return None
 
-# FIX APPLIED: Returns Optional[Tuple] properly to handle complete failure without unpack crashing
 def download_media_sequential(i, scene, headers) -> Optional[Tuple[str, str]]:
     img_prompt = scene.get('image_prompt', scene.get('text', 'cinematic science scene'))
     sq = scene.get('search_query', 'science')
@@ -336,11 +347,23 @@ def job():
         full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         
-        if not os.path.exists("voice.mp3") or not word_timestamps:
-            print("❌ Voice file or timestamps missing. Aborting run.")
+        # FIX APPLIED: Strict 0-byte file check prevents MoviePy/FFmpeg Crash
+        if not os.path.exists("voice.mp3") or os.path.getsize("voice.mp3") == 0:
+            print("❌ Voice file missing or empty. Aborting run.")
             return
             
         audio = AudioFileClip("voice.mp3")
+        
+        # FIX APPLIED: Fallback Math guarantees execution if timestamps failed but audio passed
+        if not word_timestamps or len(word_timestamps) == 0:
+            print("DEBUG: Edge-TTS WordBoundary missing. Using approximate calculation fallback...")
+            words = full_speech.split()
+            total_chars = sum(len(w) for w in words)
+            curr = 0
+            for w in words:
+                dur = (len(w) / max(total_chars, 1)) * audio.duration
+                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
+                curr += dur
 
         print("DEBUG: Processing media arrays...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
@@ -350,7 +373,6 @@ def job():
         clip_params = []
         curr_idx = 0
         
-        # FIX APPLIED: Safely handle if media download failed entirely (returning None)
         for i, res in enumerate(media_results):
             num_w = words_per_scene[i]
             if curr_idx >= len(word_timestamps): break
@@ -371,7 +393,6 @@ def job():
 
         def build_media_clip(i, m_type, filename, dur):
             try:
-                # FIX APPLIED: Generate ColorClip fallback if media is completely missing
                 if m_type == "color" or filename is None:
                     clip = ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
                 elif m_type == "img":
@@ -404,7 +425,6 @@ def job():
 
         media_clips = [c for c in media_clips if c is not None]
         
-        # FIX APPLIED: Safety net - prevent MoviePy crash if all media generation failed
         if not media_clips:
             raise Exception("All timeline media failed to generate and compile. Exiting to prevent crash.")
         
