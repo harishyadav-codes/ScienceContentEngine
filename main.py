@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V59.0 (STABLE PIPELINE, PERFECT SYNC, YOUTUBE UPLOAD)
+# PRO CONTENT CREATOR ENGINE - V60.0 (FULL-SENTENCE SEMANTIC MEDIA SEARCH)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures
 from datetime import datetime
@@ -7,7 +7,6 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import edge_tts
 
-# FIX APPLIED: ImageMagick is required for MoviePy TextClip wrapping & centering.
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image
@@ -20,7 +19,6 @@ from instagrapi import Client
 from googleapiclient.discovery import build
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
-# UPDATED: Added MediaFileUpload for YouTube Integration
 from googleapiclient.http import MediaFileUpload
 
 if platform.system() == "Windows":
@@ -126,7 +124,7 @@ def ask_gemini_with_retry(prompt_text):
         time.sleep(10)
     return None
 
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
+FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "supermassive black hole swallowing a star cinematic 4k", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "glowing colorful spiral galaxy moving fast through space", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
     try: 
@@ -151,8 +149,7 @@ def generate_unified_content(posted_links):
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    # FIX APPLIED: Heavily modified the prompt rules for stock API query relevance. 
-    # Stock APIs rely on broad keyword indexing, not semantic AI understanding.
+    # FIX APPLIED: Reverted to highly descriptive, full-sentence search queries based on your testing
     prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
 Read these articles:
 {articles_text}
@@ -160,11 +157,11 @@ TASK:
 1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and Western audience relevance.
 2. SYNTHESIZE the core mechanism into a highly engaging narrative.
 3. Write a 60-second viral documentary script (12 to 16 rapid-fire scenes).
-4. "search_query" MUST be strictly 1-2 broad, highly-searched keywords for stock video APIs. (❌ Avoid: "neurons firing brain macro animation 4k". ✅ Use: "brain", "black hole", "cooking", "cells").
+4. "search_query" MUST be a highly descriptive, long-tail full sentence or detailed phrase combining subject, action, and cinematic style to get the absolute best stock footage. (❌ Avoid: 1-2 word generic keywords like "brain" or "space". ✅ Use: "glowing blue neurons firing inside a human brain macro animation" or "supermassive black hole accretion disk cinematic 4k").
 5. "image_prompt" MUST be a highly detailed, 15+ word prompt for an AI image generator describing the exact visual composition.
 
 Return ONLY VALID JSON:
-{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "brain", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
+{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "glowing blue neurons firing inside a human brain macro animation", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
 
     raw_text = ask_gemini_with_retry(prompt)
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
@@ -184,8 +181,6 @@ def clean_text(text):
     return " ".join(text.split()).strip()
 
 async def generate_perfect_sync_audio(text):
-    # OPTIMIZED: Increased speaking rate to +15%. Modern short-form retention drops drastically 
-    # if the pacing is too slow. Fast audio keeps users locked in.
     VOICE_NAME = "en-US-ChristopherNeural" 
     try:
         communicate = edge_tts.Communicate(text, VOICE_NAME, rate="+15%")
@@ -222,9 +217,6 @@ def fit_to_1080x1920(clip):
 def build_sub(chunk_data):
     word = chunk_data['word'].upper()
     start_t = chunk_data['start']
-    
-    # FIX APPLIED: Removed the arbitrary '+ 0.05' buffer that was causing clips to bleed
-    # into each other, resulting in the ghosting and overlapping text seen in your testing.
     duration = max(0.1, chunk_data['end'] - start_t) 
     
     clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', ' ', word).strip()
@@ -266,7 +258,7 @@ def get_best_stock_video(keyword, headers):
                 if hits := res.get('hits', []):
                     for hit in hits:
                         vid_url = hit['videos']['large']['url']
-                        with MEDIA_LOCK: # Prevents media duplication across concurrent threads
+                        with MEDIA_LOCK:
                             if vid_url not in USED_MEDIA_URLS:
                                 USED_MEDIA_URLS.add(vid_url)
                                 return vid_url
@@ -293,7 +285,7 @@ def get_best_stock_video(keyword, headers):
 
 def download_media_sequential(i, scene, headers):
     img_prompt = scene.get('image_prompt', scene.get('text', 'cinematic science scene'))
-    sq = scene.get('search_query', 'science')
+    sq = scene.get('search_query', 'science cinematic 4k')
 
     v_url = get_best_stock_video(sq, headers)
     if v_url:
@@ -305,7 +297,6 @@ def download_media_sequential(i, scene, headers):
     if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
     return None
 
-# UPDATED: Securely handles Google API integration for uploading to Shorts
 def upload_to_youtube(video_file, data):
     if not os.path.exists("youtube_token.json"): return
     print("🎥 Uploading to YouTube Shorts...")
@@ -333,7 +324,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V59.0 CONTENT ENGINE STARTING...")
+    print(f"🚀 V60.0 CONTENT ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -375,7 +366,7 @@ def job():
             if i == len(data['scenes']) - 1: dur = audio.duration - start_t
             else:
                 next_start = word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start']
-                dur = (next_start - start_t) + 0.1 # Slight scene blend buffer
+                dur = (next_start - start_t) + 0.1
                 
             curr_idx += num_w
             
@@ -394,9 +385,6 @@ def job():
 
                 if m_type != "color":
                     clip = fit_to_1080x1920(clip)
-                    # FIX APPLIED: Removed the buggy dynamic zoom logic (`lambda t`). 
-                    # Over-engineering the motion here altered the frame dimensions leading directly 
-                    # to the Instagram black bar issue you experienced.
                     clip = clip.set_position(('center', 'center'))
                 
                 return clip.crossfadein(0.3) if i > 0 else clip
@@ -426,7 +414,6 @@ def job():
             if not current_chunk_words: chunk_start = wt['start']
             current_chunk_words.append(wt['word'])
             
-            # OPTIMIZED: Adjusted chunking to 1-2 words. Fast, punchy text retains viewers better.
             if len(current_chunk_words) >= 2 or i == len(word_timestamps) - 1 or wt['word'][-1] in ".,!?":
                 subtitle_chunks.append({
                     "word": " ".join(current_chunk_words),
@@ -452,7 +439,6 @@ def job():
         try: Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
         except: pass
         
-        # --- UPLOAD PIPELINE ---
         upload_to_youtube("final.mp4", data)
         
         if INSTA_USER and INSTA_PASS:
