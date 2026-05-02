@@ -40,7 +40,7 @@ jobs:
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-          PEXABAY_KEY: ${{ secrets.PEXABAY_KEY }}
+          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           INSTA_USER: ${{ secrets.INSTA_USER }}
           INSTA_PASS: ${{ secrets.INSTA_PASS }}
         run: python main.py
