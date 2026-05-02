@@ -45,9 +45,12 @@ jobs:
 
       - name: Save memory state
         run: |
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
-          touch posted.txt
-          git add posted.txt || echo "Nothing to add"
-          git diff-index --quiet HEAD || git commit -m "Update state tracking [skip ci]"
-          git push || echo "No changes to push"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          
+          # 1. Explicitly stage all changed and untracked files
+          git add -A
+          
+          # 2. Check if there are actually changes to commit. 
+          # If yes, commit and push. If no, exit gracefully without throwing an error.
+          git diff-index --quiet HEAD || (git commit -m "chore: update engine memory state [skip ci]" && git push)
