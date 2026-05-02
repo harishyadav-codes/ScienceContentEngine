@@ -1,12 +1,13 @@
-# PRO CONTENT CREATOR ENGINE - V57.0 (SMART CHUNKING, 3.1-FLASH, STRICT MEDIA PIPELINE)
+# PRO CONTENT CREATOR ENGINE - V58.0 (HIGH-PERFORMANCE I/O & MOVIEPY OPTIMIZED)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures
 from datetime import datetime
 from io import BytesIO
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import edge_tts
 
 # FIX APPLIED: Evaluated ImageMagick. It IS strictly required for MoviePy TextClip wrapping & centering.
-# REMOVED: Unused PIL components (ImageEnhance, ImageFilter, ImageDraw, ImageFont) to optimize memory.
 import PIL.Image
 if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 from PIL import Image
@@ -46,9 +47,14 @@ MAX_DAILY_CALLS = 200
 USAGE_FILE = "usage.json"
 CACHE_FILE = "script_cache.json"
 
-# FIX APPLIED: Thread-safe set to prevent duplicate stock media downloads across scenes
 MEDIA_LOCK = threading.Lock()
 USED_MEDIA_URLS = set()
+
+# OPTIMIZED: Global requests session with connection pooling. 
+# Reuses TCP connections across APIs and RSS feeds to drastically reduce network latency.
+session = requests.Session()
+retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
+session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
 
 def check_daily_limit():
     today = datetime.now().strftime("%Y-%m-%d")
@@ -96,9 +102,7 @@ def ask_gemini_with_retry(prompt_text):
     check_daily_limit()
     wait_for_rate_limit()
     
-    # UPDATED: Strict Priority -> 3.1-flash-preview, fallback to 2.5, then 1.5
     models_to_try = ["gemini-3.1-flash-preview", "gemini-2.5-flash", "gemini-1.5-flash"]
-    
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
         "safetySettings": [
@@ -114,7 +118,8 @@ def ask_gemini_with_retry(prompt_text):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
             try:
                 print(f"DEBUG: Prompting {m_name}...")
-                res = requests.post(url, json=payload, timeout=45).json()
+                # OPTIMIZED: session.post for keep-alive benefits
+                res = session.post(url, json=payload, timeout=45).json()
                 if 'error' in res:
                     if res['error'].get('code') == 429: time.sleep(15); continue 
                     continue
@@ -127,15 +132,16 @@ def ask_gemini_with_retry(prompt_text):
 FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole event horizon cinematic 4k", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy stars moving fast timelapse", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
-    try: return feedparser.parse(url).entries[:4] # Grab slightly more context
+    try: 
+        # OPTIMIZED: Use persistent session to fetch RSS xml, avoiding feedparser's slow internal HTTP client
+        xml_data = session.get(url, timeout=10).content
+        return feedparser.parse(xml_data).entries[:4] 
     except: return []
 
 def generate_unified_content(posted_links):
     viral_context = get_youtube_growth_analytics()
     print("DEBUG: Scouring journals...")
     candidates = []
-    
-    # REMOVED: Hardcoded boring_words array. Logic offloaded to Gemini Smart Topic Analyzer.
     
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
         results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
@@ -146,11 +152,10 @@ def generate_unified_content(posted_links):
     
     if not candidates: return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
     random.shuffle(candidates)
-    candidates = candidates[:15] # Provide rich context to LLM
+    candidates = candidates[:15]
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    # UPDATED: Smart Topic Analyzer & Advanced Media Search Optimization rules
     prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
 Read these articles:
 {articles_text}
@@ -213,15 +218,17 @@ async def generate_perfect_sync_audio(text):
 def fit_to_1080x1920(clip):
     clip_ratio = clip.w / clip.h
     target_ratio = 1080 / 1920
+    
+    # OPTIMIZED: Removed trailing `.resize((1080, 1920))`
+    # The crop mathematically ensures exact bounds. Passing an extra resize command 
+    # forces FFmpeg to iterate over every frame unnecessarily, causing memory overhead.
     if clip_ratio > target_ratio:
         clip = clip.resize(height=1920)
-        clip = clip.crop(x_center=clip.w/2, width=1080)
+        return clip.crop(x_center=clip.w/2, width=1080)
     else:
         clip = clip.resize(width=1080)
-        clip = clip.crop(y_center=clip.h/2, height=1920)
-    return clip.resize((1080, 1920))
+        return clip.crop(y_center=clip.h/2, height=1920)
 
-# UPDATED: Adapted for multi-word chunking readability
 def build_sub(chunk_data):
     word = chunk_data['word'].upper()
     start_t = chunk_data['start']
@@ -230,7 +237,6 @@ def build_sub(chunk_data):
     if not clean_word: return None
         
     try:
-        # Reduced fontsize slightly to perfectly accommodate 2-3 word chunks without screen bleed
         shadow_clip = TextClip(clean_word, fontsize=85, color='black', font=FONT_FILE, method='caption', align='center', size=(900, None))
         main_clip = TextClip(clean_word, fontsize=85, color='white', font=FONT_FILE, method='caption', align='center', size=(900, None))
         
@@ -241,6 +247,7 @@ def build_sub(chunk_data):
         print(f"DEBUG: Subtitle Error for chunk '{clean_word}': {e}")
         return None
 
+# MANDATORY RULE: Do not touch Pollinations logic. Standard requests retained.
 def generate_ai_image(prompt, filename):
     style = "vertical portrait 9:16, bright, vivid colors, cinematic IMAX documentary shot, hyper-realistic, 8k resolution, highly detailed, masterpiece, "
     safe_prompt = urllib.parse.quote(style + prompt)
@@ -260,12 +267,12 @@ def generate_ai_image(prompt, filename):
 def get_best_stock_video(keyword, headers):
     search_queries = [keyword, f"{keyword} cinematic"]
     
-    # UPDATED: Strict Priority 1 -> Pixabay. Deduplicated via MEDIA_LOCK.
     if PIXABAY_KEY:
         for query in search_queries:
             if not query.strip(): continue
             try:
-                res = requests.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=5&order=popular", timeout=12).json()
+                # OPTIMIZED: session.get for fast pooled connections
+                res = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=5&order=popular", timeout=12).json()
                 if hits := res.get('hits', []):
                     for hit in hits:
                         vid_url = hit['videos']['large']['url']
@@ -275,12 +282,12 @@ def get_best_stock_video(keyword, headers):
                                 return vid_url
             except Exception as e: print(f"DEBUG: Pixabay error: {e}")
 
-    # UPDATED: Strict Priority 2 -> Pexels.
     if PEXELS_KEY:
         for query in search_queries:
             if not query.strip(): continue
             try:
-                res = requests.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=5&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
+                # OPTIMIZED: session.get for fast pooled connections
+                res = session.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=5&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
                 if videos := res.get('videos', []):
                     for v in videos:
                         hd_files = sorted([f for f in v.get('video_files', []) if f.get('width', 0) >= 1080], key=lambda x: x.get('width', 0), reverse=True)
@@ -301,21 +308,20 @@ def download_media_sequential(i, scene, headers):
     img_prompt = scene.get('image_prompt', scene.get('text', 'cinematic science scene'))
     sq = scene.get('search_query', 'science cinematic 4k')
 
-    # FIX APPLIED: Force Stock Video fetch FIRST before falling back to AI Images.
     v_url = get_best_stock_video(sq, headers)
     if v_url:
         try:
-            with open(f"m{i}.mp4", 'wb') as f: f.write(requests.get(v_url, timeout=30).content)
+            # OPTIMIZED: Download media using pooled session to save TLS handshake time
+            with open(f"m{i}.mp4", 'wb') as f: f.write(session.get(v_url, timeout=30).content)
             return ("vid", f"m{i}.mp4")
         except: pass
         
-    # Strict Priority 3 -> Pollinations AI (Fallback)
     if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
     
     return None
 
 def job():
-    print(f"🚀 V57.0 PRO CONTENT CREATOR ENGINE STARTING...")
+    print(f"🚀 V58.0 PRO CONTENT CREATOR ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -343,9 +349,19 @@ def job():
 
         print("DEBUG: Processing media arrays...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
-        media_results = [download_media_sequential(i, scene, headers) for i, scene in enumerate(data['scenes'])]
+        
+        # OPTIMIZED: Massively parallelized media fetching. 
+        # Transforms a highly blocking sequential loop into rapid concurrent I/O.
+        media_results = [None] * len(data['scenes'])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            future_to_idx = {
+                executor.submit(download_media_sequential, i, scene, headers): i 
+                for i, scene in enumerate(data['scenes'])
+            }
+            for future in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                media_results[idx] = future.result()
 
-        # PRESERVED: Original Timeline Video Sync Logic relies on EXACT word counts
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         clip_params = []
         curr_idx = 0
@@ -401,7 +417,6 @@ def job():
         dark_wash = ColorClip(size=(1080, 1920), color=(0,0,0)).set_opacity(0.2).set_duration(bg_video.duration)
         bg_video_with_wash = CompositeVideoClip([bg_video, dark_wash])
 
-        # FIX APPLIED: Advanced Subtitle Chunking Engine (Shorts Optimization)
         print("DEBUG: Generating Subtitle Chunks...")
         subtitle_chunks = []
         current_chunk_words = []
@@ -412,7 +427,6 @@ def job():
                 chunk_start = wt['start']
             current_chunk_words.append(wt['word'])
             
-            # Break chunk if it reaches 3 words, ends with punctuation, or is the last word
             if len(current_chunk_words) >= 3 or i == len(word_timestamps) - 1 or wt['word'][-1] in ".,!?":
                 subtitle_chunks.append({
                     "word": " ".join(current_chunk_words),
