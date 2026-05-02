@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V60.0 (FULL-SENTENCE SEMANTIC MEDIA SEARCH)
+# PRO CONTENT CREATOR ENGINE - V61.0 (NATURAL LANGUAGE QUERIES & ADVANCED AUDIO SYNC)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures
 from datetime import datetime
@@ -124,7 +124,7 @@ def ask_gemini_with_retry(prompt_text):
         time.sleep(10)
     return None
 
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "supermassive black hole swallowing a star cinematic 4k", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "glowing colorful spiral galaxy moving fast through space", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
+FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
     try: 
@@ -149,19 +149,20 @@ def generate_unified_content(posted_links):
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    # FIX APPLIED: Reverted to highly descriptive, full-sentence search queries based on your testing
+    # FIX APPLIED & UPDATED: Task 1 & 2 fully implemented. 
+    # Forces natural language short queries for APIs and dynamic scene-splitting to increase image counts naturally.
     prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
 Read these articles:
 {articles_text}
 TASK:
 1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and Western audience relevance.
 2. SYNTHESIZE the core mechanism into a highly engaging narrative.
-3. Write a 60-second viral documentary script (12 to 16 rapid-fire scenes).
-4. "search_query" MUST be a highly descriptive, long-tail full sentence or detailed phrase combining subject, action, and cinematic style to get the absolute best stock footage. (❌ Avoid: 1-2 word generic keywords like "brain" or "space". ✅ Use: "glowing blue neurons firing inside a human brain macro animation" or "supermassive black hole accretion disk cinematic 4k").
-5. "image_prompt" MUST be a highly detailed, 15+ word prompt for an AI image generator describing the exact visual composition.
+3. Write a 60-second viral documentary script. DYNAMICALLY decide the number of scenes: if a concept requires multiple visual shifts, split it into multiple rapid-fire short scenes (12 to 16 total).
+4. "search_query" MUST be a short, natural language phrase (3-5 words) combining subject + action + style for stock video APIs. (❌ Avoid: 1-word keywords like "brain". ✅ Use: "brain neurons firing animation" or "black hole absorbing light").
+5. "image_prompt" MUST be a highly descriptive, cinematic, visually explanatory prompt (15+ words) strictly optimized for AI image generation, totally distinct from the search_query.
 
 Return ONLY VALID JSON:
-{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "glowing blue neurons firing inside a human brain macro animation", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
+{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "brain neurons firing animation", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons firing inside a human brain, macro photography..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
 
     raw_text = ask_gemini_with_retry(prompt)
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
@@ -180,10 +181,19 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
+# FIX APPLIED & UPDATED: Task 4 Audio Replacement
 async def generate_perfect_sync_audio(text):
     VOICE_NAME = "en-US-ChristopherNeural" 
+    
     try:
-        communicate = edge_tts.Communicate(text, VOICE_NAME, rate="+15%")
+        communicate = edge_tts.Communicate(
+            text, 
+            VOICE_NAME, 
+            rate="+20%",
+            pitch="-5Hz",
+            volume="+10%"
+        )
+        
         audio_data = bytearray()
         word_timestamps = []
         
@@ -199,10 +209,14 @@ async def generate_perfect_sync_audio(text):
                     "end": start_time + duration
                 })
                 
-        with open("voice.mp3", "wb") as f: f.write(audio_data)
+        with open("voice.mp3", "wb") as f:
+            f.write(audio_data)
+            
         return word_timestamps
         
-    except: return []
+    except Exception as e:
+        print(f"DEBUG: Edge-TTS Failed: {e}")
+        return []
 
 def fit_to_1080x1920(clip):
     clip_ratio = clip.w / clip.h
@@ -294,6 +308,8 @@ def download_media_sequential(i, scene, headers):
             return ("vid", f"m{i}.mp4")
         except: pass
         
+    # FIX APPLIED: Fallback strictly leverages the highly descriptive 'image_prompt' generated by the LLM
+    # ensuring visually striking, highly relevant generative images instead of reusing stock queries.
     if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
     return None
 
@@ -324,7 +340,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V60.0 CONTENT ENGINE STARTING...")
+    print(f"🚀 V61.0 CONTENT ENGINE STARTING...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
