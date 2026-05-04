@@ -1,6 +1,6 @@
-# PRO CONTENT CREATOR ENGINE - V62.0 (SEMANTIC MATCHING & GEN-Z RETENTION SYNC)
+# PRO CONTENT CREATOR ENGINE - V63.0 (PURE FFMPEG NATIVE RENDERING)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
-import concurrent.futures
+import concurrent.futures, subprocess
 from datetime import datetime
 from io import BytesIO
 from requests.adapters import HTTPAdapter
@@ -17,24 +17,13 @@ except ImportError:
     SEMANTIC_MODEL = None
     import difflib
 
-import PIL.Image
-if not hasattr(PIL.Image, 'ANTIALIAS'): PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
-from PIL import Image
-
 ssl._create_default_https_context = ssl._create_unverified_context
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, CompositeAudioClip, CompositeVideoClip, vfx, TextClip, ColorClip, ImageClip
-from moviepy.config import change_settings
 from instagrapi import Client
 
 from googleapiclient.discovery import build
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.http import MediaFileUpload
-
-if platform.system() == "Windows":
-    change_settings({"IMAGEMAGICK_BINARY": r"C:\Program Files\ImageMagick-7.1.2-Q8\magick.exe"})
-else:
-    change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
@@ -55,7 +44,7 @@ SCIENCE_FEEDS = [
 LAST_CALL_TIME = 0
 MAX_DAILY_CALLS = 200
 USAGE_FILE = "usage.json"
-MIN_SEMANTIC_SCORE = 0.25 # Threshold for rejecting unrelated B-roll
+MIN_SEMANTIC_SCORE = 0.25 
 
 MEDIA_LOCK = threading.Lock()
 USED_MEDIA_URLS = set()
@@ -177,7 +166,8 @@ Return ONLY VALID JSON:
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
 
     try:
-        clean_json_text = raw_text.replace('```json', '').replace('```', '').strip()
+        clean_json_text = raw_text.replace('```json', '').replace('
+```', '').strip()
         data = json.loads(clean_json_text)
         idx = min(max(int(data.get("selected_index", 0)), 0), len(candidates) - 1)
         return candidates[idx], data
@@ -200,18 +190,15 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    # UPGRADE: Swapped to an authoritative, fast-paced documentary voice suited for Science Facts.
     VOICE_NAME = "en-US-SteffanNeural" 
-    
     try:
         communicate = edge_tts.Communicate(
             text, 
             VOICE_NAME, 
-            rate="+15%",  # Faster pace for high retention
-            pitch="+2Hz", # Slightly elevated for energy
+            rate="+15%",  
+            pitch="+2Hz", 
             volume="+10%"
         )
-        
         audio_data = bytearray()
         word_timestamps = []
         
@@ -235,46 +222,47 @@ async def generate_perfect_sync_audio(text):
         print(f"DEBUG: Edge-TTS Failed: {e}")
         return []
 
-def fit_to_1080x1920(clip):
-    clip_ratio = clip.w / clip.h
-    target_ratio = 1080 / 1920
-    if clip_ratio > target_ratio:
-        clip = clip.resize(height=1920)
-        return clip.crop(x_center=clip.w/2, width=1080)
-    else:
-        clip = clip.resize(width=1080)
-        return clip.crop(y_center=clip.h/2, height=1920)
-
-def build_sub(chunk_data):
-    word = chunk_data['word'].upper()
-    start_t = chunk_data['start']
-    duration = max(0.1, chunk_data['end'] - start_t) 
-    
-    clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', '', word).strip()
-    if not clean_word: return None
-        
+def get_audio_duration(filename):
     try:
-        # UPGRADE: High-retention bold styling. Uses a striking yellow fill with a heavy black outline to pop off the screen.
-        main_clip = TextClip(
-            clean_word, 
-            fontsize=120,          
-            color='#FFDE59',       # Gen-Z active highlight yellow
-            stroke_color='black', 
-            stroke_width=6,        # Heavy border for contrast
-            font=FONT_FILE, 
-            method='caption', 
-            align='center', 
-            size=(950, None)
-        )
-        
-        # Add a subtle bounce/pop animation by adjusting scale slightly during duration (simulated with standard clip if vfx not perfect, but keeping it robust here)
-        canvas_w, canvas_h = main_clip.w + 10, main_clip.h + 10
-        combo = CompositeVideoClip([main_clip.set_position(('center', 'center'))], size=(canvas_w, canvas_h))
-        return combo.set_position(('center', 'center')).set_start(start_t).set_duration(duration)
-    except: return None
+        cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", filename]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        return float(res.stdout.strip())
+    except Exception:
+        return 60.0
+
+def format_ass_time(seconds):
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    centiseconds = int((seconds * 100) % 100)
+    return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
+
+def create_ass_subtitles(word_timestamps, filename="subs.ass"):
+    ass_header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 1
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Main,Montserrat,120,&H0059DEFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,0,2,20,20,550,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    with open(filename, "w", encoding="utf-8") as f:
+        f.write(ass_header)
+        for wt in word_timestamps:
+            start = format_ass_time(wt['start'])
+            end = format_ass_time(wt['end'] + 0.1) 
+            clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', '', wt['word'].upper()).strip()
+            
+            if clean_word:
+                text_with_fx = f"{{\\fscx80\\fscy80\\t(0,80,\\fscx100\\fscy100)}}{clean_word}"
+                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
 
 def generate_ai_image(prompt, filename):
-    # UPGRADE: Sci-Fi Cinematic / Hyper-Realistic visual constraints applied to the LLM prompt.
     style = "vertical portrait 9:16, hyper-realistic Unreal Engine 5 render, cinematic sci-fi concept art, macro-photography, glowing neon futuristic infographics, 8k, highly detailed, "
     safe_prompt = urllib.parse.quote(style + prompt)
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
@@ -283,7 +271,6 @@ def generate_ai_image(prompt, filename):
         try:
             res = requests.get(url, timeout=80)
             if res.status_code == 200:
-                Image.open(BytesIO(res.content)).verify() 
                 with open(filename, 'wb') as f: f.write(res.content)
                 return True
         except: pass
@@ -302,14 +289,11 @@ def get_best_stock_video(scene_text, keyword, headers):
                 res = session.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=10&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
                 if videos := res.get('videos', []):
                     for v in videos:
-                        # STRICT FILTERING: Must be portrait and minimum 1080p
                         hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080 and f.get('height', 0) >= 1920]
                         if not hd_files: continue
                         
                         best_file = sorted(hd_files, key=lambda x: x.get('width', 0), reverse=True)[0]
                         vid_url = best_file['link']
-                        
-                        # SEMANTIC CHECK: Extract description/URL tags to measure against the actual script text
                         media_tags = v.get('url', '').replace('-', ' ')
                         score = calculate_semantic_similarity(scene_text, media_tags)
                         
@@ -327,10 +311,8 @@ def get_best_stock_video(scene_text, keyword, headers):
                 res = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=10&order=popular", timeout=12).json()
                 if hits := res.get('hits', []):
                     for hit in hits:
-                        # STRICT FILTERING: Check dimensions explicitly 
                         videos_data = hit.get('videos', {}).get('large', {})
-                        if videos_data.get('width', 0) < 1080 or videos_data.get('height', 0) < 1920:
-                            continue
+                        if videos_data.get('width', 0) < 1080 or videos_data.get('height', 0) < 1920: continue
                             
                         vid_url = videos_data['url']
                         media_tags = hit.get('tags', '')
@@ -363,6 +345,24 @@ def download_media_sequential(i, scene, headers):
     if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
     return None
 
+def process_clip_ffmpeg(p_data):
+    i, m_type, filename, dur = p_data
+    out_file = f"processed_{i}.mp4"
+    
+    # Advanced FFmpeg filter: Scales proportionally to fill 1080x1920, then crops center
+    scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
+
+    if m_type == "color":
+        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:d={dur}", "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    elif m_type == "img":
+        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    else:
+        # stream_loop -1 guarantees video covers the duration, -t cuts it exactly
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_file
+
 def upload_to_youtube(video_file, data):
     if not os.path.exists("youtube_token.json"): return
     print("🎥 Uploading to YouTube Shorts...")
@@ -390,7 +390,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V62.0 CONTENT ENGINE STARTING...")
+    print(f"🚀 V63.0 CONTENT ENGINE STARTING (FFMPEG NATIVE)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -401,14 +401,15 @@ def job():
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         
         if not os.path.exists("voice.mp3"): return
-        audio = AudioFileClip("voice.mp3")
+        
+        audio_dur = get_audio_duration("voice.mp3")
 
         if not word_timestamps or len(word_timestamps) == 0:
             words = full_speech.split()
             total_chars = sum(len(w) for w in words)
             curr = 0
             for w in words:
-                dur = (len(w) / total_chars) * audio.duration
+                dur = (len(w) / total_chars) * audio_dur
                 word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
                 curr += dur
 
@@ -429,7 +430,8 @@ def job():
             if curr_idx >= len(word_timestamps): break
             start_t = word_timestamps[curr_idx]['start']
             
-            if i == len(data['scenes']) - 1: dur = audio.duration - start_t
+            if i == len(data['scenes']) - 1: 
+                dur = audio_dur - start_t
             else:
                 next_start = word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start']
                 dur = (next_start - start_t) + 0.1
@@ -439,65 +441,54 @@ def job():
             if res is None: clip_params.append((i, "color", None, dur))
             else: clip_params.append((i, res[0], res[1], dur))
 
-        def build_media_clip(i, m_type, filename, dur):
-            try:
-                if m_type == "color":
-                    clip = ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
-                elif m_type == "img":
-                    clip = ImageClip(filename).set_duration(dur)
-                else: 
-                    clip = VideoFileClip(filename).without_audio()
-                    clip = clip.fx(vfx.loop, duration=dur) if clip.duration < dur else clip.set_duration(dur)
-
-                if m_type != "color":
-                    clip = fit_to_1080x1920(clip)
-                    clip = clip.set_position(('center', 'center'))
-                
-                return clip.crossfadein(0.3) if i > 0 else clip
-            except:
-                return ColorClip(size=(1080, 1920), color=(0,0,0)).set_duration(dur)
-
-        print("DEBUG: Compiling Video Timeline...")
-        media_clips = [None] * len(clip_params)
+        print("DEBUG: Processing & Standardizing Video Clips (FFmpeg)...")
+        processed_files = [None] * len(clip_params)
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-            future_to_idx = {executor.submit(build_media_clip, p[0], p[1], p[2], p[3]): p[0] for p in clip_params}
-            for future in concurrent.futures.as_completed(future_to_idx):
-                media_clips[future_to_idx[future]] = future.result()
+            for i, result in enumerate(executor.map(process_clip_ffmpeg, clip_params)):
+                processed_files[i] = result
 
-        media_clips = [c for c in media_clips if c is not None]
-        if not media_clips: raise Exception("Pipeline failed. No valid clips.")
+        processed_files = [c for c in processed_files if c is not None]
+        if not processed_files: raise Exception("Pipeline failed. No valid clips.")
 
-        bg_video = concatenate_videoclips(media_clips, method="compose")
-        dark_wash = ColorClip(size=(1080, 1920), color=(0,0,0)).set_opacity(0.15).set_duration(bg_video.duration)
-        bg_video_with_wash = CompositeVideoClip([bg_video, dark_wash])
+        print("DEBUG: Concatenating Base Video...")
+        with open("concat.txt", "w") as f:
+            for pf in processed_files:
+                f.write(f"file '{pf}'\n")
 
-        print("DEBUG: Generating Subtitles...")
-        subtitle_chunks = []
-        
-        # UPGRADE: Force fast-paced, 1-2 word subtitle chunking for Gen-Z style viewing
-        for wt in word_timestamps:
-            subtitle_chunks.append({
-                "word": wt['word'],
-                "start": wt['start'],
-                "end": wt['end']
-            })
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-            subs = [s for s in list(executor.map(build_sub, subtitle_chunks)) if s is not None]
+        print("📝 Generating Native ASS Subtitles...")
+        create_ass_subtitles(word_timestamps, "subs.ass")
 
-        print("DEBUG: Finalizing Audio Mix...")
+        print("🔥 Finalizing Audio Mix, Dark Wash, and Subtitle Burn (FFmpeg)...")
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")] if os.path.exists("music") else []
+        
+        ffmpeg_cmd = [
+            "ffmpeg", "-y",
+            "-i", "bg_video.mp4",
+            "-i", "voice.mp3"
+        ]
+        
         if m_files:
-            bg_m = AudioFileClip(os.path.join("music", random.choice(m_files))).fx(vfx.loop, duration=audio.duration).volumex(0.08)
-            final_video = CompositeVideoClip([bg_video_with_wash] + subs, size=(1080, 1920)).set_audio(CompositeAudioClip([audio, bg_m]))
+            bg_m = random.choice(m_files)
+            ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
+            filter_complex = (
+                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];"
+                "[1:a]volume=1.0[a1];[2:a]volume=0.08[a2];[a1][a2]amix=inputs=2:duration=first[a]"
+            )
+            map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            final_video = CompositeVideoClip([bg_video_with_wash] + subs, size=(1080, 1920)).set_audio(audio)
-            
-        print(f"🎬 Rendering final.mp4...")
-        final_video.write_videofile("final.mp4", fps=30, codec="libx264", bitrate="15000k", threads=(os.cpu_count() or 4), preset="ultrafast")
+            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v]"
+            map_args = ["-map", "[v]", "-map", "1:a"]
 
-        try: Image.fromarray(final_video.get_frame(1.5)).convert("RGB").save("cover.jpg")
-        except: pass
+        ffmpeg_cmd.extend(["-filter_complex", filter_complex])
+        ffmpeg_cmd.extend(map_args)
+        ffmpeg_cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12M", "-c:a", "aac", "final.mp4"])
+        
+        subprocess.run(ffmpeg_cmd, check=True)
+
+        print("📸 Extracting Cover Image...")
+        subprocess.run(["ffmpeg", "-y", "-ss", "00:00:01.500", "-i", "final.mp4", "-vframes", "1", "cover.jpg"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
         upload_to_youtube("final.mp4", data)
         
@@ -515,7 +506,7 @@ def job():
 
     except Exception as e: print(f"❌ Fatal Error: {e}")
     finally:
-        for p in ["voice.mp3", "final.mp4", "cover.jpg", "header.png", "m*.jpg", "m*.mp4"]:
+        for p in ["voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
             for f in glob.glob(p):
                 try: os.remove(f)
                 except: pass
