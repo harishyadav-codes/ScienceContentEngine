@@ -3,8 +3,6 @@ sentence-transformers
 torch  # Required backend for sentence-transformers
 requests
 feedparser
-Pillow
-moviepy
 edge-tts
 asyncio
 google-generativeai
