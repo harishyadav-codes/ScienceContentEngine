@@ -166,8 +166,7 @@ Return ONLY VALID JSON:
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
 
     try:
-        clean_json_text = raw_text.replace('```json', '').replace('
-```', '').strip()
+        clean_json_text = raw_text.replace('```json', '').replace('```', '').strip()
         data = json.loads(clean_json_text)
         idx = min(max(int(data.get("selected_index", 0)), 0), len(candidates) - 1)
         return candidates[idx], data
