@@ -64,7 +64,7 @@ jobs:
           # Use the official GitHub Actions bot identity
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          
+          git pull --rebase origin main
           # Stage ALL modified or newly created files (posted.txt, usage.json, session.json, etc.)
           git add -A
           
