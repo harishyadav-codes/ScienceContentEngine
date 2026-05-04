@@ -1,3 +1,6 @@
+# --- NEW: Semantic Matching ---
+sentence-transformers
+torch  # Required backend for sentence-transformers
 requests
 feedparser
 Pillow
