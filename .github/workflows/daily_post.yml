@@ -36,6 +36,12 @@ jobs:
           python -m pip install --upgrade pip
           # Explicitly included urllib3 to support the high-performance connection pooling in main.py
           pip install requests urllib3 feedparser Pillow moviepy instagrapi edge-tts google-api-python-client google-auth-oauthlib
+          
+      - name: Cache HuggingFace Models
+        uses: actions/cache@v3
+        with:
+          path: ~/.cache/huggingface
+          key: ${{ runner.os }}-huggingface-minilm
 
       - name: Run script
         env:
