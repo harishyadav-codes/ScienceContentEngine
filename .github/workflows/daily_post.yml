@@ -61,12 +61,22 @@ jobs:
       # FIX APPLIED: Robust dynamic memory state saving
       - name: Save memory & session
         run: |
-          # Use the official GitHub Actions bot identity
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main
-          # Stage ALL modified or newly created files (posted.txt, usage.json, session.json, etc.)
-          git add -A
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
           
-          # Safe commit: Only commit and push IF there are staged changes
-          git diff-index --quiet HEAD || (git commit -m "chore: update engine memory state [skip ci]" && git push)
+          # 1. Stage the files your script just created
+          git add .
+          
+          # 2. "Stash" them away temporarily so Git has a clean working tree
+          git stash
+          
+          # 3. Safely pull any updates you might have made to the repo manually
+          git pull --rebase origin main
+          
+          # 4. "Pop" your script's generated files back into the folder
+          git stash pop || echo "No stash to pop"
+          
+          # 5. Add, commit, and push the final state to GitHub
+          git add .
+          git commit -m "chore: update engine memory state [skip ci]" || echo "No changes to commit"
+          git push
