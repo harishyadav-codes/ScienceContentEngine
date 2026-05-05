@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V63.0 (PURE FFMPEG NATIVE RENDERING)
+# PRO CONTENT CREATOR ENGINE - V64.0 (KEN BURNS & AUDIO MIX OPTIMIZATION)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -156,7 +156,7 @@ TASK:
 1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and Western audience relevance.
 2. SYNTHESIZE the core mechanism into a highly engaging narrative.
 3. Write a 60-second viral documentary script. DYNAMICALLY decide the number of scenes: if a concept requires multiple visual shifts, split it into multiple rapid-fire short scenes (12 to 16 total).
-4. "search_query" MUST be a short, natural language phrase (3-5 words) combining subject + action + style for stock video APIs. (❌ Avoid: 1-word keywords like "brain". ✅ Use: "brain neurons firing animation" or "black hole absorbing light").
+4. "search_query" MUST be a short, natural language phrase (3-5 words) combining subject + action + style for stock video APIs.
 5. "image_prompt" MUST be a highly descriptive, cinematic, visually explanatory prompt (15+ words) strictly optimized for AI image generation, totally distinct from the search_query.
 
 Return ONLY VALID JSON:
@@ -254,11 +254,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header)
         for wt in word_timestamps:
             start = format_ass_time(wt['start'])
-            end = format_ass_time(wt['end'] + 0.1) 
+            # UPGRADE 1: Exact end-time (no buffer) to completely prevent overlapping words
+            end = format_ass_time(wt['end']) 
             clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', '', wt['word'].upper()).strip()
             
             if clean_word:
-                text_with_fx = f"{{\\fscx80\\fscy80\\t(0,80,\\fscx100\\fscy100)}}{clean_word}"
+                # UPGRADE 1b: Clean pop-in only. Scales from 10% to 100% instantly, no pop-out.
+                text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{clean_word}"
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
 
 def generate_ai_image(prompt, filename):
@@ -348,15 +350,17 @@ def process_clip_ffmpeg(p_data):
     i, m_type, filename, dur = p_data
     out_file = f"processed_{i}.mp4"
     
-    # Advanced FFmpeg filter: Scales proportionally to fill 1080x1920, then crops center
     scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
 
     if m_type == "color":
         cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:d={dur}", "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     elif m_type == "img":
-        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        frames = int(dur * 30)
+        # UPGRADE 3: Ken Burns Pan-and-Zoom. 
+        # Scales cleanly to target ratio, then smoothly zooms in to 115% over the exact duration.
+        kb_filter = f"{scale_filter},zoompan=z='min(zoom+0.0015,1.15)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30"
+        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     else:
-        # stream_loop -1 guarantees video covers the duration, -t cuts it exactly
         cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
 
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -389,7 +393,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V63.0 CONTENT ENGINE STARTING (FFMPEG NATIVE)...")
+    print(f"🚀 V64.0 CONTENT ENGINE STARTING (FFMPEG NATIVE)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -471,14 +475,18 @@ def job():
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
+            
+            # UPGRADE 2: Pro-Audio Ducking & Boosting. 
+            # Massively boosts voiceover (volume=3.0), keeps music low, and uses an output boost (volume=2.0) 
+            # to counteract the native volume drop caused by the `amix` filter.
             filter_complex = (
                 "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];"
-                "[1:a]volume=1.0[a1];[2:a]volume=0.08[a2];[a1][a2]amix=inputs=2:duration=first[a]"
+                "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first,volume=2.0[a]"
             )
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v]"
-            map_args = ["-map", "[v]", "-map", "1:a"]
+            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];[1:a]volume=2.5[a]"
+            map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
         ffmpeg_cmd.extend(map_args)
