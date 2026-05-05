@@ -20,9 +20,12 @@ except ImportError:
 # Whisper Sync Imports
 try:
     from faster_whisper import WhisperModel
+    print("🎙️ Loading Faster-Whisper Acoustic Model...")
+    # Using CPU and int8 to ensure it runs smoothly on GitHub Actions runners without CUDA errors
+    WHISPER_MODEL = WhisperModel("base", device="cpu", compute_type="int8")
 except ImportError:
-    print("🚨 'faster-whisper' not found! Please add it to requirements.txt.")
-    sys.exit(1)
+    print("⚠️ 'faster-whisper' not found. Subtitles will fail. Please update requirements.txt.")
+    WHISPER_MODEL = None
 
 ssl._create_default_https_context = ssl._create_unverified_context
 from instagrapi import Client
@@ -186,42 +189,56 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
+def calculate_semantic_similarity(script_text, media_tags):
+    if not script_text or not media_tags: return 0.0
+    if SEMANTIC_MODEL:
+        emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
+        emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
+        return util.cos_sim(emb1, emb2).item()
+    else:
+        return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
+
 async def generate_perfect_sync_audio(text):
     VOICE_NAME = "en-US-SteffanNeural" 
+    speed_factor = 1.15 
+    
     try:
-        # 1. GENERATE BASE AUDIO (No TTS timestamps)
+        print("🎙️ Synthesizing Voiceover...")
+        # 1. Generate Raw Audio without trusting TTS stream boundaries
         communicate = edge_tts.Communicate(text, VOICE_NAME)
         await communicate.save("voice_raw.mp3")
-        
-        # 2. FFmpeg SPEED & VOLUME MODIFICATION (Before getting timestamps)
-        speed_factor = 1.15
+            
+        # 2. Use FFmpeg to physically speed up the audio by 15% and boost volume
+        print("⚡ Speeding up Audio via FFmpeg...")
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
             "-filter:a", f"atempo={speed_factor},volume=1.1", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
+        # Clean up raw file
         if os.path.exists("voice_raw.mp3"):
             os.remove("voice_raw.mp3")
             
-        # 3. FASTER-WHISPER TRANSCRIBE (Millisecond Perfect Sync)
-        print("🤖 Transcribing final audio with faster-whisper...")
-        # Using CPU and int8 for maximum compatibility/stability on GitHub Actions runners
-        model = WhisperModel("base", device="cpu", compute_type="int8")
-        segments, info = model.transcribe("voice.mp3", word_timestamps=True)
-        
+        # 3. Whisper Acoustic Transcription for Millisecond-Perfect Word Timestamps
+        print("🧠 Running Faster-Whisper Acoustic Alignment...")
         word_timestamps = []
-        for segment in segments:
-            for word in segment.words:
-                word_timestamps.append({
-                    "word": word.word.strip(),
-                    "start": word.start,
-                    "end": word.end
-                })
-                
+        if WHISPER_MODEL:
+            segments, _ = WHISPER_MODEL.transcribe("voice.mp3", word_timestamps=True)
+            for segment in segments:
+                for word in segment.words:
+                    word_timestamps.append({
+                        "word": word.word.strip(),
+                        "start": word.start,
+                        "end": word.end
+                    })
+        else:
+            print("🚨 Whisper not found. Subtitles will be empty!")
+            
         return word_timestamps
+        
     except Exception as e:
-        print(f"❌ Audio/Whisper Sync Failed: {e}")
+        print(f"DEBUG: Audio Generation Failed: {e}")
         return []
 
 def get_audio_duration(filename):
@@ -264,6 +281,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if clean_word:
                 pure_letters = re.sub(r'[^A-Z]', '', clean_word)
                 color_override = "{\\c&H00FFFF00&}" if len(pure_letters) > 7 else ""
+                
                 text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{color_override}{clean_word}"
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
 
@@ -395,7 +413,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.0 CONTENT ENGINE STARTING (WHISPER SYNC)...")
+    print(f"🚀 V65.0 CONTENT ENGINE STARTING (FASTER-WHISPER SYNC)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -403,12 +421,14 @@ def job():
         if not data or 'scenes' not in data: return
 
         full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
+        
+        # Audio generation is now Acoustic Sync via Whisper
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
         
         if not os.path.exists("voice.mp3"): return
-        
         audio_dur = get_audio_duration("voice.mp3")
 
+        # Fallback if whisper fails
         if not word_timestamps or len(word_timestamps) == 0:
             words = full_speech.split()
             total_chars = sum(len(w) for w in words)
@@ -522,7 +542,7 @@ def job():
 
     except Exception as e: print(f"❌ Fatal Error: {e}")
     finally:
-        for p in ["voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
+        for p in ["voice_raw.mp3", "voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
             for f in glob.glob(p):
                 try: os.remove(f)
                 except: pass
