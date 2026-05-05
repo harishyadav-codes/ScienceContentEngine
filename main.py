@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V64.0 (KEN BURNS & AUDIO MIX OPTIMIZATION)
+# PRO CONTENT CREATOR ENGINE - V64.0 (CINEMATIC AESTHETICS & PIPELINE STABILITY)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -149,6 +149,7 @@ def generate_unified_content(posted_links):
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
+    # UPGRADE 3: Forced Sci-Fi / Abstract Aesthetic
     prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
 Read these articles:
 {articles_text}
@@ -156,11 +157,11 @@ TASK:
 1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and Western audience relevance.
 2. SYNTHESIZE the core mechanism into a highly engaging narrative.
 3. Write a 60-second viral documentary script. DYNAMICALLY decide the number of scenes: if a concept requires multiple visual shifts, split it into multiple rapid-fire short scenes (12 to 16 total).
-4. "search_query" MUST be a short, natural language phrase (3-5 words) combining subject + action + style for stock video APIs.
+4. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll. Strictly forbid queries that would return human faces, corporate workers, or literal everyday objects (no airports, no curtains). It must be a short natural language phrase.
 5. "image_prompt" MUST be a highly descriptive, cinematic, visually explanatory prompt (15+ words) strictly optimized for AI image generation, totally distinct from the search_query.
 
 Return ONLY VALID JSON:
-{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "brain neurons firing animation", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons firing inside a human brain, macro photography..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
+{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "glowing neon brain synapses", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons firing inside a human brain, macro photography..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
 
     raw_text = ask_gemini_with_retry(prompt)
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
@@ -254,21 +255,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header)
         for wt in word_timestamps:
             start = format_ass_time(wt['start'])
-            # UPGRADE 1: Exact end-time (no buffer) to completely prevent overlapping words
             end = format_ass_time(wt['end']) 
-            clean_word = re.sub(r'[^A-Z0-9\.,!\?\']', '', wt['word'].upper()).strip()
+            
+            # UPGRADE 2: Retain spaces to prevent 'BEHAVIORITS' bug
+            clean_word = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
             
             if clean_word:
-                # UPGRADE 1b: Clean pop-in only. Scales from 10% to 100% instantly, no pop-out.
-                text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{clean_word}"
+                # UPGRADE 4: Highlight key nouns/long words in Neon Cyan (&H00FFFF00&)
+                pure_letters = re.sub(r'[^A-Z]', '', clean_word)
+                color_override = "{\\c&H00FFFF00&}" if len(pure_letters) > 7 else ""
+                
+                text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{color_override}{clean_word}"
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
 
 def generate_ai_image(prompt, filename):
-    style = "vertical portrait 9:16, hyper-realistic Unreal Engine 5 render, cinematic sci-fi concept art, macro-photography, glowing neon futuristic infographics, 8k, highly detailed, "
+    # UPGRADE 3: Forced Medical/Cinematic 3D Style
+    style = "vertical portrait 9:16, dark cinematic, neon-glowing, 3D medical/scientific visualization, hyper-realistic Unreal Engine 5 render, 8k, highly detailed, "
     safe_prompt = urllib.parse.quote(style + prompt)
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
     
-    for _ in range(2):
+    # UPGRADE 5b: Bumped retries to 3
+    for _ in range(3):
         try:
             res = requests.get(url, timeout=80)
             if res.status_code == 200:
@@ -343,8 +350,8 @@ def download_media_sequential(i, scene, headers):
             return ("vid", f"m{i}.mp4")
         except: pass
         
-    if generate_ai_image(img_prompt, f"m{i}.jpg"): return ("img", f"m{i}.jpg")
-    return None
+    # UPGRADE 5a: Only queue the AI prompt, don't execute it concurrently
+    return ("need_img", img_prompt, f"m{i}.jpg")
 
 def process_clip_ffmpeg(p_data):
     i, m_type, filename, dur = p_data
@@ -353,11 +360,11 @@ def process_clip_ffmpeg(p_data):
     scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
 
     if m_type == "color":
-        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:d={dur}", "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        # UPGRADE 1: Universal Fallback. Replaced dead black screen with an animated abstract gradient
+        lavfi_bg = "testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5"
+        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     elif m_type == "img":
         frames = int(dur * 30)
-        # UPGRADE 3: Ken Burns Pan-and-Zoom. 
-        # Scales cleanly to target ratio, then smoothly zooms in to 115% over the exact duration.
         kb_filter = f"{scale_filter},zoompan=z='min(zoom+0.0015,1.15)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30"
         cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     else:
@@ -416,13 +423,23 @@ def job():
                 word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
                 curr += dur
 
-        print("DEBUG: Fetching Media Concurrent I/O...")
+        print("DEBUG: Fetching Stock Video Media Concurrent I/O...")
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
         media_results = [None] * len(data['scenes'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
             future_to_idx = {executor.submit(download_media_sequential, i, scene, headers): i for i, scene in enumerate(data['scenes'])}
             for future in concurrent.futures.as_completed(future_to_idx):
                 media_results[future_to_idx[future]] = future.result()
+
+        # UPGRADE 5a: Process AI Fallback Images Sequentially to avoid API rate limits
+        print("DEBUG: Processing AI Fallback Images Sequentially...")
+        for i, res in enumerate(media_results):
+            if res and res[0] == "need_img":
+                prompt, filename = res[1], res[2]
+                if generate_ai_image(prompt, filename):
+                    media_results[i] = ("img", filename)
+                else:
+                    media_results[i] = ("color", None)
 
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         clip_params = []
@@ -441,8 +458,10 @@ def job():
                 
             curr_idx += num_w
             
-            if res is None: clip_params.append((i, "color", None, dur))
-            else: clip_params.append((i, res[0], res[1], dur))
+            if res is None or res[0] == "color": 
+                clip_params.append((i, "color", None, dur))
+            else: 
+                clip_params.append((i, res[0], res[1], dur))
 
         print("DEBUG: Processing & Standardizing Video Clips (FFmpeg)...")
         processed_files = [None] * len(clip_params)
@@ -475,10 +494,6 @@ def job():
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
-            
-            # UPGRADE 2: Pro-Audio Ducking & Boosting. 
-            # Massively boosts voiceover (volume=3.0), keeps music low, and uses an output boost (volume=2.0) 
-            # to counteract the native volume drop caused by the `amix` filter.
             filter_complex = (
                 "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];"
                 "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first,volume=2.0[a]"
