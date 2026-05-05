@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V64.0 (CINEMATIC AESTHETICS & PIPELINE STABILITY)
+# PRO CONTENT CREATOR ENGINE - V65.0 (FASTER-WHISPER PERFECT SYNC)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -16,6 +16,13 @@ except ImportError:
     print("⚠️ 'sentence-transformers' not found. Falling back to sequence matching.")
     SEMANTIC_MODEL = None
     import difflib
+
+# Whisper Sync Imports
+try:
+    from faster_whisper import WhisperModel
+except ImportError:
+    print("🚨 'faster-whisper' not found! Please add it to requirements.txt.")
+    sys.exit(1)
 
 ssl._create_default_https_context = ssl._create_unverified_context
 from instagrapi import Client
@@ -149,7 +156,6 @@ def generate_unified_content(posted_links):
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    # UPGRADE 3: Forced Sci-Fi / Abstract Aesthetic
     prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
 Read these articles:
 {articles_text}
@@ -180,57 +186,42 @@ def clean_text(text):
     text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
-def calculate_semantic_similarity(script_text, media_tags):
-    if not script_text or not media_tags: return 0.0
-    if SEMANTIC_MODEL:
-        emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
-        emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
-        return util.cos_sim(emb1, emb2).item()
-    else:
-        return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
-
 async def generate_perfect_sync_audio(text):
     VOICE_NAME = "en-US-SteffanNeural" 
     try:
-        # 1. Generate at DEFAULT speed to get accurate, un-corrupted word boundaries
+        # 1. GENERATE BASE AUDIO (No TTS timestamps)
         communicate = edge_tts.Communicate(text, VOICE_NAME)
-        audio_data = bytearray()
-        word_timestamps = []
+        await communicate.save("voice_raw.mp3")
         
-        # Define our high-retention speedup factor
-        speed_factor = 1.15 
-        
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_data.extend(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_time = chunk["offset"] / 10000000.0
-                duration = chunk["duration"] / 10000000.0
-                
-                # 2. Mathematically shrink the timestamps to match our future sped-up audio
-                word_timestamps.append({
-                    "word": chunk["text"],
-                    "start": start_time / speed_factor,
-                    "end": (start_time + duration) / speed_factor
-                })
-                
-        with open("voice_raw.mp3", "wb") as f:
-            f.write(audio_data)
-            
-        # 3. Use FFmpeg to physically speed up the audio by 15% and boost volume
+        # 2. FFmpeg SPEED & VOLUME MODIFICATION (Before getting timestamps)
+        speed_factor = 1.15
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
             "-filter:a", f"atempo={speed_factor},volume=1.1", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
-        # Clean up the temporary raw file
         if os.path.exists("voice_raw.mp3"):
             os.remove("voice_raw.mp3")
             
+        # 3. FASTER-WHISPER TRANSCRIBE (Millisecond Perfect Sync)
+        print("🤖 Transcribing final audio with faster-whisper...")
+        # Using CPU and int8 for maximum compatibility/stability on GitHub Actions runners
+        model = WhisperModel("base", device="cpu", compute_type="int8")
+        segments, info = model.transcribe("voice.mp3", word_timestamps=True)
+        
+        word_timestamps = []
+        for segment in segments:
+            for word in segment.words:
+                word_timestamps.append({
+                    "word": word.word.strip(),
+                    "start": word.start,
+                    "end": word.end
+                })
+                
         return word_timestamps
     except Exception as e:
-        print(f"DEBUG: Edge-TTS Failed: {e}")
+        print(f"❌ Audio/Whisper Sync Failed: {e}")
         return []
 
 def get_audio_duration(filename):
@@ -268,24 +259,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             start = format_ass_time(wt['start'])
             end = format_ass_time(wt['end']) 
             
-            # UPGRADE 2: Retain spaces to prevent 'BEHAVIORITS' bug
             clean_word = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
             
             if clean_word:
-                # UPGRADE 4: Highlight key nouns/long words in Neon Cyan (&H00FFFF00&)
                 pure_letters = re.sub(r'[^A-Z]', '', clean_word)
                 color_override = "{\\c&H00FFFF00&}" if len(pure_letters) > 7 else ""
-                
                 text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{color_override}{clean_word}"
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
 
 def generate_ai_image(prompt, filename):
-    # UPGRADE 3: Forced Medical/Cinematic 3D Style
     style = "vertical portrait 9:16, dark cinematic, neon-glowing, 3D medical/scientific visualization, hyper-realistic Unreal Engine 5 render, 8k, highly detailed, "
     safe_prompt = urllib.parse.quote(style + prompt)
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
     
-    # UPGRADE 5b: Bumped retries to 3
     for _ in range(3):
         try:
             res = requests.get(url, timeout=80)
@@ -361,7 +347,6 @@ def download_media_sequential(i, scene, headers):
             return ("vid", f"m{i}.mp4")
         except: pass
         
-    # UPGRADE 5a: Only queue the AI prompt, don't execute it concurrently
     return ("need_img", img_prompt, f"m{i}.jpg")
 
 def process_clip_ffmpeg(p_data):
@@ -371,7 +356,6 @@ def process_clip_ffmpeg(p_data):
     scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
 
     if m_type == "color":
-        # UPGRADE 1: Universal Fallback. Replaced dead black screen with an animated abstract gradient
         lavfi_bg = "testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5"
         cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     elif m_type == "img":
@@ -411,7 +395,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V64.0 CONTENT ENGINE STARTING (FFMPEG NATIVE)...")
+    print(f"🚀 V65.0 CONTENT ENGINE STARTING (WHISPER SYNC)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -442,7 +426,6 @@ def job():
             for future in concurrent.futures.as_completed(future_to_idx):
                 media_results[future_to_idx[future]] = future.result()
 
-        # UPGRADE 5a: Process AI Fallback Images Sequentially to avoid API rate limits
         print("DEBUG: Processing AI Fallback Images Sequentially...")
         for i, res in enumerate(media_results):
             if res and res[0] == "need_img":
