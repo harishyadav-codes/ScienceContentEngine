@@ -192,15 +192,13 @@ def calculate_semantic_similarity(script_text, media_tags):
 async def generate_perfect_sync_audio(text):
     VOICE_NAME = "en-US-SteffanNeural" 
     try:
-        communicate = edge_tts.Communicate(
-            text, 
-            VOICE_NAME, 
-            rate="+15%",  
-            pitch="+2Hz", 
-            volume="+10%"
-        )
+        # 1. Generate at DEFAULT speed to get accurate, un-corrupted word boundaries
+        communicate = edge_tts.Communicate(text, VOICE_NAME)
         audio_data = bytearray()
         word_timestamps = []
+        
+        # Define our high-retention speedup factor
+        speed_factor = 1.15 
         
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
@@ -208,14 +206,27 @@ async def generate_perfect_sync_audio(text):
             elif chunk["type"] == "WordBoundary":
                 start_time = chunk["offset"] / 10000000.0
                 duration = chunk["duration"] / 10000000.0
+                
+                # 2. Mathematically shrink the timestamps to match our future sped-up audio
                 word_timestamps.append({
                     "word": chunk["text"],
-                    "start": start_time,
-                    "end": start_time + duration
+                    "start": start_time / speed_factor,
+                    "end": (start_time + duration) / speed_factor
                 })
                 
-        with open("voice.mp3", "wb") as f:
+        with open("voice_raw.mp3", "wb") as f:
             f.write(audio_data)
+            
+        # 3. Use FFmpeg to physically speed up the audio by 15% and boost volume
+        subprocess.run([
+            "ffmpeg", "-y", "-i", "voice_raw.mp3", 
+            "-filter:a", f"atempo={speed_factor},volume=1.1", 
+            "voice.mp3"
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        
+        # Clean up the temporary raw file
+        if os.path.exists("voice_raw.mp3"):
+            os.remove("voice_raw.mp3")
             
         return word_timestamps
     except Exception as e:
