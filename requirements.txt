@@ -1,5 +1,6 @@
 # --- NEW: Semantic Matching ---
 sentence-transformers
+faster-whisper
 torch  # Required backend for sentence-transformers
 requests
 feedparser
