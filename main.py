@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.1 (MEMORY OPTIMIZED FASTER-WHISPER)
+# PRO CONTENT CREATOR ENGINE - V65.3 (4-AGENT PIPELINE & DYNAMIC KARAOKE SUBS)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -17,7 +17,7 @@ except ImportError:
     SEMANTIC_MODEL = None
     import difflib
 
-# Whisper Sync Imports - MODIFIED: Removed global initialization to prevent RAM/CPU hijacking during RSS scraping
+# Whisper Sync Imports
 try:
     from faster_whisper import WhisperModel
     WHISPER_AVAILABLE = True
@@ -132,7 +132,19 @@ def ask_gemini_with_retry(prompt_text):
         time.sleep(10)
     return None
 
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
+def extract_safe_json(raw_text):
+    if not raw_text: return None
+    try:
+        clean = re.sub(r'```json\n|```\n?', '', raw_text).strip()
+        return json.loads(clean)
+    except:
+        match = re.search(r'(\{.*\}|\[.*\])', raw_text, re.DOTALL)
+        if match:
+            try: return json.loads(match.group(1))
+            except: pass
+    return None
+
+FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "youtube_title": "Black Holes Explained! #shorts", "youtube_tags": ["science"], "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
     try: 
@@ -155,49 +167,77 @@ def generate_unified_content(posted_links):
     random.shuffle(candidates)
     candidates = candidates[:15]
 
-    articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
-    
-    prompt = f"""You are a viral YouTube Shorts producer, expert science communicator, and elite visual director.{viral_context}
-Read these articles:
-{articles_text}
-TASK:
-1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and audience relevance.
-2. SYNTHESIZE the core mechanism into a highly engaging narrative.
-3. Write a 60-second viral documentary script. DYNAMICALLY decide the number of scenes: if a concept requires multiple visual shifts, split it into multiple rapid-fire short scenes (12 to 16 total).
-4. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll. Strictly forbid queries returning human faces, corporate workers, or literal everyday objects. It must be a short natural language phrase.
-5. "image_prompt": YOU MUST ACT AS A VISUAL DIRECTOR. For any concept, you must visualize the *relationship* and *action* described in the text. Do not just list static primary nouns.
-   - Space/Cosmic Concepts: Show the kinetic energy and physics. (e.g., "gigantic dark alien planet, deadly transparent glass rain falling sideways through violent storms, atmospheric winds moving at impossible speed, intense motion blur").
-   - Biology/Anatomy Concepts: Show the biological communication. Always place inside a "clean, semi-transparent sleek human silhouette". (e.g., "glowing fiber-optic pathways sending luminous data pulses between organs").
-   - Universal Style: High-contrast, cinematic, hyper-realistic, volumetric lighting, vertical 9:16, completely textless.
-
+    # =================================================================
+    # AGENT 1: THE ANALYST (Selection & Angle)
+    # =================================================================
+    print("🧠 API CALL 1/4: The Analyst (Topic & Angle)...")
+    selection_prompt = f"You are a viral YouTube Shorts producer.{viral_context}\nReview these articles:\n"
+    for i, c in enumerate(candidates): selection_prompt += f"[{i}] {c['title']} - {c['summary'][:150]}...\n"
+    selection_prompt += """
+TASK: Select the ONE topic with the highest viral potential (curiosity gap, shock value). Define a tight 'Viral Angle' to focus on.
 Return ONLY VALID JSON:
-{{ 
-  "selected_index": 0, 
-  "scenes": [ 
-    {{
-      "text": "The glass doesn’t fall straight down… it flies sideways at deadly speed.", 
-      "use_ai": true, 
-      "search_query": "alien storm clouds abstract", 
-      "image_prompt": "Terrifying alien storm where razor sharp glass rain flies sideways at deadly speed, massive atmospheric turbulence, dark blue planet sky, violent wind effects, cinematic action scene, glowing storm clouds, dramatic lighting, intense motion blur, vertical 9:16, no text"
-    }} 
-  ], 
-  "caption": "Beautiful from far away. Deadly up close. 🌌 #space #science", 
-  "youtube_title": "There's a Planet Where It Rains Glass! #shorts", 
-  "youtube_tags": ["space", "science", "astronomy", "cosmos"] 
-}}"""
+{"index": 0, "viral_angle": "Focus entirely on the fact that..."}"""
 
-    raw_text = ask_gemini_with_retry(prompt)
-    if not raw_text: return candidates[0], FALLBACK_SCRIPT
+    agent_1_out = extract_safe_json(ask_gemini_with_retry(selection_prompt))
+    if not agent_1_out or 'index' not in agent_1_out: return candidates[0], FALLBACK_SCRIPT
+    
+    idx = min(max(int(agent_1_out['index']), 0), len(candidates) - 1)
+    selected_article = candidates[idx]
+    angle = agent_1_out.get('viral_angle', 'Make it mind-blowing.')
+    print(f"🎯 Selected Topic: {selected_article['title']}")
 
-    try:
-        clean_json_text = raw_text.replace('```json', '').replace('```', '').strip()
-        data = json.loads(clean_json_text)
-        idx = min(max(int(data.get("selected_index", 0)), 0), len(candidates) - 1)
-        return candidates[idx], data
-    except Exception as e: 
-        # MODIFIED: Added debug print so you know why it falls back
-        print(f"⚠️ DEBUG: Gemini JSON Parsing Failed: {e}")
-        return candidates[0], FALLBACK_SCRIPT
+    # =================================================================
+    # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing)
+    # =================================================================
+    print("✍️ API CALL 2/4: The Scriptwriter (Pacing & Retention)...")
+    script_prompt = f"""Write a fast-paced, 60-second viral YouTube Shorts script based on this:
+TITLE: {selected_article['title']}
+SUMMARY: {selected_article['summary']}
+VIRAL ANGLE: {angle}
+RULES: 
+1. Write 12 to 16 short, punchy sentences. Each sentence is a new scene.
+2. No visual instructions, no titles. ONLY the spoken words.
+Return ONLY A VALID JSON ARRAY of strings:
+["Sentence 1 hook.", "Sentence 2 mechanism.", "Sentence 3 twist."]"""
+
+    script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
+    if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
+    script_text_full = " ".join(script_array)
+
+    # =================================================================
+    # AGENT 3: THE VISUAL DIRECTOR (Physics & Aesthetics)
+    # =================================================================
+    print("🎬 API CALL 3/4: The Visual Director (Physics & Kinetics)...")
+    visual_prompt = f"""You are an elite Visual Director. Map visuals to these script scenes:
+{json.dumps(script_array)}
+RULES:
+1. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll.
+2. "image_prompt": YOU MUST ACT AS A VISUAL DIRECTOR. Visualize the *relationship* and *action*. Do not list static primary nouns.
+   - Space/Cosmic Concepts: Show kinetic energy. (e.g., "gigantic dark alien planet, deadly glass rain falling sideways through storms, impossible speed, intense motion blur").
+   - Biology/Anatomy Concepts: Show communication. Always place inside a "clean, semi-transparent sleek human silhouette". (e.g., "glowing fiber-optic pathways sending luminous data pulses between organs").
+   - Universal Style: High-contrast, cinematic, hyper-realistic, volumetric lighting, vertical 9:16, completely textless.
+Return ONLY VALID JSON mapping each scene exactly:
+{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "glowing neon", "image_prompt": "highly detailed..."}} ] }}"""
+
+    agent_3_out = extract_safe_json(ask_gemini_with_retry(visual_prompt))
+    if not agent_3_out or 'scenes' not in agent_3_out: return selected_article, FALLBACK_SCRIPT
+
+    # =================================================================
+    # AGENT 4: THE PACKAGER (Metadata)
+    # =================================================================
+    print("📦 API CALL 4/4: The Packager (SEO & Metadata)...")
+    packager_prompt = f"""Generate viral metadata for this script:
+{script_text_full}
+Return ONLY VALID JSON:
+{{"caption": "Viral hook here 🤯 #shorts", "youtube_title": "Mind Blowing Fact! #shorts", "youtube_tags": ["science", "space"]}}"""
+
+    agent_4_out = extract_safe_json(ask_gemini_with_retry(packager_prompt))
+    if not agent_4_out: agent_4_out = {"caption": "#science", "youtube_title": "Fact #shorts", "youtube_tags": ["science"]}
+
+    # MERGE DATA
+    final_data = agent_3_out
+    final_data.update(agent_4_out)
+    return selected_article, final_data
 
 def clean_text(text):
     if not text: return ""
@@ -230,15 +270,12 @@ async def generate_perfect_sync_audio(text):
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
-        if os.path.exists("voice_raw.mp3"):
-            os.remove("voice_raw.mp3")
+        if os.path.exists("voice_raw.mp3"): os.remove("voice_raw.mp3")
             
         print("🧠 Running Faster-Whisper Acoustic Alignment...")
         word_timestamps = []
         
-        # MODIFIED: Initialize the heavy model here, only when we actually need it!
         if WHISPER_AVAILABLE:
-            print("🎙️ Loading Faster-Whisper Acoustic Model locally...")
             whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
             segments, _ = whisper_model.transcribe("voice.mp3", word_timestamps=True)
             for segment in segments:
@@ -248,7 +285,6 @@ async def generate_perfect_sync_audio(text):
                         "start": word.start,
                         "end": word.end
                     })
-            # Free up memory immediately after transcription
             del whisper_model 
         else:
             print("🚨 Whisper not found. Subtitles will be empty!")
@@ -275,6 +311,7 @@ def format_ass_time(seconds):
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
+    # MODIFIED: White base text, bold Montserrat, ready for dynamic Neon Green overrides
     ass_header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -283,25 +320,53 @@ WrapStyle: 1
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,Montserrat,120,&H0059DEFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,0,2,20,20,550,1
+Style: Main,Montserrat,110,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,0,2,20,20,550,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     with open(filename, "w", encoding="utf-8") as f:
         f.write(ass_header)
+        
+        # KARAOKE LOGIC: Group words into phrase chunks (max 5 words)
+        chunks = []
+        current_chunk = []
         for wt in word_timestamps:
-            start = format_ass_time(wt['start'])
-            end = format_ass_time(wt['end']) 
+            current_chunk.append(wt)
+            if len(current_chunk) >= 5:
+                chunks.append(current_chunk)
+                current_chunk = []
+        if current_chunk: chunks.append(current_chunk)
+
+        for chunk in chunks:
+            if not chunk: continue
             
-            clean_word = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+            # Prepare clean text for the chunk
+            words_text = [re.sub(r"[^A-Z0-9\.,!\?'\s]", '', w['word'].upper()).strip() for w in chunk]
             
-            if clean_word:
-                pure_letters = re.sub(r'[^A-Z]', '', clean_word)
-                color_override = "{\\c&H00FFFF00&}" if len(pure_letters) > 7 else ""
+            # Create a time-sliced Dialogue line for EACH word in the chunk
+            for i, active_wt in enumerate(chunk):
+                start = format_ass_time(active_wt['start'])
+                # End time is either the start of the next word, or the end of the current word if it's the last in chunk
+                if i < len(chunk) - 1:
+                    end = format_ass_time(chunk[i+1]['start'])
+                else:
+                    end = format_ass_time(active_wt['end'] + 0.1) # slight padding
                 
-                text_with_fx = f"{{\\fscx10\\fscy10\\t(0,80,\\fscx100\\fscy100)}}{color_override}{clean_word}"
-                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{text_with_fx}\n")
+                if not words_text[i]: continue
+
+                # Build the text with dynamic highlighting
+                line_parts = []
+                for j, word_str in enumerate(words_text):
+                    if not word_str: continue
+                    if j == i:
+                        # Highlight active word in Neon Green (&H0000FF00 in ASS format)
+                        line_parts.append(f"{{\\c&H0000FF00&}}{word_str}{{\\c&HFFFFFF&}}")
+                    else:
+                        line_parts.append(word_str)
+
+                full_text = " ".join(line_parts)
+                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{full_text}\n")
 
 def generate_ai_image(prompt, filename):
     style = "vertical portrait 9:16, dark cinematic, neon-glowing, 3D medical/scientific visualization, hyper-realistic Unreal Engine 5 render, 8k, highly detailed, "
@@ -431,7 +496,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.1 CONTENT ENGINE STARTING (MEMORY OPTIMIZED)...")
+    print(f"🚀 V65.3 CONTENT ENGINE STARTING (4-AGENT LLM & KARAOKE SUBS)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -445,7 +510,6 @@ def job():
         if not os.path.exists("voice.mp3"): return
         audio_dur = get_audio_duration("voice.mp3")
 
-        # Fallback if whisper fails
         if not word_timestamps or len(word_timestamps) == 0:
             words = full_speech.split()
             total_chars = sum(len(w) for w in words)
