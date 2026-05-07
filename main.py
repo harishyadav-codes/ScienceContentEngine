@@ -157,18 +157,34 @@ def generate_unified_content(posted_links):
 
     articles_text = "\n".join([f"[{i}] {c['title']} - {c['summary'][:150]}..." for i, c in enumerate(candidates)])
     
-    prompt = f"""You are a viral YouTube Shorts producer and expert science communicator.{viral_context}
+    prompt = f"""You are a viral YouTube Shorts producer, expert science communicator, and elite visual director.{viral_context}
 Read these articles:
 {articles_text}
 TASK:
-1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and Western audience relevance.
+1. TOPIC SELECTION: Select the ONE topic with the highest viral potential based on: Curiosity gap, Shock value, and audience relevance.
 2. SYNTHESIZE the core mechanism into a highly engaging narrative.
 3. Write a 60-second viral documentary script. DYNAMICALLY decide the number of scenes: if a concept requires multiple visual shifts, split it into multiple rapid-fire short scenes (12 to 16 total).
-4. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll. Strictly forbid queries that would return human faces, corporate workers, or literal everyday objects (no airports, no curtains). It must be a short natural language phrase.
-5. "image_prompt" MUST be a highly descriptive, cinematic, visually explanatory prompt (15+ words) strictly optimized for AI image generation, totally distinct from the search_query.
+4. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll. Strictly forbid queries returning human faces, corporate workers, or literal everyday objects. It must be a short natural language phrase.
+5. "image_prompt": YOU MUST ACT AS A VISUAL DIRECTOR. For any concept, you must visualize the *relationship* and *action* described in the text. Do not just list static primary nouns.
+   - Space/Cosmic Concepts: Show the kinetic energy and physics. (e.g., "gigantic dark alien planet, deadly transparent glass rain falling sideways through violent storms, atmospheric winds moving at impossible speed, intense motion blur").
+   - Biology/Anatomy Concepts: Show the biological communication. Always place inside a "clean, semi-transparent sleek human silhouette". (e.g., "glowing fiber-optic pathways sending luminous data pulses between organs").
+   - Universal Style: High-contrast, cinematic, hyper-realistic, volumetric lighting, vertical 9:16, completely textless.
 
 Return ONLY VALID JSON:
-{{ "selected_index": 0, "scenes": [ {{"text": "Sentence 1 hook.", "use_ai": true, "search_query": "glowing neon brain synapses", "image_prompt": "highly detailed dramatic cinematic shot of glowing blue neurons firing inside a human brain, macro photography..."}} ], "caption": "Viral educational caption with tags", "youtube_title": "Viral Title #shorts", "youtube_tags": ["science", "facts"] }}"""
+{{ 
+  "selected_index": 0, 
+  "scenes": [ 
+    {{
+      "text": "The glass doesn’t fall straight down… it flies sideways at deadly speed.", 
+      "use_ai": true, 
+      "search_query": "alien storm clouds abstract", 
+      "image_prompt": "Terrifying alien storm where razor sharp glass rain flies sideways at deadly speed, massive atmospheric turbulence, dark blue planet sky, violent wind effects, cinematic action scene, glowing storm clouds, dramatic lighting, intense motion blur, vertical 9:16, no text"
+    }} 
+  ], 
+  "caption": "Beautiful from far away. Deadly up close. 🌌 #space #science", 
+  "youtube_title": "There's a Planet Where It Rains Glass! #shorts", 
+  "youtube_tags": ["space", "science", "astronomy", "cosmos"] 
+}}"""
 
     raw_text = ask_gemini_with_retry(prompt)
     if not raw_text: return candidates[0], FALLBACK_SCRIPT
