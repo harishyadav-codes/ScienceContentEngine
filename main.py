@@ -207,17 +207,28 @@ Return ONLY A VALID JSON ARRAY of strings:
     # =================================================================
     # AGENT 3: THE VISUAL DIRECTOR (Physics & Aesthetics)
     # =================================================================
-    print("🎬 API CALL 3/4: The Visual Director (Physics & Kinetics)...")
-    visual_prompt = f"""You are an elite Visual Director. Map visuals to these script scenes:
+    # =================================================================
+    # AGENT 3: THE VISUAL DIRECTOR (Documentary & Educational Framing)
+    # =================================================================
+    print("🎬 API CALL 3/4: The Visual Director (Documentary Framing)...")
+    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist and Educational Illustrator. Map visual prompts to these script scenes to visually TEACH the concept.
 {json.dumps(script_array)}
-RULES:
-1. "search_query" MUST ONLY look for "abstract, sci-fi, glowing, microscopic, or space" B-roll.
-2. "image_prompt": YOU MUST ACT AS A VISUAL DIRECTOR. Visualize the *relationship* and *action*. Do not list static primary nouns.
-   - Space/Cosmic Concepts: Show kinetic energy. (e.g., "gigantic dark alien planet, deadly glass rain falling sideways through storms, impossible speed, intense motion blur").
-   - Biology/Anatomy Concepts: Show communication. Always place inside a "clean, semi-transparent sleek human silhouette". (e.g., "glowing fiber-optic pathways sending luminous data pulses between organs").
-   - Universal Style: High-contrast, cinematic, hyper-realistic, volumetric lighting, vertical 9:16, completely textless.
+
+RULES FOR IMAGE PROMPTS:
+1. NO GENERIC WALLPAPER: Strictly forbid words like "neon", "glowing", "cyberpunk", or "abstract energy". Focus on physical realism, tangible textures, and scientific accuracy.
+2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles to establish perspective:
+   - "Cross-section cutaway view:" (To show the internal mechanism of a planet, body part, or object)
+   - "Extreme macro photography:" (To show cells, particles, or micro-textures with depth of field)
+   - "Scale comparison:" (To show size differences clearly)
+   - "Process visualization:" (Clean, textless physical breakdown of cause and effect)
+   - "Environmental documentary shot:" (Wide angle showing the subject interacting with its habitat)
+3. PROMPT STRUCTURE: Every prompt must follow this strict formula:
+   [Archetype]. Foreground: [Specific physical subject and its immediate action]. Background: [Contextual environment]. [Lighting/Style details].
+   *Example:* "Cross-section cutaway view. Foreground: jagged, physical shards of clear glass flying horizontally. Background: dense, turbulent blue methane storm clouds. National Geographic photography style, sharp focus on the glass."
+4. "search_query" should be a simple B-roll keyword (e.g., "blue storm clouds").
+
 Return ONLY VALID JSON mapping each scene exactly:
-{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "glowing neon", "image_prompt": "highly detailed..."}} ] }}"""
+{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "keyword", "image_prompt": "[Archetype]. Foreground:..."}} ] }}"""
 
     agent_3_out = extract_safe_json(ask_gemini_with_retry(visual_prompt))
     if not agent_3_out or 'scenes' not in agent_3_out: return selected_article, FALLBACK_SCRIPT
@@ -376,15 +387,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # =================================================================
 
 def generate_ai_image(prompt, filename):
-    style = "vertical portrait 9:16, dark cinematic, neon-glowing, 3D medical/scientific visualization, hyper-realistic Unreal Engine 5 render, 8k, highly detailed, "
-    safe_prompt = urllib.parse.quote(style + prompt)
+    # REMOVED: "neon-glowing", "dark cinematic", "Unreal Engine 5"
+    # ADDED: Editorial illustration, documentary still, clear composition, soft depth of field
+    style_prefix = "High-end science documentary still, National Geographic photography style, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
+    
+    # Clean the prompt of any accidental markdown or quotes that might break the URL
+    clean_prompt = prompt.replace('"', '').replace("'", "")
+    safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
+    
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
     
     for _ in range(3):
         try:
             res = requests.get(url, timeout=80)
             if res.status_code == 200:
-                with open(filename, 'wb') as f: f.write(res.content)
+                with open(filename, 'wb') as f: 
+                    f.write(res.content)
                 return True
         except: pass
         time.sleep(5)
