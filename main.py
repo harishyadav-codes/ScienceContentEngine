@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.3 (4-AGENT PIPELINE & DYNAMIC KARAOKE SUBS)
+# PRO CONTENT CREATOR ENGINE - V65.4 (FFMPEG STABLE & KINETIC SUBS)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -205,9 +205,6 @@ Return ONLY A VALID JSON ARRAY of strings:
     script_text_full = " ".join(script_array)
 
     # =================================================================
-    # AGENT 3: THE VISUAL DIRECTOR (Physics & Aesthetics)
-    # =================================================================
-    # =================================================================
     # AGENT 3: THE VISUAL DIRECTOR (Documentary & Educational Framing)
     # =================================================================
     print("🎬 API CALL 3/4: The Visual Director (Documentary Framing)...")
@@ -322,23 +319,20 @@ def format_ass_time(seconds):
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
 # =================================================================
-# MODIFIED SUBTITLE RENDERING FUNCTION (Fixed Sizing, Anchor, Wrap)
+# FULLY REDESIGNED SUBTITLE RENDERING (Safe Zones, Collision-Proof)
 # =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
-    # WrapStyle 0: Smart wrapping (balances words evenly across lines)
-    # Fontsize 85: Optimal readability for 1080x1920 without breaking boundaries
-    # Outline 5, Shadow 3: High contrast cinematic depth
-    # Alignment 5: Mid-Center anchor (prevents text jumping)
-    # MarginL/R 80: Forces safe-zone wrapping for mobile screens
+    # Alignment 5: Mid-Center anchor perfectly respects \pos override
+    # Fontsize 80: Locked for guaranteed single-line scaling on 3-word chunks
     ass_header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 0
+WrapStyle: 1
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,Montserrat,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,5,80,80,0,1
+Style: Main,Montserrat,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,5,80,80,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -346,55 +340,61 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     with open(filename, "w", encoding="utf-8") as f:
         f.write(ass_header)
         
-        # KARAOKE LOGIC: Group words into phrase chunks 
-        # MODIFIED: Reduced to max 4 words to ensure clean vertical balancing
+        # 1. Clean & Filter Valid Words (Prevents subtitle flashing from empty chars)
+        valid_wts = []
+        for wt in word_timestamps:
+            clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+            if clean:
+                valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
+        
+        # 2. Strict 3-Word Chunking (Prevents jumping and wrapping entirely)
         chunks = []
         current_chunk = []
-        for wt in word_timestamps:
+        for wt in valid_wts:
             current_chunk.append(wt)
-            if len(current_chunk) >= 4:
+            if len(current_chunk) >= 3:
                 chunks.append(current_chunk)
                 current_chunk = []
         if current_chunk: chunks.append(current_chunk)
 
-        for chunk in chunks:
-            if not chunk: continue
-            
-            words_text = [re.sub(r"[^A-Z0-9\.,!\?'\s]", '', w['word'].upper()).strip() for w in chunk]
+        # 3. Collision-Proof Timing Generation
+        for chunk_idx, chunk in enumerate(chunks):
+            words_text = [w['word'] for w in chunk]
             
             for i, active_wt in enumerate(chunk):
                 start = format_ass_time(active_wt['start'])
-                if i < len(chunk) - 1:
-                    end = format_ass_time(chunk[i+1]['start'])
-                else:
-                    end = format_ass_time(active_wt['end'] + 0.1) 
                 
-                if not words_text[i]: continue
+                # PREVENT OVERLAP: Hardcap end time to next word OR next chunk
+                if i < len(chunk) - 1:
+                    end_time = chunk[i+1]['start']
+                else:
+                    if chunk_idx < len(chunks) - 1:
+                        next_chunk_start = chunks[chunk_idx+1][0]['start']
+                        # Disappear exactly when next chunk starts, or after 0.3s max pause
+                        end_time = min(active_wt['end'] + 0.3, next_chunk_start)
+                    else:
+                        end_time = active_wt['end'] + 0.3
+                
+                end = format_ass_time(end_time)
 
+                # Build Highlight Array
                 line_parts = []
                 for j, word_str in enumerate(words_text):
-                    if not word_str: continue
                     if j == i:
-                        # Highlight active word in Neon Green 
                         line_parts.append(f"{{\\c&H0000FF00&}}{word_str}{{\\c&HFFFFFF&}}")
                     else:
                         line_parts.append(word_str)
 
                 full_text = " ".join(line_parts)
-                # MODIFIED: \pos(540,1050) explicitly locks the geometric center of the block 
-                # to the middle-lower section of the screen. Prevents shifting lines.
-                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1050)}}{full_text}\n")
+                
+                # Absolute Geometric Anchor (X: Center, Y: Lower-Third Safe Zone)
+                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1350)}}{full_text}\n")
 # =================================================================
 
 def generate_ai_image(prompt, filename):
-    # REMOVED: "neon-glowing", "dark cinematic", "Unreal Engine 5"
-    # ADDED: Editorial illustration, documentary still, clear composition, soft depth of field
     style_prefix = "High-end science documentary still, National Geographic photography style, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
-    
-    # Clean the prompt of any accidental markdown or quotes that might break the URL
     clean_prompt = prompt.replace('"', '').replace("'", "")
     safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
-    
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
     
     for _ in range(3):
@@ -521,7 +521,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.3 CONTENT ENGINE STARTING (4-AGENT LLM & KARAOKE SUBS)...")
+    print(f"🚀 V65.4 CONTENT ENGINE STARTING (FFMPEG STABLE & KINETIC SUBS)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -611,16 +611,17 @@ def job():
             "-i", "voice.mp3"
         ]
         
+        # MODIFIED: Decoupled 'amix' and 'volume' pads to satisfy strict FFmpeg graph syntax 
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
             filter_complex = (
-                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];"
-                "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first,volume=2.0[a]"
+                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
+                "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first[am];[am]volume=2.0[a]"
             )
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass=subs.ass[v];[1:a]volume=2.5[a]"
+            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];[1:a]volume=2.5[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
