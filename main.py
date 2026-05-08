@@ -310,17 +310,24 @@ def format_ass_time(seconds):
     centiseconds = int((seconds * 100) % 100)
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
+# =================================================================
+# MODIFIED SUBTITLE RENDERING FUNCTION (Fixed Sizing, Anchor, Wrap)
+# =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
-    # MODIFIED: White base text, bold Montserrat, ready for dynamic Neon Green overrides
+    # WrapStyle 0: Smart wrapping (balances words evenly across lines)
+    # Fontsize 85: Optimal readability for 1080x1920 without breaking boundaries
+    # Outline 5, Shadow 3: High contrast cinematic depth
+    # Alignment 5: Mid-Center anchor (prevents text jumping)
+    # MarginL/R 80: Forces safe-zone wrapping for mobile screens
     ass_header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 1
+WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,Montserrat,110,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,0,2,20,20,550,1
+Style: Main,Montserrat,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,5,80,80,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -328,12 +335,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     with open(filename, "w", encoding="utf-8") as f:
         f.write(ass_header)
         
-        # KARAOKE LOGIC: Group words into phrase chunks (max 5 words)
+        # KARAOKE LOGIC: Group words into phrase chunks 
+        # MODIFIED: Reduced to max 4 words to ensure clean vertical balancing
         chunks = []
         current_chunk = []
         for wt in word_timestamps:
             current_chunk.append(wt)
-            if len(current_chunk) >= 5:
+            if len(current_chunk) >= 4:
                 chunks.append(current_chunk)
                 current_chunk = []
         if current_chunk: chunks.append(current_chunk)
@@ -341,32 +349,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for chunk in chunks:
             if not chunk: continue
             
-            # Prepare clean text for the chunk
             words_text = [re.sub(r"[^A-Z0-9\.,!\?'\s]", '', w['word'].upper()).strip() for w in chunk]
             
-            # Create a time-sliced Dialogue line for EACH word in the chunk
             for i, active_wt in enumerate(chunk):
                 start = format_ass_time(active_wt['start'])
-                # End time is either the start of the next word, or the end of the current word if it's the last in chunk
                 if i < len(chunk) - 1:
                     end = format_ass_time(chunk[i+1]['start'])
                 else:
-                    end = format_ass_time(active_wt['end'] + 0.1) # slight padding
+                    end = format_ass_time(active_wt['end'] + 0.1) 
                 
                 if not words_text[i]: continue
 
-                # Build the text with dynamic highlighting
                 line_parts = []
                 for j, word_str in enumerate(words_text):
                     if not word_str: continue
                     if j == i:
-                        # Highlight active word in Neon Green (&H0000FF00 in ASS format)
+                        # Highlight active word in Neon Green 
                         line_parts.append(f"{{\\c&H0000FF00&}}{word_str}{{\\c&HFFFFFF&}}")
                     else:
                         line_parts.append(word_str)
 
                 full_text = " ".join(line_parts)
-                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{full_text}\n")
+                # MODIFIED: \pos(540,1050) explicitly locks the geometric center of the block 
+                # to the middle-lower section of the screen. Prevents shifting lines.
+                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1050)}}{full_text}\n")
+# =================================================================
 
 def generate_ai_image(prompt, filename):
     style = "vertical portrait 9:16, dark cinematic, neon-glowing, 3D medical/scientific visualization, hyper-realistic Unreal Engine 5 render, 8k, highly detailed, "
