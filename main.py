@@ -326,65 +326,77 @@ def format_ass_time(seconds):
     centiseconds = int((seconds * 100) % 100)
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
+# =================================================================
+# FULLY REDESIGNED SUBTITLE RENDERING (Kinetic Pop, Cinematic Style)
+# =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
+    # Upgraded Style: Thicker outline (6), deeper shadow (4), larger base font (85)
     ass_header = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 1
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,Montserrat,80,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,3,5,80,80,0,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    with open(filename, "w", encoding="utf-8") as f:
-        f.write(ass_header)
-        
-        valid_wts = []
-        for wt in word_timestamps:
-            clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
-            if clean:
-                valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
-        
-        chunks = []
-        current_chunk = []
-        for wt in valid_wts:
-            current_chunk.append(wt)
-            if len(current_chunk) >= 3:
-                chunks.append(current_chunk)
-                current_chunk = []
-        if current_chunk: chunks.append(current_chunk)
-
-        for chunk_idx, chunk in enumerate(chunks):
-            words_text = [w['word'] for w in chunk]
+    ScriptType: v4.00+
+    PlayResX: 1080
+    PlayResY: 1920
+    WrapStyle: 1
+    
+    [V4+ Styles]
+    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: Main,The Bold Font,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,4,5,80,80,0,1
+    
+    [Events]
+    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    """
+        with open(filename, "w", encoding="utf-8") as f:
+            f.write(ass_header)
             
-            for i, active_wt in enumerate(chunk):
-                start = format_ass_time(active_wt['start'])
+            # 1. Clean & Filter Valid Words
+            valid_wts = []
+            for wt in word_timestamps:
+                clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+                if clean:
+                    valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
+            
+            # 2. Strict 3-Word Chunking for aggressive pacing
+            chunks = []
+            current_chunk = []
+            for wt in valid_wts:
+                current_chunk.append(wt)
+                if len(current_chunk) >= 3:
+                    chunks.append(current_chunk)
+                    current_chunk = []
+            if current_chunk: chunks.append(current_chunk)
+    
+            # 3. Kinetic Timing Generation
+            for chunk_idx, chunk in enumerate(chunks):
+                words_text = [w['word'] for w in chunk]
                 
-                if i < len(chunk) - 1:
-                    end_time = chunk[i+1]['start']
-                else:
-                    if chunk_idx < len(chunks) - 1:
-                        next_chunk_start = chunks[chunk_idx+1][0]['start']
-                        end_time = min(active_wt['end'] + 0.3, next_chunk_start)
+                for i, active_wt in enumerate(chunk):
+                    start = format_ass_time(active_wt['start'])
+                    
+                    if i < len(chunk) - 1:
+                        end_time = chunk[i+1]['start']
                     else:
-                        end_time = active_wt['end'] + 0.3
-                
-                end = format_ass_time(end_time)
-
-                line_parts = []
-                for j, word_str in enumerate(words_text):
-                    if j == i:
-                        line_parts.append(f"{{\\c&H0000FF00&}}{word_str}{{\\c&HFFFFFF&}}")
-                    else:
-                        line_parts.append(word_str)
-
-                full_text = " ".join(line_parts)
-                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1350)}}{full_text}\n")
-
+                        if chunk_idx < len(chunks) - 1:
+                            next_chunk_start = chunks[chunk_idx+1][0]['start']
+                            # Tighter 0.2s pause between chunks for higher energy
+                            end_time = min(active_wt['end'] + 0.2, next_chunk_start)
+                        else:
+                            end_time = active_wt['end'] + 0.2
+                    
+                    end = format_ass_time(end_time)
+    
+                    # Build Highlight Array with Kinetic "Pop"
+                    line_parts = []
+                    for j, word_str in enumerate(words_text):
+                        if j == i:
+                            # Color: Cinematic Yellow. Scale: +15% size pop. 
+                            line_parts.append(f"{{\\c&H0000FFFF&\\fscx115\\fscy115}}{word_str}{{\\r}}")
+                        else:
+                            line_parts.append(word_str)
+    
+                    full_text = " ".join(line_parts)
+                    
+                    # Lower-Third Safe Zone (Y: 1400 prevents blocking the core center visuals)
+                    f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
+# =================================================================
 def generate_ai_image(prompt, filename):
     style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
