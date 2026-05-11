@@ -344,7 +344,7 @@ def create_ass_subtitles(word_timestamps, filename="subs.ass"):
     [Events]
     Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     """
-        with open(filename, "w", encoding="utf-8") as f:
+    with open(filename, "w", encoding="utf-8") as f:
             f.write(ass_header)
             
             # 1. Clean & Filter Valid Words
