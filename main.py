@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.4 (FFMPEG STABLE & KINETIC SUBS)
+# PRO CONTENT CREATOR ENGINE - V65.5 (GEN-Z OPTIMIZED & ANALYTICS DRIVEN)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -99,7 +99,7 @@ def get_youtube_growth_analytics():
         vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
         viral_topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
         if viral_topics:
-            return f"\nCRITICAL GROWTH DATA: Your viral topics: [{', '.join(viral_topics[:5])}]. Align with these."
+            return f"CRITICAL GROWTH DATA - Your past viral topics include: [{', '.join(viral_topics[:5])}]. You MUST prioritize RSS feeds that conceptually align with these proven topics."
     except: pass
     return ""
 
@@ -164,6 +164,8 @@ def generate_unified_content(posted_links):
                     candidates.append({"title": e.title, "link": e.link, "summary": e.get('summary', '')[:400]})
     
     if not candidates: return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
+    
+    # Still shuffle, but we let Gemini heavily weight them against analytics
     random.shuffle(candidates)
     candidates = candidates[:15]
 
@@ -171,12 +173,12 @@ def generate_unified_content(posted_links):
     # AGENT 1: THE ANALYST (Selection & Angle)
     # =================================================================
     print("🧠 API CALL 1/4: The Analyst (Topic & Angle)...")
-    selection_prompt = f"You are a viral YouTube Shorts producer.{viral_context}\nReview these articles:\n"
+    selection_prompt = f"You are a viral YouTube Shorts data analyst. \n{viral_context}\n\nReview these recent science articles:\n"
     for i, c in enumerate(candidates): selection_prompt += f"[{i}] {c['title']} - {c['summary'][:150]}...\n"
     selection_prompt += """
-TASK: Select the ONE topic with the highest viral potential (curiosity gap, shock value). Define a tight 'Viral Angle' to focus on.
+TASK: Select the ONE topic with the absolute highest viral potential. If YouTube growth data was provided, you MUST pick an article that matches the themes of those past viral videos. Find a crazy 'Viral Angle' (curiosity gap, pattern interrupt, or shock value).
 Return ONLY VALID JSON:
-{"index": 0, "viral_angle": "Focus entirely on the fact that..."}"""
+{"index": 0, "viral_angle": "Start by proving a common belief wrong, then explain..."}"""
 
     agent_1_out = extract_safe_json(ask_gemini_with_retry(selection_prompt))
     if not agent_1_out or 'index' not in agent_1_out: return candidates[0], FALLBACK_SCRIPT
@@ -187,45 +189,49 @@ Return ONLY VALID JSON:
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing)
+    # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing - GenZ Optimized)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (Pacing & Retention)...")
-    script_prompt = f"""Write a fast-paced, 60-second viral YouTube Shorts script based on this:
+    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing & Retention)...")
+    script_prompt = f"""Write a fast-paced, high-retention 60-second YouTube Shorts script tailored for a GenZ audience based on this:
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
-RULES: 
-1. Write 12 to 16 short, punchy sentences. Each sentence is a new scene.
-2. No visual instructions, no titles. ONLY the spoken words.
+
+STRICT GEN-Z RETENTION RULES:
+1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Everything you know about X is a lie" or a crazy question).
+2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
+3. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
+4. End with a loopable or thought-provoking statement.
+5. No cringey slang. Just pure, fast-paced curiosity.
+6. No visual instructions, no titles. ONLY the spoken words.
+
 Return ONLY A VALID JSON ARRAY of strings:
-["Sentence 1 hook.", "Sentence 2 mechanism.", "Sentence 3 twist."]"""
+["Hook sentence here.", "Punchy context.", "Mind blowing twist."]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
     script_text_full = " ".join(script_array)
 
     # =================================================================
-    # AGENT 3: THE VISUAL DIRECTOR (Documentary & Educational Framing)
+    # AGENT 3: THE VISUAL DIRECTOR (Cinematic Documentary Framing)
     # =================================================================
     print("🎬 API CALL 3/4: The Visual Director (Documentary Framing)...")
-    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist and Educational Illustrator. Map visual prompts to these script scenes to visually TEACH the concept.
+    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map visual prompts to these script scenes.
 {json.dumps(script_array)}
 
 RULES FOR IMAGE PROMPTS:
-1. NO GENERIC WALLPAPER: Strictly forbid words like "neon", "glowing", "cyberpunk", or "abstract energy". Focus on physical realism, tangible textures, and scientific accuracy.
-2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles to establish perspective:
-   - "Cross-section cutaway view:" (To show the internal mechanism of a planet, body part, or object)
-   - "Extreme macro photography:" (To show cells, particles, or micro-textures with depth of field)
-   - "Scale comparison:" (To show size differences clearly)
-   - "Process visualization:" (Clean, textless physical breakdown of cause and effect)
-   - "Environmental documentary shot:" (Wide angle showing the subject interacting with its habitat)
-3. PROMPT STRUCTURE: Every prompt must follow this strict formula:
-   [Archetype]. Foreground: [Specific physical subject and its immediate action]. Background: [Contextual environment]. [Lighting/Style details].
-   *Example:* "Cross-section cutaway view. Foreground: jagged, physical shards of clear glass flying horizontally. Background: dense, turbulent blue methane storm clouds. National Geographic photography style, sharp focus on the glass."
-4. "search_query" should be a simple B-roll keyword (e.g., "blue storm clouds").
+1. NO GENERIC WALLPAPER: Focus on high-end, cinematic, Christopher Nolan-esque lighting, Oppenheimer-style physical effects, and ultra-realistic textures. 
+2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles:
+   - "Cross-section cutaway view:" 
+   - "Extreme macro photography:" 
+   - "Scale comparison:" 
+   - "Process visualization:" 
+   - "Environmental documentary shot:" 
+3. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting/style details].
+4. "search_query" should be a simple B-roll keyword (e.g., "dark space clouds 4k").
 
 Return ONLY VALID JSON mapping each scene exactly:
-{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "keyword", "image_prompt": "[Archetype]. Foreground:..."}} ] }}"""
+{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "keyword", "image_prompt": "[Archetype]..."}} ] }}"""
 
     agent_3_out = extract_safe_json(ask_gemini_with_retry(visual_prompt))
     if not agent_3_out or 'scenes' not in agent_3_out: return selected_article, FALLBACK_SCRIPT
@@ -263,18 +269,20 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    VOICE_NAME = "en-US-SteffanNeural" 
-    speed_factor = 1.15 
+    # Upgraded to ChristopherNeural for a more energetic, modern GenZ standard voice
+    VOICE_NAME = "en-US-ChristopherNeural" 
+    speed_factor = 1.20 # Faster base speed for TikTok/Shorts pacing
     
     try:
         print("🎙️ Synthesizing Voiceover...")
         communicate = edge_tts.Communicate(text, VOICE_NAME)
         await communicate.save("voice_raw.mp3")
             
-        print("⚡ Speeding up Audio via FFmpeg...")
+        print("⚡ Processing Audio Dynamics via FFmpeg...")
+        # Added acompressor for that crisp, close-mic podcast punchiness
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
-            "-filter:a", f"atempo={speed_factor},volume=1.1", 
+            "-filter:a", f"atempo={speed_factor},acompressor=threshold=-15dB:ratio=4:makeup=5,volume=1.2", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
@@ -318,12 +326,7 @@ def format_ass_time(seconds):
     centiseconds = int((seconds * 100) % 100)
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
-# =================================================================
-# FULLY REDESIGNED SUBTITLE RENDERING (Safe Zones, Collision-Proof)
-# =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
-    # Alignment 5: Mid-Center anchor perfectly respects \pos override
-    # Fontsize 80: Locked for guaranteed single-line scaling on 3-word chunks
     ass_header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -340,14 +343,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     with open(filename, "w", encoding="utf-8") as f:
         f.write(ass_header)
         
-        # 1. Clean & Filter Valid Words (Prevents subtitle flashing from empty chars)
         valid_wts = []
         for wt in word_timestamps:
             clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
             if clean:
                 valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
         
-        # 2. Strict 3-Word Chunking (Prevents jumping and wrapping entirely)
         chunks = []
         current_chunk = []
         for wt in valid_wts:
@@ -357,27 +358,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 current_chunk = []
         if current_chunk: chunks.append(current_chunk)
 
-        # 3. Collision-Proof Timing Generation
         for chunk_idx, chunk in enumerate(chunks):
             words_text = [w['word'] for w in chunk]
             
             for i, active_wt in enumerate(chunk):
                 start = format_ass_time(active_wt['start'])
                 
-                # PREVENT OVERLAP: Hardcap end time to next word OR next chunk
                 if i < len(chunk) - 1:
                     end_time = chunk[i+1]['start']
                 else:
                     if chunk_idx < len(chunks) - 1:
                         next_chunk_start = chunks[chunk_idx+1][0]['start']
-                        # Disappear exactly when next chunk starts, or after 0.3s max pause
                         end_time = min(active_wt['end'] + 0.3, next_chunk_start)
                     else:
                         end_time = active_wt['end'] + 0.3
                 
                 end = format_ass_time(end_time)
 
-                # Build Highlight Array
                 line_parts = []
                 for j, word_str in enumerate(words_text):
                     if j == i:
@@ -386,13 +383,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         line_parts.append(word_str)
 
                 full_text = " ".join(line_parts)
-                
-                # Absolute Geometric Anchor (X: Center, Y: Lower-Third Safe Zone)
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1350)}}{full_text}\n")
-# =================================================================
 
 def generate_ai_image(prompt, filename):
-    style_prefix = "High-end science documentary still, National Geographic photography style, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
+    style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
     safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
     url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
@@ -521,7 +515,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.4 CONTENT ENGINE STARTING (FFMPEG STABLE & KINETIC SUBS)...")
+    print(f"🚀 V65.5 CONTENT ENGINE STARTING (GEN-Z OPTIMIZED & ANALYTICS DRIVEN)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -611,7 +605,6 @@ def job():
             "-i", "voice.mp3"
         ]
         
-        # MODIFIED: Decoupled 'amix' and 'volume' pads to satisfy strict FFmpeg graph syntax 
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
