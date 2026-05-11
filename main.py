@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.5 (GEN-Z OPTIMIZED & ANALYTICS DRIVEN)
+# PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -38,7 +38,7 @@ PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY") 
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "Montserrat-Bold.ttf" 
+FONT_FILE = "THEBOLDFONT-FREEVERSION.ttf" 
 
 SCIENCE_FEEDS = [
     "https://www.quantamagazine.org/feed/",
@@ -165,7 +165,6 @@ def generate_unified_content(posted_links):
     
     if not candidates: return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
     
-    # Still shuffle, but we let Gemini heavily weight them against analytics
     random.shuffle(candidates)
     candidates = candidates[:15]
 
@@ -269,20 +268,21 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    # Upgraded to ChristopherNeural for a more energetic, modern GenZ standard voice
-    VOICE_NAME = "en-US-ChristopherNeural" 
-    speed_factor = 1.20 # Faster base speed for TikTok/Shorts pacing
+    # Upgraded to GuyNeural - the premier, energetic GenZ shorts voice.
+    VOICE_NAME = "en-US-GuyNeural" 
+    speed_factor = 1.15 # Safer speed to prevent digital artifacting
     
     try:
         print("🎙️ Synthesizing Voiceover...")
         communicate = edge_tts.Communicate(text, VOICE_NAME)
         await communicate.save("voice_raw.mp3")
             
-        print("⚡ Processing Audio Dynamics via FFmpeg...")
-        # Added acompressor for that crisp, close-mic podcast punchiness
+        print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
+        # FIX: Added Highpass filter to cut mud, treble cut to kill "izzss" (de-esser), 
+        # and removed the excessive volume boosts that caused digital clipping.
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
-            "-filter:a", f"atempo={speed_factor},acompressor=threshold=-15dB:ratio=4:makeup=5,volume=1.2", 
+            "-filter:a", f"atempo={speed_factor},highpass=f=80,treble=g=-3,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.9", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
@@ -330,72 +330,64 @@ def format_ass_time(seconds):
 # FULLY REDESIGNED SUBTITLE RENDERING (Kinetic Pop, Cinematic Style)
 # =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
-    # Upgraded Style: Thicker outline (6), deeper shadow (4), larger base font (85)
     ass_header = """[Script Info]
-    ScriptType: v4.00+
-    PlayResX: 1080
-    PlayResY: 1920
-    WrapStyle: 1
-    
-    [V4+ Styles]
-    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-    Style: Main,The-Bold-Font,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,4,5,80,80,0,1
-    
-    [Events]
-    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-    """
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 1
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Main,The Bold Font,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,4,5,80,80,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
     with open(filename, "w", encoding="utf-8") as f:
-            f.write(ass_header)
+        f.write(ass_header)
+        
+        valid_wts = []
+        for wt in word_timestamps:
+            clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+            if clean:
+                valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
+        
+        chunks = []
+        current_chunk = []
+        for wt in valid_wts:
+            current_chunk.append(wt)
+            if len(current_chunk) >= 3:
+                chunks.append(current_chunk)
+                current_chunk = []
+        if current_chunk: chunks.append(current_chunk)
+
+        for chunk_idx, chunk in enumerate(chunks):
+            words_text = [w['word'] for w in chunk]
             
-            # 1. Clean & Filter Valid Words
-            valid_wts = []
-            for wt in word_timestamps:
-                clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
-                if clean:
-                    valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
-            
-            # 2. Strict 3-Word Chunking for aggressive pacing
-            chunks = []
-            current_chunk = []
-            for wt in valid_wts:
-                current_chunk.append(wt)
-                if len(current_chunk) >= 3:
-                    chunks.append(current_chunk)
-                    current_chunk = []
-            if current_chunk: chunks.append(current_chunk)
-    
-            # 3. Kinetic Timing Generation
-            for chunk_idx, chunk in enumerate(chunks):
-                words_text = [w['word'] for w in chunk]
+            for i, active_wt in enumerate(chunk):
+                start = format_ass_time(active_wt['start'])
                 
-                for i, active_wt in enumerate(chunk):
-                    start = format_ass_time(active_wt['start'])
-                    
-                    if i < len(chunk) - 1:
-                        end_time = chunk[i+1]['start']
+                if i < len(chunk) - 1:
+                    end_time = chunk[i+1]['start']
+                else:
+                    if chunk_idx < len(chunks) - 1:
+                        next_chunk_start = chunks[chunk_idx+1][0]['start']
+                        end_time = min(active_wt['end'] + 0.2, next_chunk_start)
                     else:
-                        if chunk_idx < len(chunks) - 1:
-                            next_chunk_start = chunks[chunk_idx+1][0]['start']
-                            # Tighter 0.2s pause between chunks for higher energy
-                            end_time = min(active_wt['end'] + 0.2, next_chunk_start)
-                        else:
-                            end_time = active_wt['end'] + 0.2
-                    
-                    end = format_ass_time(end_time)
-    
-                    # Build Highlight Array with Kinetic "Pop"
-                    line_parts = []
-                    for j, word_str in enumerate(words_text):
-                        if j == i:
-                            # Color: Cinematic Yellow. Scale: +15% size pop. 
-                            line_parts.append(f"{{\\c&H0000FFFF&\\fscx115\\fscy115}}{word_str}{{\\r}}")
-                        else:
-                            line_parts.append(word_str)
-    
-                    full_text = " ".join(line_parts)
-                    
-                    # Lower-Third Safe Zone (Y: 1400 prevents blocking the core center visuals)
-                    f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
+                        end_time = active_wt['end'] + 0.2
+                
+                end = format_ass_time(end_time)
+
+                line_parts = []
+                for j, word_str in enumerate(words_text):
+                    if j == i:
+                        line_parts.append(f"{{\\c&H0000FFFF&\\fscx115\\fscy115}}{word_str}{{\\r}}")
+                    else:
+                        line_parts.append(word_str)
+
+                full_text = " ".join(line_parts)
+                
+                f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
 # =================================================================
 def generate_ai_image(prompt, filename):
     style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
@@ -527,7 +519,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.5 CONTENT ENGINE STARTING (GEN-Z OPTIMIZED & ANALYTICS DRIVEN)...")
+    print(f"🚀 V65.6 CONTENT ENGINE STARTING (PRISTINE AUDIO & KINETIC SUBS)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
