@@ -12,3 +12,6 @@ google-auth-oauthlib
 google-auth
 urllib3
 instagrapi
+kokoro
+soundfile
+numpy
