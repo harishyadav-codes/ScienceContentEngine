@@ -34,6 +34,7 @@ from google.auth.transport.requests import Request
 from googleapiclient.http import MediaFileUpload
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY") 
 INSTA_USER = os.getenv("INSTA_USER")
@@ -71,7 +72,7 @@ def check_daily_limit():
                 if saved.get("date") == today: usage = saved
         except: pass
     if usage["calls"] >= MAX_DAILY_CALLS:
-        print(f"🚨 Daily Gemini limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
+        print(f"🚨 Daily API limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
         sys.exit(0)
     usage["calls"] += 1
     with open(USAGE_FILE, "w") as f: json.dump(usage, f)
@@ -106,7 +107,37 @@ def get_youtube_growth_analytics():
 def ask_gemini_with_retry(prompt_text):
     check_daily_limit()
     wait_for_rate_limit()
-    
+
+    # =================================================================
+    # PRIMARY API: GitHub Models (GPT-4o) 
+    # =================================================================
+    if GITHUB_TOKEN:
+        time.sleep(15) # Safely pace to prevent GitHub API burst limits
+        gh_url = "https://models.inference.ai.azure.com/chat/completions"
+        gh_headers = {
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "Content-Type": "application/json"
+        }
+        gh_payload = {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "You are an elite YouTube Shorts automation AI."},
+                {"role": "user", "content": prompt_text}
+            ],
+            "temperature": 0.7
+        }
+        try:
+            gh_res = session.post(gh_url, headers=gh_headers, json=gh_payload, timeout=45).json()
+            if 'choices' in gh_res and len(gh_res['choices']) > 0:
+                return gh_res['choices'][0]['message']['content'].strip()
+            elif 'error' in gh_res:
+                print(f"⚠️ GitHub API Error: {gh_res['error']['message']}. Falling back to Gemini...")
+        except Exception as e:
+            print(f"⚠️ GitHub Request failed: {e}. Falling back to Gemini...")
+
+    # =================================================================
+    # FALLBACK API: Gemini Engine
+    # =================================================================
     models_to_try = ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-1.5-flash"]
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
