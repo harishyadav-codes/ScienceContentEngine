@@ -6,7 +6,7 @@ requests
 feedparser
 edge-tts
 asyncio
-google-generativeai
+google-genai
 google-api-python-client
 google-auth-oauthlib
 google-auth
