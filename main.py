@@ -1,5 +1,5 @@
 # PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
-import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
+import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading, base64
 import concurrent.futures, subprocess
 from datetime import datetime
 from io import BytesIO
@@ -388,22 +388,95 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 full_text = " ".join(line_parts)
                 
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
+
 # =================================================================
-def generate_ai_image(prompt, filename):
-    style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
+# GEMINI FLASH IMAGE / NANO BANANA 2 INTEGRATION
+# =================================================================
+def generate_ai_image(prompt, filename, attempt=1):
+    max_retries = 5
+    base_wait = 2
+
+    # Prevent Text Rendering Degradation & Maintain Visual Quality
+    style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, completely textless, NO typography, NO words, vertical portrait 9:16, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
-    safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
-    url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
+    clean_prompt = re.sub(r'(?i)(text|font|letters|words|typography)', '', clean_prompt)
+    safe_prompt = f"{style_prefix} {clean_prompt}"
+
+    model_name = "gemini-3.1-flash-image-preview" 
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_KEY}"
     
-    for _ in range(3):
+    payload = {
+        "contents": [{"parts": [{"text": safe_prompt}]}],
+        "generationConfig": {
+            "aspectRatio": "9:16",
+            "numberOfImages": 1
+        },
+        "safetySettings": [
+            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"}
+        ]
+    }
+
+    for retry_count in range(max_retries):
+        res = None
         try:
-            res = requests.get(url, timeout=80)
-            if res.status_code == 200:
-                with open(filename, 'wb') as f: 
-                    f.write(res.content)
-                return True
-        except: pass
-        time.sleep(5)
+            # Respect the global RPM limit before making the call
+            wait_for_rate_limit()
+            check_daily_limit()
+            
+            res = session.post(url, json=payload, timeout=60)
+            
+            # Handle rate limits with exponential backoff
+            if res.status_code == 429:
+                wait_time = base_wait * (2 ** retry_count)
+                print(f"⚠️ [Image Gen] 429 Rate Limit Hit. Exponential backoff: waiting {wait_time}s...")
+                time.sleep(wait_time)
+                continue
+                
+            res.raise_for_status() 
+            res_json = res.json()
+            
+            if 'error' in res_json:
+                print(f"⚠️ [Image Gen] API Error: {res_json['error'].get('message', 'Unknown Error')}")
+                break 
+
+            # Safely parse image from response
+            if res_json and 'candidates' in res_json:
+                for candidate in res_json.get('candidates', []):
+                    parts = candidate.get('content', {}).get('parts', [])
+                    for part in parts:
+                        if 'inlineData' in part and 'data' in part['inlineData']:
+                            img_data = base64.b64decode(part['inlineData']['data'])
+                            with open(filename, 'wb') as f:
+                                f.write(img_data)
+                            return True
+            
+            print("⚠️ [Image Gen] Prompt blocked by safety filters or empty response.")
+            break
+
+        except requests.exceptions.RequestException as e:
+            if res is not None and getattr(res, 'status_code', None) == 429:
+                wait_time = base_wait * (2 ** retry_count)
+                print(f"⚠️ [Image Gen] 429 Rate Limit Hit (Exception). Waiting {wait_time}s...")
+                time.sleep(wait_time)
+                continue
+                
+            print(f"⚠️ [Image Gen] Network error: {e}")
+            wait_time = base_wait * (2 ** retry_count)
+            time.sleep(wait_time)
+            continue
+            
+        except Exception as e:
+            print(f"⚠️ [Image Gen] Unhandled error: {e}")
+            break
+
+    # Handle safety block or persistent failure gracefully with safe cinematic fallback
+    if attempt == 1:
+        print("🔄 [Image Gen] Falling back to safe cinematic background...")
+        return generate_ai_image("A cinematic abstract science background, glowing cosmic dust, highly detailed", filename, attempt=2)
+        
     return False
 
 def get_best_stock_video(scene_text, keyword, headers):
