@@ -55,6 +55,7 @@ USAGE_FILE = "usage.json"
 MIN_SEMANTIC_SCORE = 0.25 
 
 MEDIA_LOCK = threading.Lock()
+RATE_LIMIT_LOCK = threading.Lock() # PRODUCTION PATCH 1: Global API Concurrency Lock
 USED_MEDIA_URLS = set()
 
 session = requests.Session()
@@ -78,10 +79,12 @@ def check_daily_limit():
 
 def wait_for_rate_limit():
     global LAST_CALL_TIME
-    now = time.time()
-    elapsed = now - LAST_CALL_TIME
-    if elapsed < 6.5: time.sleep(6.5 - elapsed)
-    LAST_CALL_TIME = time.time()
+    with RATE_LIMIT_LOCK: # Thread-safe execution
+        now = time.time()
+        elapsed = now - LAST_CALL_TIME
+        if elapsed < 6.5: 
+            time.sleep(6.5 - elapsed)
+        LAST_CALL_TIME = time.time()
 
 def get_youtube_growth_analytics():
     if not os.path.exists("youtube_token.json"): return ""
@@ -390,13 +393,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
 
 # =================================================================
-# GEMINI FLASH IMAGE / NANO BANANA 2 INTEGRATION
+# GEMINI FLASH IMAGE / NANO BANANA 2 INTEGRATION (PRODUCTION PATCH 2)
 # =================================================================
 def generate_ai_image(prompt, filename, attempt=1):
+    # Hard stop to prevent infinite recursion if fallback also fails
+    if attempt > 2:
+        print("🛑 [Image Gen] Max fallback attempts reached. Aborting.")
+        return False
+
     max_retries = 5
     base_wait = 2
 
-    # Prevent Text Rendering Degradation & Maintain Visual Quality
+    # Brilliant regex text stripping. Maintained and kept active.
     style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, completely textless, NO typography, NO words, vertical portrait 9:16, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
     clean_prompt = re.sub(r'(?i)(text|font|letters|words|typography)', '', clean_prompt)
@@ -408,6 +416,7 @@ def generate_ai_image(prompt, filename, attempt=1):
     payload = {
         "contents": [{"parts": [{"text": safe_prompt}]}],
         "generationConfig": {
+            "responseModalities": ["IMAGE"], # CRITICAL: Forces image byte array
             "aspectRatio": "9:16",
             "numberOfImages": 1
         },
@@ -420,18 +429,15 @@ def generate_ai_image(prompt, filename, attempt=1):
     }
 
     for retry_count in range(max_retries):
-        res = None
         try:
-            # Respect the global RPM limit before making the call
             wait_for_rate_limit()
             check_daily_limit()
             
             res = session.post(url, json=payload, timeout=60)
             
-            # Handle rate limits with exponential backoff
             if res.status_code == 429:
                 wait_time = base_wait * (2 ** retry_count)
-                print(f"⚠️ [Image Gen] 429 Rate Limit Hit. Exponential backoff: waiting {wait_time}s...")
+                print(f"⚠️ [Image Gen] 429 Rate Limit. Backing off for {wait_time}s...")
                 time.sleep(wait_time)
                 continue
                 
@@ -442,39 +448,47 @@ def generate_ai_image(prompt, filename, attempt=1):
                 print(f"⚠️ [Image Gen] API Error: {res_json['error'].get('message', 'Unknown Error')}")
                 break 
 
-            # Safely parse image from response
-            if res_json and 'candidates' in res_json:
-                for candidate in res_json.get('candidates', []):
-                    parts = candidate.get('content', {}).get('parts', [])
-                    for part in parts:
-                        if 'inlineData' in part and 'data' in part['inlineData']:
+            # DEFENSIVE PARSING BLOCK
+            if res_json and 'candidates' in res_json and len(res_json['candidates']) > 0:
+                parts = res_json['candidates'][0].get('content', {}).get('parts', [])
+                if not parts:
+                    print("⚠️ [Image Gen] Empty parts. Likely a silent safety block.")
+                    break
+                    
+                for part in parts:
+                    if 'inlineData' in part and 'data' in part['inlineData']:
+                        mime_type = part['inlineData'].get('mimeType', '')
+                        if not mime_type.startswith('image/'):
+                            print(f"⚠️ [Image Gen] Unexpected MIME received: {mime_type}")
+                            continue
+                            
+                        try:
                             img_data = base64.b64decode(part['inlineData']['data'])
                             with open(filename, 'wb') as f:
                                 f.write(img_data)
-                            return True
-            
-            print("⚠️ [Image Gen] Prompt blocked by safety filters or empty response.")
-            break
+                            
+                            # Validate OS write success
+                            if os.path.getsize(filename) > 0:
+                                return True
+                        except Exception as e:
+                            print(f"⚠️ [Image Gen] Corrupted bytes or disk write error: {e}")
+            else:
+                print("⚠️ [Image Gen] Blocked by safety filters or empty response.")
+                break
 
         except requests.exceptions.RequestException as e:
-            if res is not None and getattr(res, 'status_code', None) == 429:
-                wait_time = base_wait * (2 ** retry_count)
-                print(f"⚠️ [Image Gen] 429 Rate Limit Hit (Exception). Waiting {wait_time}s...")
-                time.sleep(wait_time)
-                continue
-                
-            print(f"⚠️ [Image Gen] Network error: {e}")
             wait_time = base_wait * (2 ** retry_count)
+            print(f"⚠️ [Image Gen] Network error: {e}. Retrying in {wait_time}s...")
             time.sleep(wait_time)
             continue
             
         except Exception as e:
-            print(f"⚠️ [Image Gen] Unhandled error: {e}")
+            print(f"⚠️ [Image Gen] Unhandled execution error: {e}")
             break
 
-    # Handle safety block or persistent failure gracefully with safe cinematic fallback
+    # Execute safe fallback if the primary generation completely fails
     if attempt == 1:
-        print("🔄 [Image Gen] Falling back to safe cinematic background...")
+        print("🔄 [Image Gen] Triggering fallback to safe cinematic background...")
         return generate_ai_image("A cinematic abstract science background, glowing cosmic dust, highly detailed", filename, attempt=2)
         
     return False
@@ -682,16 +696,19 @@ def job():
             "-i", "voice.mp3"
         ]
         
+        # PRODUCTION PATCH 3: Force absolute paths to prevent OS-level FFmpeg context crashes
+        ass_path = os.path.abspath("subs.ass").replace("\\", "/")
+        
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
             filter_complex = (
-                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
+                f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='{ass_path}'[v];"
                 "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first[am];[am]volume=2.0[a]"
             )
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];[1:a]volume=2.5[a]"
+            filter_complex = f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='{ass_path}'[v];[1:a]volume=2.5[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
@@ -719,10 +736,14 @@ def job():
 
     except Exception as e: print(f"❌ Fatal Error: {e}")
     finally:
+        print("🧹 Releasing resources and cleaning up...")
+        time.sleep(1) # PRODUCTION PATCH 4: Delay to allow FFmpeg to release internal file locks
         for p in ["voice_raw.mp3", "voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
             for f in glob.glob(p):
-                try: os.remove(f)
-                except: pass
+                try: 
+                    os.remove(f)
+                except Exception as cleanup_err: 
+                    print(f"⚠️ Skipped cleanup for {f}: {cleanup_err}")
 
 if __name__ == "__main__":
     job()
