@@ -1,52 +1,81 @@
-name: V65.6 Content Engine Automation
+name: Daily Science Post
 
 on:
   schedule:
-    # Runs 4 times a day (Midnight, 6 AM, Noon, 6 PM UTC)
-    - cron: '0 0,6,12,18 * * *'
-  workflow_dispatch: # Allows you to trigger it manually from the Actions tab
+    # Triggers at 10 AM and 7 PM UTC. 
+    # If your engine makes 4 videos a day, ensure your job() loop in python 
+    # handles the batching, or adjust this cron to fire 4 times a day.
+    - cron: '0 10,19 * * *'  
+  workflow_dispatch:        
 
 permissions:
-  contents: write # Required to push the updated posted.txt back to the repo
+  contents: write
 
 jobs:
-  generate_and_post:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60 # Increased slightly to account for Whisper audio processing
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10' # 3.10 is the most stable for faster-whisper
+          python-version: '3.11'
+          cache: 'pip' 
 
       - name: Install System Dependencies (FFmpeg)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get update -qq
+          # ImageMagick removed. Only FFmpeg is required for ASS subtitle rendering.
+          sudo apt-get install -y -qq ffmpeg 
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Content Engine (main.py)
+      - name: Cache AI Models (Whisper & Sentence Transformers)
+        uses: actions/cache@v3
+        with:
+          # Both models cache to this directory by default
+          path: ~/.cache/huggingface 
+          key: ${{ runner.os }}-huggingface-ai-models
+
+      - name: Run Content Engine
         env:
+          # Mapped your requested secret name to the environment variable the script expects
+          GITHUB_TOKEN: ${{ secrets.GH_TOCKEN }} 
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }} # Mapped exactly as you requested
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           INSTA_USER: ${{ secrets.INSTA_USER }}
           INSTA_PASS: ${{ secrets.INSTA_PASS }}
-        run: |
-          python main.py
+        run: python main.py
 
-      - name: Save memory (Commit updated tracking files)
+      - name: Upload Video as Artifact
+        uses: actions/upload-artifact@v4
+        if: always() 
+        with:
+          name: Viral-Video-Output
+          path: final.mp4
+
+      - name: Save memory & session state
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add posted.txt usage.json
-          # Only commit and push if there are actually changes
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: auto-update tracking files [skip ci]" && git push)
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          
+          # Stage the memory files (posted.txt, usage.json, session.json, youtube_token.json)
+          git add .
+          
+          git stash
+          
+          git pull --rebase origin main
+          
+          git stash pop || echo "No stash to pop"
+          
+          git add .
+          git commit -m "chore: update engine memory state [skip ci]" || echo "No changes to commit"
+          git push
