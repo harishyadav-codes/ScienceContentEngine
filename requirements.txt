@@ -1,0 +1,14 @@
+# --- NEW: Semantic Matching ---
+sentence-transformers
+faster-whisper
+torch  # Required backend for sentence-transformers
+requests
+feedparser
+edge-tts
+asyncio
+google-generativeai
+google-api-python-client
+google-auth-oauthlib
+google-auth
+urllib3
+instagrapi
