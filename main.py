@@ -416,9 +416,7 @@ def generate_ai_image(prompt, filename, attempt=1):
     payload = {
         "contents": [{"parts": [{"text": safe_prompt}]}],
         "generationConfig": {
-            "responseModalities": ["IMAGE"], # CRITICAL: Forces image byte array
-            "aspectRatio": "9:16",
-            "numberOfImages": 1
+            "responseModalities": ["IMAGE"]
         },
         "safetySettings": [
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
