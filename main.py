@@ -1,4 +1,5 @@
 # PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
+# UPDATED: Hybrid Gemini 2.5 Flash Image + Pollinations Architecture
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -6,6 +7,11 @@ from io import BytesIO
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import edge_tts
+
+# --- NEW: Gemini SDK Imports ---
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError
 
 # Semantic Matching Imports
 try:
@@ -39,6 +45,13 @@ PIXABAY_KEY = os.getenv("PIXABAY_KEY")
 INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "THEBOLDFONT-FREEVERSION.ttf" 
+
+# --- NEW: Gemini Client Initialization ---
+try:
+    gemini_client = genai.Client(api_key=GEMINI_KEY)
+except Exception as e:
+    print(f"⚠️ Failed to initialize Gemini Client: {e}")
+    gemini_client = None
 
 SCIENCE_FEEDS = [
     "https://www.quantamagazine.org/feed/",
@@ -215,6 +228,8 @@ Return ONLY A VALID JSON ARRAY of strings:
     # AGENT 3: THE VISUAL DIRECTOR (Cinematic Documentary Framing)
     # =================================================================
     print("🎬 API CALL 3/4: The Visual Director (Documentary Framing)...")
+    
+    # --- UPDATED: New Safety Rules for Gemini Image generation ---
     visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map visual prompts to these script scenes.
 {json.dumps(script_array)}
 
@@ -228,6 +243,7 @@ RULES FOR IMAGE PROMPTS:
    - "Environmental documentary shot:" 
 3. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting/style details].
 4. "search_query" should be a simple B-roll keyword (e.g., "dark space clouds 4k").
+5. SAFETY COMPLIANCE: Do not use words related to violence, blood, death, weapons, or severe medical conditions in the image_prompt, even metaphorically. Describe the visual atmosphere instead.
 
 Return ONLY VALID JSON mapping each scene exactly:
 {{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "keyword", "image_prompt": "[Archetype]..."}} ] }}"""
@@ -268,9 +284,8 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    # Upgraded to GuyNeural - the premier, energetic GenZ shorts voice.
     VOICE_NAME = "en-US-GuyNeural" 
-    speed_factor = 1.15 # Safer speed to prevent digital artifacting
+    speed_factor = 1.15 
     
     try:
         print("🎙️ Synthesizing Voiceover...")
@@ -278,8 +293,6 @@ async def generate_perfect_sync_audio(text):
         await communicate.save("voice_raw.mp3")
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
-        # FIX: Added Highpass filter to cut mud, treble cut to kill "izzss" (de-esser), 
-        # and removed the excessive volume boosts that caused digital clipping.
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
             "-filter:a", f"atempo={speed_factor},highpass=f=80,treble=g=-3,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.9", 
@@ -326,9 +339,6 @@ def format_ass_time(seconds):
     centiseconds = int((seconds * 100) % 100)
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
-# =================================================================
-# FULLY REDESIGNED SUBTITLE RENDERING (Kinetic Pop, Cinematic Style)
-# =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
     ass_header = """[Script Info]
 ScriptType: v4.00+
@@ -388,8 +398,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 full_text = " ".join(line_parts)
                 
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
+
 # =================================================================
-def generate_ai_image(prompt, filename):
+# --- UPDATED: HYBRID IMAGE GENERATION PIPELINE ---
+# =================================================================
+def generate_pollinations_fallback(prompt, filename):
+    """The legacy generator acting as the ultimate fail-safe."""
+    print("🔄 Triggering Pollinations Fallback...")
     style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
     safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
@@ -405,6 +420,59 @@ def generate_ai_image(prompt, filename):
         except: pass
         time.sleep(5)
     return False
+
+def generate_ai_image(prompt, filename):
+    """
+    Primary Image Pipeline: Gemini 2.5 Flash Image.
+    Handles 429 Rate Limits and 400 Safety Blocks automatically.
+    """
+    if not gemini_client:
+        return generate_pollinations_fallback(prompt, filename)
+
+    # Gemini prefers direct prompts without heavy midjourney-style suffixing
+    gemini_prompt = f"Vertical 9:16 framing. No text. Photorealistic, cinematic lighting. {prompt}"
+
+    for attempt in range(3):
+        try:
+            print(f"🎨 Requesting Gemini Image (Attempt {attempt+1})...")
+            response = gemini_client.models.generate_images(
+                model='gemini-2.5-flash-image',
+                prompt=gemini_prompt,
+                config=types.GenerateImagesConfig(
+                    number_of_images=1,
+                    output_mime_type="image/jpeg",
+                    aspect_ratio="9:16" 
+                )
+            )
+            
+            # Save raw bytes
+            with open(filename, "wb") as f:
+                f.write(response.generated_images[0].image.image_bytes)
+            
+            # Strict Rate Limit Pacing (~10 RPM capacity)
+            print("✅ Gemini Image OK. Pacing request...")
+            time.sleep(6.5) 
+            return True
+
+        except APIError as e:
+            error_code = getattr(e, 'code', None)
+            
+            if error_code == 429:
+                print("⏳ Gemini 429 Rate Limit hit. Backing off 15s...")
+                time.sleep(15)
+                continue
+                
+            print(f"⚠️ Gemini Safety/Content Block ({error_code}): {e}")
+            return generate_pollinations_fallback(prompt, filename)
+            
+        except Exception as e:
+            print(f"❌ Unexpected API Error: {e}")
+            return generate_pollinations_fallback(prompt, filename)
+            
+    # Exhausted retries
+    return generate_pollinations_fallback(prompt, filename)
+# =================================================================
+
 
 def get_best_stock_video(scene_text, keyword, headers):
     search_queries = [keyword, f"{keyword} cinematic"]
