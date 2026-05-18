@@ -324,7 +324,7 @@ async def generate_perfect_sync_audio(text):
         
         # 2. Kokoro Pipeline Generation
         pipeline = KPipeline(lang_code='a') 
-        generator = pipeline(clean_text_str, voice='am_echo', speed=1.25, split_pattern=r'\n+')
+        generator = pipeline(clean_text_str, voice='am_echo', speed=1.10, split_pattern=r'\n+')
         
         audio_chunks = []
         for _, _, audio in generator:
