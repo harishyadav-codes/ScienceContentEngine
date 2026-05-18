@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.7 (KOKORO TTS, SFX ENGINE, KINETIC SUBS)
+# PRO CONTENT CREATOR ENGINE - V65.8 (KOKORO TTS, SFX ENGINE, KINETIC SUBS, DYNAMIC ROUTING)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -60,6 +60,15 @@ MIN_SEMANTIC_SCORE = 0.25
 MEDIA_LOCK = threading.Lock()
 USED_MEDIA_URLS = set()
 
+# Dynamic Domain Routing Matrix
+DOMAIN_TTS_ROUTING = {
+    "astrophysics": {"voice": "am_onyx", "speed": 1.05},
+    "biology": {"voice": "af_bella", "speed": 1.15},
+    "computer_science": {"voice": "af_nicole", "speed": 1.18},
+    "chemistry": {"voice": "am_fenrir", "speed": 1.10},
+    "general_trivia": {"voice": "af_heart", "speed": 1.15}
+}
+
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
@@ -110,9 +119,6 @@ def ask_gemini_with_retry(prompt_text):
     check_daily_limit()
     wait_for_rate_limit()
 
-    # =================================================================
-    # PRIMARY API: GitHub Models (GPT-4o) 
-    # =================================================================
     if GITHUB_TOKEN:
         time.sleep(15) 
         gh_url = "https://models.inference.ai.azure.com/chat/completions"
@@ -137,9 +143,6 @@ def ask_gemini_with_retry(prompt_text):
         except Exception as e:
             print(f"⚠️ GitHub Request failed: {e}. Falling back to Gemini...")
 
-    # =================================================================
-    # FALLBACK API: Gemini Engine
-    # =================================================================
     models_to_try = ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-1.5-flash"]
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
@@ -177,7 +180,7 @@ def extract_safe_json(raw_text):
             except: pass
     return None
 
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "youtube_title": "Black Holes Explained! #shorts", "youtube_tags": ["science"], "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
+FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "youtube_title": "Black Holes Explained! #shorts", "youtube_tags": ["science"], "domain": "astrophysics", "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
     try: 
@@ -209,8 +212,9 @@ def generate_unified_content(posted_links):
     for i, c in enumerate(candidates): selection_prompt += f"[{i}] {c['title']} - {c['summary'][:150]}...\n"
     selection_prompt += """
 TASK: Select the ONE topic with the absolute highest viral potential. If YouTube growth data was provided, you MUST pick an article that matches the themes of those past viral videos. Find a crazy 'Viral Angle' (curiosity gap, pattern interrupt, or shock value).
+Also classify the selected article into one of these exact domains: astrophysics, biology, computer_science, chemistry, or general_trivia.
 Return ONLY VALID JSON:
-{"index": 0, "viral_angle": "Start by proving a common belief wrong, then explain..."}"""
+{"index": 0, "viral_angle": "Start by proving a common belief wrong, then explain...", "domain": "astrophysics"}"""
 
     agent_1_out = extract_safe_json(ask_gemini_with_retry(selection_prompt))
     if not agent_1_out or 'index' not in agent_1_out: return candidates[0], FALLBACK_SCRIPT
@@ -218,7 +222,8 @@ Return ONLY VALID JSON:
     idx = min(max(int(agent_1_out['index']), 0), len(candidates) - 1)
     selected_article = candidates[idx]
     angle = agent_1_out.get('viral_angle', 'Make it mind-blowing.')
-    print(f"🎯 Selected Topic: {selected_article['title']}")
+    domain = agent_1_out.get('domain', 'general_trivia')
+    print(f"🎯 Selected Topic: {selected_article['title']} (Domain: {domain})")
 
     # =================================================================
     # AGENT 2: THE SCRIPTWRITER (Narrative, Pacing & SFX)
@@ -285,6 +290,7 @@ Return ONLY VALID JSON:
     # MERGE DATA
     final_data = agent_3_out
     final_data.update(agent_4_out)
+    final_data['domain'] = domain
     return selected_article, final_data
 
 def clean_text(text):
@@ -302,29 +308,55 @@ def calculate_semantic_similarity(script_text, media_tags):
     else:
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
-async def generate_perfect_sync_audio(text):
+async def generate_perfect_sync_audio(text, domain="general_trivia"):
     try:
-        print("🎙️ Synthesizing Voiceover with Kokoro TTS...")
+        routing = DOMAIN_TTS_ROUTING.get(domain, DOMAIN_TTS_ROUTING["general_trivia"])
+        print(f"🎙️ Routing Synthesizer: Domain [{domain}] -> Voice [{routing['voice']}] @ Speed {routing['speed']}x")
         
-        # 1. Parse and extract SFX tags to maintain timeline mapping
         raw_words = text.split()
         clean_words = []
         sfx_events = []
         
         for w in raw_words:
             tags = re.findall(r'\[([A-Z]+)\]', w)
-            for tag in tags:
-                sfx_events.append((len(clean_words), tag.lower()))
-            
             clean_w = re.sub(r'\[.*?\]', '', w).strip()
+            
             if clean_w:
-                clean_words.append(clean_w)
+                # Phonetic Normalization (Crucial for TTS fluidity without breaking Whisper sync)
+                clean_w = clean_w.replace('%', ' percent ')
+                clean_w = clean_w.replace('=', ' equals ')
+                clean_w = clean_w.replace('+', ' plus ')
+                clean_w = clean_w.replace('°C', ' degrees Celsius ')
+                clean_w = clean_w.replace('°F', ' degrees Fahrenheit ')
+                clean_w = clean_w.replace('km/s', ' kilometers per second ')
+                clean_w = clean_w.replace('m/s', ' meters per second ')
+                clean_w = clean_w.replace('H2O', ' water ')
+                clean_w = clean_w.replace('CO2', ' carbon dioxide ')
+                clean_w = clean_w.replace('O2', ' oxygen ')
+                clean_w = clean_w.replace('DNA', ' D N A ')
+                clean_w = re.sub(r'(?<=\d)(x|X)(?=\d)', ' times ', clean_w)
+                
+                expanded_words = clean_w.split()
+                if expanded_words:
+                    for tag in tags:
+                        # Bind the SFX event to the first word of the expanded segment
+                        sfx_events.append((len(clean_words), tag.lower()))
+                    clean_words.extend(expanded_words)
+            else:
+                # If it's a standalone SFX tag with no word attached
+                for tag in tags:
+                    sfx_events.append((len(clean_words), tag.lower()))
         
         clean_text_str = " ".join(clean_words)
         
-        # 2. Kokoro Pipeline Generation
+        # 2. Kokoro Pipeline Generation (Chunked strictly by sentence)
         pipeline = KPipeline(lang_code='a') 
-        generator = pipeline(clean_text_str, voice='am_echo', speed=1.10, split_pattern=r'\n+')
+        generator = pipeline(
+            clean_text_str, 
+            voice=routing['voice'], 
+            speed=routing['speed'], 
+            split_pattern=r'(?<=[.!?])\s+'
+        )
         
         audio_chunks = []
         for _, _, audio in generator:
@@ -586,16 +618,17 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.7 CONTENT ENGINE STARTING (KOKORO TTS & KINETIC SFX)...")
+    print(f"🚀 V65.8 CONTENT ENGINE STARTING (KOKORO TTS, KINETIC SFX & DYNAMIC ROUTING)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
         article, data = generate_unified_content(posted)
         if not data or 'scenes' not in data: return
 
+        domain = data.get('domain', 'general_trivia')
         # Send raw text (including SFX tags) to the TTS processor
         raw_speech = " ".join([s['text'] for s in data['scenes']])
-        word_timestamps, sfx_timestamps = asyncio.run(generate_perfect_sync_audio(raw_speech))
+        word_timestamps, sfx_timestamps = asyncio.run(generate_perfect_sync_audio(raw_speech, domain))
         
         if not os.path.exists("voice.mp3"): return
         audio_dur = get_audio_duration("voice.mp3")
