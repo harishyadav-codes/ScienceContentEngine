@@ -324,7 +324,9 @@ async def generate_perfect_sync_audio(text):
         
         # 2. Kokoro Pipeline Generation
         pipeline = KPipeline(lang_code='a') 
-        generator = pipeline(clean_text_str, voice='am_fenrir', speed=1.1, split_pattern=r'\n+')
+        # UPGRADE: Switched to 'am_puck' for a youthful, highly energetic Gen-Z aesthetic.
+        # Increased speed to 1.15 to hit the fast-paced retention style typical of viral Shorts/Reels.
+        generator = pipeline(clean_text_str, voice='am_puck', speed=1.15, split_pattern=r'\n+')
         
         audio_chunks = []
         for _, _, audio in generator:
@@ -337,9 +339,16 @@ async def generate_perfect_sync_audio(text):
         sf.write("voice_raw.wav", final_audio, 24000)
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
+        # UPGRADE: The "TikTok/Reels" Vocal Chain
+        # - highpass=f=100: Removes muddy low-end frequencies.
+        # - treble=g=6:f=5000: Boosts high-end clarity for phone speakers (the "crisp" factor).
+        # - acompressor: Aggressive multiband compression to keep the volume totally leveled and punchy.
+        # - alimiter: A hard limiter to maximize loudness without digital clipping against the SFX mix.
+        vocal_chain = "highpass=f=100,treble=g=6:f=5000,acompressor=threshold=-24dB:ratio=5:attack=2:release=40:makeup=8,alimiter=limit=-0.5dB"
+        
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.wav", 
-            "-filter:a", "highpass=f=60,treble=g=1,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.95", 
+            "-filter:a", vocal_chain, 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
