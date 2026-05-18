@@ -235,17 +235,22 @@ SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
 STRICT GEN-Z RETENTION RULES:
-1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Everything you know about X is a lie").
+1. Sentence 1 MUST be a massive pattern-interrupt hook.
 2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
 3. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
 4. End with a loopable or thought-provoking statement.
 5. No visual instructions, no titles. ONLY the spoken words.
-6. SFX INJECTION: Insert ALL-CAPS sound effect tags in brackets right before key words for emphasis. Use ONLY these tags: [RISER], [BOOM], [SWOOSH], [POP], [IMPACT], [GLITCH].
+6. PHONETIC PROMPTING (CRITICAL FOR TTS EMOTION): You MUST format the text to force extreme emotion:
+   - Vowel Stretching for disbelief/realization (e.g., "Waaaait a second...", "Liiiiiterally").
+   - Exaggerated Punctuation for sharp pitch changes (e.g., "Is that actually true...?!", "Boom!!!").
+   - Capitalization for Stress (e.g., "This changes EVERYTHING.").
+   - Conversational Fillers (e.g., "Umm...", "Phew!", "Oh, wow.").
+7. SFX INJECTION: Insert ALL-CAPS sound effect tags in brackets right before key words for emphasis. Use ONLY these tags: [RISER], [BOOM], [SWOOSH], [POP], [IMPACT], [GLITCH].
 
-Example structure: "[RISER] Everything you know about space is a [BOOM] lie."
+Example structure: "[RISER] Waaaait... Everything you know about space is a [BOOM] LIE...?!"
 
 Return ONLY A VALID JSON ARRAY of strings:
-["[RISER] Hook sentence here.", "[SWOOSH] Punchy context.", "[BOOM] Mind blowing twist."]"""
+["[RISER] Waaaait... hook sentence here...?!", "[SWOOSH] Liiiiterally INSANE context.", "[BOOM] Mind blowing twist!!!"]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
