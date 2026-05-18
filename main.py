@@ -1,11 +1,13 @@
-# PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
+# PRO CONTENT CREATOR ENGINE - V65.7 (KOKORO TTS, SFX ENGINE, KINETIC SUBS)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
 from io import BytesIO
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-import edge_tts
+import numpy as np
+import soundfile as sf
+from kokoro import KPipeline
 
 # Semantic Matching Imports
 try:
@@ -112,7 +114,7 @@ def ask_gemini_with_retry(prompt_text):
     # PRIMARY API: GitHub Models (GPT-4o) 
     # =================================================================
     if GITHUB_TOKEN:
-        time.sleep(15) # Safely pace to prevent GitHub API burst limits
+        time.sleep(15) 
         gh_url = "https://models.inference.ai.azure.com/chat/completions"
         gh_headers = {
             "Authorization": f"Bearer {GITHUB_TOKEN}",
@@ -219,24 +221,26 @@ Return ONLY VALID JSON:
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing - GenZ Optimized)
+    # AGENT 2: THE SCRIPTWRITER (Narrative, Pacing & SFX)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing & Retention)...")
+    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing & SFX)...")
     script_prompt = f"""Write a fast-paced, high-retention 60-second YouTube Shorts script tailored for a GenZ audience based on this:
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
 STRICT GEN-Z RETENTION RULES:
-1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Everything you know about X is a lie" or a crazy question).
+1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Everything you know about X is a lie").
 2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
 3. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
 4. End with a loopable or thought-provoking statement.
-5. No cringey slang. Just pure, fast-paced curiosity.
-6. No visual instructions, no titles. ONLY the spoken words.
+5. No visual instructions, no titles. ONLY the spoken words.
+6. SFX INJECTION: Insert ALL-CAPS sound effect tags in brackets right before key words for emphasis. Use ONLY these tags: [RISER], [BOOM], [SWOOSH], [POP], [IMPACT], [GLITCH].
+
+Example structure: "[RISER] Everything you know about space is a [BOOM] lie."
 
 Return ONLY A VALID JSON ARRAY of strings:
-["Hook sentence here.", "Punchy context.", "Mind blowing twist."]"""
+["[RISER] Hook sentence here.", "[SWOOSH] Punchy context.", "[BOOM] Mind blowing twist."]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
@@ -299,25 +303,47 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    # Upgraded to GuyNeural - the premier, energetic GenZ shorts voice.
-    VOICE_NAME = "en-US-GuyNeural" 
-    speed_factor = 1.15 # Safer speed to prevent digital artifacting
-    
     try:
-        print("🎙️ Synthesizing Voiceover...")
-        communicate = edge_tts.Communicate(text, VOICE_NAME)
-        await communicate.save("voice_raw.mp3")
+        print("🎙️ Synthesizing Voiceover with Kokoro TTS...")
+        
+        # 1. Parse and extract SFX tags to maintain timeline mapping
+        raw_words = text.split()
+        clean_words = []
+        sfx_events = []
+        
+        for w in raw_words:
+            tags = re.findall(r'\[([A-Z]+)\]', w)
+            for tag in tags:
+                sfx_events.append((len(clean_words), tag.lower()))
+            
+            clean_w = re.sub(r'\[.*?\]', '', w).strip()
+            if clean_w:
+                clean_words.append(clean_w)
+        
+        clean_text_str = " ".join(clean_words)
+        
+        # 2. Kokoro Pipeline Generation
+        pipeline = KPipeline(lang_code='a') 
+        generator = pipeline(clean_text_str, voice='am_fenrir', speed=1.1, split_pattern=r'\n+')
+        
+        audio_chunks = []
+        for _, _, audio in generator:
+            audio_chunks.append(audio)
+            
+        if not audio_chunks:
+            raise Exception("Kokoro TTS generated empty audio array.")
+            
+        final_audio = np.concatenate(audio_chunks)
+        sf.write("voice_raw.wav", final_audio, 24000)
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
-        # FIX: Added Highpass filter to cut mud, treble cut to kill "izzss" (de-esser), 
-        # and removed the excessive volume boosts that caused digital clipping.
         subprocess.run([
-            "ffmpeg", "-y", "-i", "voice_raw.mp3", 
-            "-filter:a", f"atempo={speed_factor},highpass=f=80,treble=g=-3,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.9", 
+            "ffmpeg", "-y", "-i", "voice_raw.wav", 
+            "-filter:a", "highpass=f=60,treble=g=1,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.95", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
-        if os.path.exists("voice_raw.mp3"): os.remove("voice_raw.mp3")
+        if os.path.exists("voice_raw.wav"): os.remove("voice_raw.wav")
             
         print("🧠 Running Faster-Whisper Acoustic Alignment...")
         word_timestamps = []
@@ -336,11 +362,21 @@ async def generate_perfect_sync_audio(text):
         else:
             print("🚨 Whisper not found. Subtitles will be empty!")
             
-        return word_timestamps
+        # 3. Map extracted SFX Events to Whisper Timestamps
+        sfx_timestamps = []
+        for word_idx, sfx_type in sfx_events:
+            idx = min(word_idx, len(word_timestamps) - 1)
+            if idx >= 0:
+                sfx_timestamps.append({
+                    "type": sfx_type,
+                    "time": word_timestamps[idx]["start"]
+                })
+                
+        return word_timestamps, sfx_timestamps
         
     except Exception as e:
         print(f"DEBUG: Audio Generation Failed: {e}")
-        return []
+        return [], []
 
 def get_audio_duration(filename):
     try:
@@ -550,22 +586,24 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.6 CONTENT ENGINE STARTING (PRISTINE AUDIO & KINETIC SUBS)...")
+    print(f"🚀 V65.7 CONTENT ENGINE STARTING (KOKORO TTS & KINETIC SFX)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
         article, data = generate_unified_content(posted)
         if not data or 'scenes' not in data: return
 
-        full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
-        
-        word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
+        # Send raw text (including SFX tags) to the TTS processor
+        raw_speech = " ".join([s['text'] for s in data['scenes']])
+        word_timestamps, sfx_timestamps = asyncio.run(generate_perfect_sync_audio(raw_speech))
         
         if not os.path.exists("voice.mp3"): return
         audio_dur = get_audio_duration("voice.mp3")
 
+        # Create clean speech length fallback if whisper fails
+        full_speech_clean = clean_text(raw_speech)
         if not word_timestamps or len(word_timestamps) == 0:
-            words = full_speech.split()
+            words = full_speech_clean.split()
             total_chars = sum(len(w) for w in words)
             curr = 0
             for w in words:
@@ -590,6 +628,7 @@ def job():
                 else:
                     media_results[i] = ("color", None)
 
+        # Count words dynamically using clean_text to align perfectly with whisper output chunks
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         clip_params = []
         curr_idx = 0
@@ -631,7 +670,7 @@ def job():
         print("📝 Generating Native ASS Subtitles...")
         create_ass_subtitles(word_timestamps, "subs.ass")
 
-        print("🔥 Finalizing Audio Mix, Dark Wash, and Subtitle Burn (FFmpeg)...")
+        print("🔥 Finalizing Audio Mix, SFX, Dark Wash, and Subtitle Burn (FFmpeg)...")
         m_files = [f for f in os.listdir("music") if f.endswith(".mp3")] if os.path.exists("music") else []
         
         ffmpeg_cmd = [
@@ -640,16 +679,49 @@ def job():
             "-i", "voice.mp3"
         ]
         
+        # Build dynamic SFX inputs
+        valid_sfx = []
+        if os.path.exists("sfx"):
+            for sfx in sfx_timestamps:
+                sfx_file = os.path.join("sfx", f"{sfx['type']}.mp3")
+                if os.path.exists(sfx_file):
+                    valid_sfx.append({'file': sfx_file, 'time': sfx['time']})
+                    ffmpeg_cmd.extend(["-i", sfx_file])
+                    
+        # BGM Input
+        has_bgm = False
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
-            filter_complex = (
-                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
-                "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first[am];[am]volume=2.0[a]"
-            )
+            has_bgm = True
+            
+        # Build Filter Complex
+        filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v]; "
+        
+        audio_filters = ["[1:a]volume=3.0[a_voice]; "]
+        mix_inputs = "[a_voice]"
+        mix_count = 1
+        
+        sfx_start_idx = 2
+        for i, sfx in enumerate(valid_sfx):
+            delay_ms = int(sfx['time'] * 1000)
+            audio_filters.append(f"[{sfx_start_idx + i}:a]adelay={delay_ms}|{delay_ms},volume=0.8[a_sfx_{i}]; ")
+            mix_inputs += f"[a_sfx_{i}]"
+            mix_count += 1
+            
+        bgm_idx = sfx_start_idx + len(valid_sfx)
+        if has_bgm:
+            audio_filters.append(f"[{bgm_idx}:a]volume=0.05[a_bgm]; ")
+            mix_inputs += "[a_bgm]"
+            mix_count += 1
+            
+        filter_complex += "".join(audio_filters)
+        
+        if mix_count > 1:
+            filter_complex += f"{mix_inputs}amix=inputs={mix_count}:duration=first:dropout_transition=2,alimiter=limit=-1dB:level_in=1:level_out=1[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];[1:a]volume=2.5[a]"
+            filter_complex += "[a_voice]alimiter=limit=-1dB:level_in=1:level_out=1[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
@@ -677,7 +749,7 @@ def job():
 
     except Exception as e: print(f"❌ Fatal Error: {e}")
     finally:
-        for p in ["voice_raw.mp3", "voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
+        for p in ["voice_raw.wav", "voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
             for f in glob.glob(p):
                 try: os.remove(f)
                 except: pass
