@@ -359,8 +359,12 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
         )
         
         audio_chunks = []
+        # Add a 150ms tail pad of pure silence to allow word resonance to finish before concatenating
+        silence_pad = np.zeros(int(24000 * 0.15), dtype=np.float32)
+        
         for _, _, audio in generator:
             audio_chunks.append(audio)
+            audio_chunks.append(silence_pad)
             
         if not audio_chunks:
             raise Exception("Kokoro TTS generated empty audio array.")
@@ -371,7 +375,7 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.wav", 
-            "-filter:a", "highpass=f=80,bass=g=5:f=110:w=0.5,treble=g=4:f=8000:w=0.5,acompressor=threshold=-22dB:ratio=4:attack=5:release=40:makeup=7,alimiter=limit=-1dB", 
+            "-filter:a", "highpass=f=80,acompressor=threshold=-18dB:ratio=2.5:attack=5:release=50:makeup=2,alimiter=limit=-2dB", 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
@@ -731,8 +735,9 @@ def job():
         # Build Filter Complex
         filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v]; "
         
-        audio_filters = ["[1:a]volume=3.0[a_voice]; "]
-        mix_inputs = "[a_voice]"
+        # Voice chain: lower native gain, split for sidechain ducking trigger
+        audio_filters = ["[1:a]volume=1.2,asplit=2[a_voice_out][a_voice_sc]; "]
+        mix_inputs = "[a_voice_out]"
         mix_count = 1
         
         sfx_start_idx = 2
@@ -744,17 +749,20 @@ def job():
             
         bgm_idx = sfx_start_idx + len(valid_sfx)
         if has_bgm:
-            audio_filters.append(f"[{bgm_idx}:a]volume=0.05[a_bgm]; ")
-            mix_inputs += "[a_bgm]"
+            # Sidechain Ducking Logic: route BGM and Voice Sidechain through sidechaincompress
+            audio_filters.append(f"[{bgm_idx}:a]volume=0.15[a_bgm_raw]; ")
+            audio_filters.append("[a_bgm_raw][a_voice_sc]sidechaincompress=threshold=0.04:ratio=5.0:attack=10:release=250[a_bgm_ducked]; ")
+            mix_inputs += "[a_bgm_ducked]"
             mix_count += 1
             
         filter_complex += "".join(audio_filters)
         
         if mix_count > 1:
-            filter_complex += f"{mix_inputs}amix=inputs={mix_count}:duration=first:dropout_transition=2,alimiter=limit=-1dB:level_in=1:level_out=1[a]"
+            # normalize=0 preserves exact levels without amix dynamically dropping volume
+            filter_complex += f"{mix_inputs}amix=inputs={mix_count}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=-2dB:level_out=1[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex += "[a_voice]alimiter=limit=-1dB:level_in=1:level_out=1[a]"
+            filter_complex += "[a_voice_out]alimiter=limit=-2dB:level_out=1[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
