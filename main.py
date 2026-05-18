@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.10 (KOKORO TTS, SFX ENGINE, KINETIC SUBS, DYNAMIC ROUTING, G2P SAFE)
+# PRO CONTENT CREATOR ENGINE - V65.9 (KOKORO TTS, SFX ENGINE, KINETIC SUBS, DYNAMIC ROUTING)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -226,26 +226,31 @@ Return ONLY VALID JSON:
     print(f"🎯 Selected Topic: {selected_article['title']} (Domain: {domain})")
 
     # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (G2P Safe Pacing & SFX)
+    # AGENT 2: THE SCRIPTWRITER (Narrative, Pacing & SFX)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (TTS-Safe High Energy)...")
+    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing & SFX)...")
     script_prompt = f"""Write a fast-paced, high-retention 60-second YouTube Shorts script tailored for a GenZ audience based on this:
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT TTS-SAFE GEN-Z RETENTION RULES (CRITICAL):
-1. NO VOWEL STRETCHING OR FAKE SPELLING. Never write "Waaaait", "Liiiiterally", or "Sooooo". You must spell every single word correctly. Open-source TTS engines will crash and sound robotic if you invent spellings.
-2. NO EXCESSIVE PUNCTUATION. Never use "?!?!?" or multiple dots like "...". Use single, standard commas, periods, and question/exclamation marks.
-3. FORCE ENERGY THROUGH SYNTAX. Build excitement using extremely short, punchy, aggressive sentences. Maximum 4-6 words per sentence. Get straight to the point.
-4. USE STRATEGIC PAUSES. Use commas to force the AI voice to pause dramatically and naturally (e.g., "Wait, stop scrolling.", "Listen to this.", "Crazy, right?").
-5. HOOK: Sentence 1 MUST be a massive pattern-interrupt or bold claim.
-6. SFX INJECTION: Insert ALL-CAPS sound effect tags in brackets right before key words for emphasis. Use ONLY these tags: [RISER], [BOOM], [SWOOSH], [POP], [IMPACT], [GLITCH].
+STRICT GEN-Z RETENTION RULES:
+1. Sentence 1 MUST be a massive pattern-interrupt hook.
+2. Write punchy, dynamic sentences. Mix very short statements (2-4 words) for impact with slightly longer, flowing explanations to create a natural vocal rhythm.
+3. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
+4. End with a loopable or thought-provoking statement.
+5. No visual instructions, no titles. ONLY the spoken words.
+6. PHONETIC PROMPTING (CRITICAL FOR TTS EMOTION): You MUST format the text to force extreme emotion:
+   - Vowel Stretching for disbelief/realization (e.g., "Waaaait a second...", "Liiiiiterally").
+   - Exaggerated Punctuation for sharp pitch changes (e.g., "Is that actually true...?!", "Boom!!!").
+   - Capitalization for Stress (e.g., "This changes EVERYTHING.").
+   - Conversational Fillers (e.g., "Umm...", "Phew!", "Oh, wow.").
+7. SFX INJECTION: Insert ALL-CAPS sound effect tags in brackets right before key words for emphasis. Use ONLY these tags: [RISER], [BOOM], [SWOOSH], [POP], [IMPACT], [GLITCH].
 
-Example structure: "[RISER] Wait, pause. Everything you know about space, is a [BOOM] lie."
+Example structure: "[RISER] Waaaait... Everything you know about space is a [BOOM] LIE...?!"
 
 Return ONLY A VALID JSON ARRAY of strings:
-["[RISER] Wait, stop. The hook goes here!", "[SWOOSH] This is literally insane context.", "[BOOM] Mind blown."]"""
+["[RISER] Waaaait... hook sentence here...?!", "[SWOOSH] Liiiiterally INSANE context.", "[BOOM] Mind blowing twist!!!"]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
@@ -296,8 +301,7 @@ Return ONLY VALID JSON:
 def clean_text(text):
     if not text: return ""
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
-    # G2P FIX: Added apostrophes to prevent stripping contractions, which breaks natural speech
-    text = re.sub(r'[^a-zA-Z0-9 \.,!\?\']', '', text)
+    text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
     return " ".join(text.split()).strip()
 
 def calculate_semantic_similarity(script_text, media_tags):
@@ -322,9 +326,6 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
             tags = re.findall(r'\[([A-Z]+)\]', w)
             clean_w = re.sub(r'\[.*?\]', '', w).strip()
             
-            # G2P FIX: Aggressive pre-sanitization before expansion
-            clean_w = re.sub(r'[^a-zA-Z0-9\.,!\?\'%=\+°/\- ]', '', clean_w)
-            
             if clean_w:
                 clean_w = clean_w.replace('%', ' percent ')
                 clean_w = clean_w.replace('=', ' equals ')
@@ -338,9 +339,6 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
                 clean_w = clean_w.replace('O2', ' oxygen ')
                 clean_w = clean_w.replace('DNA', ' D N A ')
                 clean_w = re.sub(r'(?<=\d)(x|X)(?=\d)', ' times ', clean_w)
-                
-                # G2P FIX: Ultimate post-expansion sanitization. Kokoro ONLY gets valid english dictionary characters.
-                clean_w = re.sub(r'[^a-zA-Z0-9\.,!\?\' ]', '', clean_w)
                 
                 expanded_words = clean_w.split()
                 if expanded_words:
@@ -357,16 +355,13 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
         generator = pipeline(
             clean_text_str, 
             voice=routing['voice'], 
-            speed=routing['speed'], 
-            split_pattern=r'(?<=[.!?])\s+'
+            speed=routing['speed']
         )
         
         audio_chunks = []
-        silence_pad = np.zeros(int(24000 * 0.35), dtype=np.float32)
         
         for _, _, audio in generator:
             audio_chunks.append(audio)
-            audio_chunks.append(silence_pad)
             
         if not audio_chunks:
             raise Exception("Kokoro TTS generated empty audio array.")
@@ -449,6 +444,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         
         valid_wts = []
         for wt in word_timestamps:
+            # SUBTITLE FORMAT FIX: Preserved hyphens, dollar signs, and percentages.
             clean = re.sub(r"[^A-Z0-9\.,!\?'\-\$%\s]", '', wt['word'].upper()).strip()
             if clean:
                 valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
@@ -525,6 +521,7 @@ def get_best_stock_video(scene_text, keyword, headers):
                         best_file = sorted(hd_files, key=lambda x: x.get('width', 0), reverse=True)[0]
                         vid_url = best_file['link']
                         media_tags = v.get('url', '').replace('-', ' ')
+                        # VISUAL-SEMANTIC FIX: Using the AI-generated visual keyword for context matching rather than short spoken sentences.
                         score = calculate_semantic_similarity(keyword, media_tags)
                         
                         if score > highest_score and score >= MIN_SEMANTIC_SCORE:
@@ -620,7 +617,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.10 CONTENT ENGINE STARTING (KOKORO TTS, G2P SAFE DYNAMICS)...")
+    print(f"🚀 V65.9 CONTENT ENGINE STARTING (KOKORO TTS, KINETIC SFX & DYNAMIC ROUTING)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -727,6 +724,7 @@ def job():
             
         filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v]; "
         
+        # CONDITIONAL BGM FIX: Retained logic to prevent dangling FFmpeg outputs
         if has_bgm:
             audio_filters = ["[1:a]volume=1.2,asplit=2[a_voice_out][a_voice_sc]; "]
         else:
@@ -738,12 +736,14 @@ def job():
         sfx_start_idx = 2
         for i, sfx in enumerate(valid_sfx):
             delay_ms = int(sfx['time'] * 1000)
+            # MIX FIX: Lowered SFX ceiling to prevent blowout against voice
             audio_filters.append(f"[{sfx_start_idx + i}:a]adelay={delay_ms}|{delay_ms},volume=0.4[a_sfx_{i}]; ")
             mix_inputs += f"[a_sfx_{i}]"
             mix_count += 1
             
         bgm_idx = sfx_start_idx + len(valid_sfx)
         if has_bgm:
+            # MIX FIX: Extended release to 800ms to eliminate aggressive pumping
             audio_filters.append(f"[{bgm_idx}:a]volume=0.15[a_bgm_raw]; ")
             audio_filters.append("[a_bgm_raw][a_voice_sc]sidechaincompress=threshold=0.06:ratio=4.0:attack=50:release=800[a_bgm_ducked]; ")
             mix_inputs += "[a_bgm_ducked]"
