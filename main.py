@@ -1,4 +1,4 @@
-# PRO CONTENT CREATOR ENGINE - V65.8 (KOKORO TTS, SFX ENGINE, KINETIC SUBS, DYNAMIC ROUTING)
+# PRO CONTENT CREATOR ENGINE - V65.9 (KOKORO TTS, SFX ENGINE, KINETIC SUBS, DYNAMIC ROUTING)
 import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
 import concurrent.futures, subprocess
 from datetime import datetime
@@ -60,13 +60,13 @@ MIN_SEMANTIC_SCORE = 0.25
 MEDIA_LOCK = threading.Lock()
 USED_MEDIA_URLS = set()
 
-# Dynamic Domain Routing Matrix
+# DYNAMIC ROUTING OPTIMIZATION: Dropped excessive speeds for natural phoneme decay
 DOMAIN_TTS_ROUTING = {
-    "astrophysics": {"voice": "am_onyx", "speed": 1.05},
-    "biology": {"voice": "af_bella", "speed": 1.15},
-    "computer_science": {"voice": "af_nicole", "speed": 1.18},
-    "chemistry": {"voice": "am_fenrir", "speed": 1.10},
-    "general_trivia": {"voice": "af_heart", "speed": 1.15}
+    "astrophysics": {"voice": "am_onyx", "speed": 1.0},
+    "biology": {"voice": "af_bella", "speed": 1.05},
+    "computer_science": {"voice": "af_nicole", "speed": 1.05},
+    "chemistry": {"voice": "am_fenrir", "speed": 1.0},
+    "general_trivia": {"voice": "af_heart", "speed": 1.05}
 }
 
 session = requests.Session()
@@ -322,7 +322,6 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
             clean_w = re.sub(r'\[.*?\]', '', w).strip()
             
             if clean_w:
-                # Phonetic Normalization (Crucial for TTS fluidity without breaking Whisper sync)
                 clean_w = clean_w.replace('%', ' percent ')
                 clean_w = clean_w.replace('=', ' equals ')
                 clean_w = clean_w.replace('+', ' plus ')
@@ -339,17 +338,14 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
                 expanded_words = clean_w.split()
                 if expanded_words:
                     for tag in tags:
-                        # Bind the SFX event to the first word of the expanded segment
                         sfx_events.append((len(clean_words), tag.lower()))
                     clean_words.extend(expanded_words)
             else:
-                # If it's a standalone SFX tag with no word attached
                 for tag in tags:
                     sfx_events.append((len(clean_words), tag.lower()))
         
         clean_text_str = " ".join(clean_words)
         
-        # 2. Kokoro Pipeline Generation (Chunked strictly by sentence)
         pipeline = KPipeline(lang_code='a') 
         generator = pipeline(
             clean_text_str, 
@@ -359,8 +355,8 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
         )
         
         audio_chunks = []
-        # Add a 150ms tail pad of pure silence to allow word resonance to finish before concatenating
-        silence_pad = np.zeros(int(24000 * 0.15), dtype=np.float32)
+        # AUDIO MIX FIX: Extended to 350ms to allow natural breath and reverb decay
+        silence_pad = np.zeros(int(24000 * 0.35), dtype=np.float32)
         
         for _, _, audio in generator:
             audio_chunks.append(audio)
@@ -398,7 +394,6 @@ async def generate_perfect_sync_audio(text, domain="general_trivia"):
         else:
             print("🚨 Whisper not found. Subtitles will be empty!")
             
-        # 3. Map extracted SFX Events to Whisper Timestamps
         sfx_timestamps = []
         for word_idx, sfx_type in sfx_events:
             idx = min(word_idx, len(word_timestamps) - 1)
@@ -429,9 +424,6 @@ def format_ass_time(seconds):
     centiseconds = int((seconds * 100) % 100)
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
-# =================================================================
-# FULLY REDESIGNED SUBTITLE RENDERING (Kinetic Pop, Cinematic Style)
-# =================================================================
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
     ass_header = """[Script Info]
 ScriptType: v4.00+
@@ -451,7 +443,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         
         valid_wts = []
         for wt in word_timestamps:
-            clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+            # SUBTITLE FORMAT FIX: Preserved hyphens, dollar signs, and percentages.
+            clean = re.sub(r"[^A-Z0-9\.,!\?'\-\$%\s]", '', wt['word'].upper()).strip()
             if clean:
                 valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
         
@@ -491,7 +484,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 full_text = " ".join(line_parts)
                 
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
-# =================================================================
+
 def generate_ai_image(prompt, filename):
     style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
     clean_prompt = prompt.replace('"', '').replace("'", "")
@@ -527,7 +520,8 @@ def get_best_stock_video(scene_text, keyword, headers):
                         best_file = sorted(hd_files, key=lambda x: x.get('width', 0), reverse=True)[0]
                         vid_url = best_file['link']
                         media_tags = v.get('url', '').replace('-', ' ')
-                        score = calculate_semantic_similarity(scene_text, media_tags)
+                        # VISUAL-SEMANTIC FIX: Using the AI-generated visual keyword for context matching rather than short spoken sentences.
+                        score = calculate_semantic_similarity(keyword, media_tags)
                         
                         if score > highest_score and score >= MIN_SEMANTIC_SCORE:
                             with MEDIA_LOCK:
@@ -548,7 +542,7 @@ def get_best_stock_video(scene_text, keyword, headers):
                             
                         vid_url = videos_data['url']
                         media_tags = hit.get('tags', '')
-                        score = calculate_semantic_similarity(scene_text, media_tags)
+                        score = calculate_semantic_similarity(keyword, media_tags)
                         
                         if score > highest_score and score >= MIN_SEMANTIC_SCORE:
                             with MEDIA_LOCK:
@@ -622,7 +616,7 @@ def upload_to_youtube(video_file, data):
     except Exception as e: print(f"❌ YouTube Upload Failed: {e}")
 
 def job():
-    print(f"🚀 V65.8 CONTENT ENGINE STARTING (KOKORO TTS, KINETIC SFX & DYNAMIC ROUTING)...")
+    print(f"🚀 V65.9 CONTENT ENGINE STARTING (KOKORO TTS, KINETIC SFX & DYNAMIC ROUTING)...")
     posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
@@ -630,14 +624,12 @@ def job():
         if not data or 'scenes' not in data: return
 
         domain = data.get('domain', 'general_trivia')
-        # Send raw text (including SFX tags) to the TTS processor
         raw_speech = " ".join([s['text'] for s in data['scenes']])
         word_timestamps, sfx_timestamps = asyncio.run(generate_perfect_sync_audio(raw_speech, domain))
         
         if not os.path.exists("voice.mp3"): return
         audio_dur = get_audio_duration("voice.mp3")
 
-        # Create clean speech length fallback if whisper fails
         full_speech_clean = clean_text(raw_speech)
         if not word_timestamps or len(word_timestamps) == 0:
             words = full_speech_clean.split()
@@ -665,7 +657,6 @@ def job():
                 else:
                     media_results[i] = ("color", None)
 
-        # Count words dynamically using clean_text to align perfectly with whisper output chunks
         words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
         clip_params = []
         curr_idx = 0
@@ -716,7 +707,6 @@ def job():
             "-i", "voice.mp3"
         ]
         
-        # Build dynamic SFX inputs
         valid_sfx = []
         if os.path.exists("sfx"):
             for sfx in sfx_timestamps:
@@ -725,40 +715,42 @@ def job():
                     valid_sfx.append({'file': sfx_file, 'time': sfx['time']})
                     ffmpeg_cmd.extend(["-i", sfx_file])
                     
-        # BGM Input
         has_bgm = False
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
             has_bgm = True
             
-        # Build Filter Complex
         filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v]; "
         
-        # Voice chain: lower native gain, split for sidechain ducking trigger
-        audio_filters = ["[1:a]volume=1.2,asplit=2[a_voice_out][a_voice_sc]; "]
+        # CONDITIONAL BGM FIX: Retained logic to prevent dangling FFmpeg outputs
+        if has_bgm:
+            audio_filters = ["[1:a]volume=1.2,asplit=2[a_voice_out][a_voice_sc]; "]
+        else:
+            audio_filters = ["[1:a]volume=1.2[a_voice_out]; "]
+            
         mix_inputs = "[a_voice_out]"
         mix_count = 1
         
         sfx_start_idx = 2
         for i, sfx in enumerate(valid_sfx):
             delay_ms = int(sfx['time'] * 1000)
-            audio_filters.append(f"[{sfx_start_idx + i}:a]adelay={delay_ms}|{delay_ms},volume=0.8[a_sfx_{i}]; ")
+            # MIX FIX: Lowered SFX ceiling to prevent blowout against voice
+            audio_filters.append(f"[{sfx_start_idx + i}:a]adelay={delay_ms}|{delay_ms},volume=0.4[a_sfx_{i}]; ")
             mix_inputs += f"[a_sfx_{i}]"
             mix_count += 1
             
         bgm_idx = sfx_start_idx + len(valid_sfx)
         if has_bgm:
-            # Sidechain Ducking Logic: route BGM and Voice Sidechain through sidechaincompress
+            # MIX FIX: Extended release to 800ms to eliminate aggressive pumping
             audio_filters.append(f"[{bgm_idx}:a]volume=0.15[a_bgm_raw]; ")
-            audio_filters.append("[a_bgm_raw][a_voice_sc]sidechaincompress=threshold=0.04:ratio=5.0:attack=10:release=250[a_bgm_ducked]; ")
+            audio_filters.append("[a_bgm_raw][a_voice_sc]sidechaincompress=threshold=0.06:ratio=4.0:attack=50:release=800[a_bgm_ducked]; ")
             mix_inputs += "[a_bgm_ducked]"
             mix_count += 1
             
         filter_complex += "".join(audio_filters)
         
         if mix_count > 1:
-            # normalize=0 preserves exact levels without amix dynamically dropping volume
             filter_complex += f"{mix_inputs}amix=inputs={mix_count}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=-2dB:level_out=1[a]"
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
