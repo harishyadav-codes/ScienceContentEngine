@@ -299,9 +299,8 @@ def calculate_semantic_similarity(script_text, media_tags):
         return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 async def generate_perfect_sync_audio(text):
-    # Upgraded to GuyNeural - the premier, energetic GenZ shorts voice.
     VOICE_NAME = "en-US-GuyNeural" 
-    speed_factor = 1.15 # Safer speed to prevent digital artifacting
+    speed_factor = 1.15
     
     try:
         print("🎙️ Synthesizing Voiceover...")
@@ -309,11 +308,27 @@ async def generate_perfect_sync_audio(text):
         await communicate.save("voice_raw.mp3")
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
-        # FIX: Added Highpass filter to cut mud, treble cut to kill "izzss" (de-esser), 
-        # and removed the excessive volume boosts that caused digital clipping.
+        
+        # ADVANCED BROADCAST MASTERING CHAIN:
+        # 1. highpass: Cuts low frequency rumble (sub-bass mud)
+        # 2. equalizer (200Hz): Adds warmth and body to the narrator
+        # 3. equalizer (3000Hz): Boosts presence and clarity
+        # 4. treble cut: Acts as a rudimentary de-esser for sharp 'S' sounds
+        # 5. acompressor: Tightly controls dynamic range (radio-style compression)
+        # 6. alimiter: True peak limiter to prevent any digital clipping
+        audio_filter_chain = (
+            f"atempo={speed_factor},"
+            "highpass=f=80,"
+            "equalizer=f=200:width_type=o:width=2:g=2,"
+            "equalizer=f=3000:width_type=o:width=2:g=2,"
+            "treble=g=-2,"
+            "acompressor=threshold=-18dB:ratio=4:attack=5:release=50:makeup=3.5,"
+            "alimiter=limit=-1dB"
+        )
+        
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.mp3", 
-            "-filter:a", f"atempo={speed_factor},highpass=f=80,treble=g=-3,acompressor=threshold=-15dB:ratio=3:makeup=2,volume=0.9", 
+            "-filter:a", audio_filter_chain, 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
@@ -327,11 +342,14 @@ async def generate_perfect_sync_audio(text):
             segments, _ = whisper_model.transcribe("voice.mp3", word_timestamps=True)
             for segment in segments:
                 for word in segment.words:
-                    word_timestamps.append({
-                        "word": word.word.strip(),
-                        "start": word.start,
-                        "end": word.end
-                    })
+                    clean_word = word.word.strip()
+                    if clean_word:  # Strict empty filter
+                        word_timestamps.append({
+                            "word": clean_word,
+                            # Force flooring to 0.0 to handle leading silences safely
+                            "start": max(0.0, word.start),
+                            "end": max(0.0, word.end)
+                        })
             del whisper_model 
         else:
             print("🚨 Whisper not found. Subtitles will be empty!")
@@ -643,18 +661,33 @@ def job():
         if m_files:
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
+            
+            # ADVANCED BROADCAST MIXING:
+            # [0:v] Apply dark wash and burn ASS subtitles
+            # [1:a] Split Voiceover track into Main Mix [v_mix] and Sidechain Trigger [v_sc]
+            # [2:a] Pre-level Background Music [bg_pre]
+            # sidechaincompress: Voiceover triggers heavy ducking on the BGM track [bg_duck]
+            # amix: Combine ducked BGM and Voiceover. Post-volume boost -> True Peak Limiter
             filter_complex = (
                 "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
-                "[1:a]volume=3.0[a1];[2:a]volume=0.05[a2];[a1][a2]amix=inputs=2:duration=first[am];[am]volume=2.0[a]"
+                "[1:a]asplit=2[v_mix][v_sc];"
+                "[2:a]volume=0.2[bg_pre];"
+                "[bg_pre][v_sc]sidechaincompress=threshold=-20dB:ratio=5:attack=10:release=300[bg_duck];"
+                "[v_mix][bg_duck]amix=inputs=2:duration=first:dropout_transition=2[mixed];"
+                "[mixed]volume=2.0,alimiter=limit=-1.5dB[a]"
             )
             map_args = ["-map", "[v]", "-map", "[a]"]
         else:
-            filter_complex = "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];[1:a]volume=2.5[a]"
+            filter_complex = (
+                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
+                "[1:a]alimiter=limit=-1.5dB[a]"
+            )
             map_args = ["-map", "[v]", "-map", "[a]"]
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
         ffmpeg_cmd.extend(map_args)
-        ffmpeg_cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12M", "-c:a", "aac", "final.mp4"])
+        # Upgraded final audio output to high quality AAC 256k
+        ffmpeg_cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12M", "-c:a", "aac", "-b:a", "256k", "final.mp4"])
         
         subprocess.run(ffmpeg_cmd, check=True)
 
