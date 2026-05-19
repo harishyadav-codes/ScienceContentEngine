@@ -34,6 +34,7 @@ from google.auth.transport.requests import Request
 from googleapiclient.http import MediaFileUpload
 
 GEMINI_KEY = os.getenv("GEMINI_KEY")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 PEXELS_KEY = os.getenv("PEXELS_KEY")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY") 
 INSTA_USER = os.getenv("INSTA_USER")
@@ -71,7 +72,7 @@ def check_daily_limit():
                 if saved.get("date") == today: usage = saved
         except: pass
     if usage["calls"] >= MAX_DAILY_CALLS:
-        print(f"🚨 Daily Gemini limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
+        print(f"🚨 Daily API limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
         sys.exit(0)
     usage["calls"] += 1
     with open(USAGE_FILE, "w") as f: json.dump(usage, f)
@@ -107,6 +108,34 @@ def ask_gemini_with_retry(prompt_text):
     check_daily_limit()
     wait_for_rate_limit()
     
+    # Try GitHub Models First
+    if GITHUB_TOKEN:
+        github_url = "https://models.inference.ai.azure.com/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {GITHUB_TOKEN}"
+        }
+        github_payload = {
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "user", "content": prompt_text}
+            ],
+            "temperature": 0.7
+        }
+        
+        for attempt in range(2):
+            try:
+                res = session.post(github_url, headers=headers, json=github_payload, timeout=45)
+                if res.status_code == 200:
+                    data = res.json()
+                    if 'choices' in data and len(data['choices']) > 0:
+                        return data['choices'][0]['message']['content'].strip()
+            except Exception as e:
+                pass
+            time.sleep(5)
+        print("⚠️ GitHub Models API failed or timed out. Falling back to Gemini...")
+
+    # Fallback to Gemini API
     models_to_try = ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-1.5-flash"]
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
@@ -190,22 +219,24 @@ Return ONLY VALID JSON:
     # =================================================================
     # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing - GenZ Optimized)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing & Retention)...")
+    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing, Retention & TTS Prosody)...")
     script_prompt = f"""Write a fast-paced, high-retention 60-second YouTube Shorts script tailored for a GenZ audience based on this:
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT GEN-Z RETENTION RULES:
-1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Everything you know about X is a lie" or a crazy question).
-2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
-3. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
-4. End with a loopable or thought-provoking statement.
-5. No cringey slang. Just pure, fast-paced curiosity.
-6. No visual instructions, no titles. ONLY the spoken words.
+STRICT GEN-Z RETENTION & TTS PROSODY RULES:
+1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Wait... everything you know about X is a lie?!").
+2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-8 words per sentence.
+3. ENFORCE EXPRESSIVE NARRATION: Use conversational fillers ("Wait...", "Look...", "Boom.", "Crazy, right?!") to make it sound natural and unscripted.
+4. AGGRESSIVE PUNCTUATION FOR TTS: You MUST manipulate the text-to-speech engine using punctuation. Use ellipses ("...") for dramatic pauses. Use multiple exclamation marks ("!!!") for hype. Use question marks followed by exclamation marks ("?!") to force a pitch raise.
+5. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
+6. End with a loopable or thought-provoking statement.
+7. No cringey slang. Just pure, fast-paced curiosity.
+8. No visual instructions, no titles. ONLY the spoken words.
 
-Return ONLY A VALID JSON ARRAY of strings:
-["Hook sentence here.", "Punchy context.", "Mind blowing twist."]"""
+Return ONLY A VALID JSON ARRAY of strings. Example format:
+["Wait...", "Everything you know about space?!", "It's completely wrong!!!", "Look...", "Time actually stops..."]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
