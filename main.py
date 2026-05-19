@@ -533,13 +533,20 @@ def process_clip_ffmpeg(p_data):
         cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     elif m_type == "img":
         frames = int(dur * 30)
-        kb_filter = f"{scale_filter},zoompan=z='min(zoom+0.0015,1.15)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30"
+        # ARRAY OF 4 ADVANCED CINEMATIC IMAGE KINETICS
+        zoompans = [
+            f"zoompan=z='min(zoom+0.002,1.2)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Center Zoom In
+            f"zoompan=z='if(lte(zoom,1.0),1.2,max(1.001,zoom-0.002))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Center Zoom Out
+            f"zoompan=z='1.2':x='px+2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Pan Left to Right
+            f"zoompan=z='1.2':x='if(eq(in,1),iw*0.2,px-2)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # Slow Pan Right to Left
+        ]
+        kb_filter = f"{scale_filter},{random.choice(zoompans)}"
         cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
     else:
         cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
 
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return out_file
+    return out_file, dur
 
 def upload_to_youtube(video_file, data):
     if not os.path.exists("youtube_token.json"): return
@@ -625,10 +632,15 @@ def job():
                 
             curr_idx += num_w
             
+            # Add xfade transition overlap time so Whisper timestamps do NOT drift
+            transition_dur = 0.3
+            is_last = (i == len(media_results) - 1)
+            actual_dur = dur + (transition_dur if not is_last else 0.0)
+            
             if res is None or res[0] == "color": 
-                clip_params.append((i, "color", None, dur))
+                clip_params.append((i, "color", None, actual_dur))
             else: 
-                clip_params.append((i, res[0], res[1], dur))
+                clip_params.append((i, res[0], res[1], actual_dur))
 
         print("DEBUG: Processing & Standardizing Video Clips (FFmpeg)...")
         processed_files = [None] * len(clip_params)
@@ -639,12 +651,33 @@ def job():
         processed_files = [c for c in processed_files if c is not None]
         if not processed_files: raise Exception("Pipeline failed. No valid clips.")
 
-        print("DEBUG: Concatenating Base Video...")
-        with open("concat.txt", "w") as f:
-            for pf in processed_files:
-                f.write(f"file '{pf}'\n")
+        print("DEBUG: Applying Dynamic xfade Transitions (FFmpeg)...")
+        if len(processed_files) > 1:
+            inputs = []
+            for pf, _ in processed_files:
+                inputs.extend(["-i", pf])
 
-        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            transitions = ["fade", "smoothleft", "smoothright", "slideup", "slidedown"]
+            filter_complex = ""
+            offset = max(0.0, processed_files[0][1] - 0.3)
+            
+            t_type = random.choice(transitions)
+            filter_complex += f"[0:v][1:v]xfade=transition={t_type}:duration=0.3:offset={offset:.3f}[v1];"
+            current_v = "[v1]"
+
+            for i in range(2, len(processed_files)):
+                offset += max(0.0, processed_files[i-1][1] - 0.3)
+                next_v = f"[v{i}]" if i < len(processed_files) - 1 else "[v_out]"
+                t_type = random.choice(transitions)
+                filter_complex += f"{current_v}[{i:d}:v]xfade=transition={t_type}:duration=0.3:offset={offset:.3f}{next_v};"
+                current_v = next_v
+
+            out_map = current_v if len(processed_files) > 2 else "[v1]"
+
+            cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_complex, "-map", out_map, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "bg_video.mp4"]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         print("📝 Generating Native ASS Subtitles...")
         create_ass_subtitles(word_timestamps, "subs.ass")
