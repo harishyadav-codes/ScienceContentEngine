@@ -129,24 +129,36 @@ def process_clip_ffmpeg(p_data):
     i, m_type, filename, dur = p_data
     out_file = f"processed_{i}.mp4"
     
+    # 1. Base Resolution Scale (Fills screen without distortion)
     scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
+    
+    # 2. Global "Smartphone Pop" Grade & Vignette
+    # 15% Contrast Boost, 20% Saturation Boost, Dark Edges for Subtitle Focus
+    grade_filter = "eq=contrast=1.15:saturation=1.2,vignette=PI/4"
 
     if m_type == "color":
-        lavfi_bg = "testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5"
+        lavfi_bg = f"testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5,{grade_filter}"
         cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    
     elif m_type == "img":
         frames = int(dur * 30)
-        # ARRAY OF 4 ADVANCED CINEMATIC IMAGE KINETICS
+        # 3. ARRAY OF 5 AGGRESSIVE IMAGE KINETICS
         zoompans = [
-            f"zoompan=z='min(zoom+0.002,1.2)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Center Zoom In
-            f"zoompan=z='if(lte(zoom,1.0),1.2,max(1.001,zoom-0.002))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Center Zoom Out
-            f"zoompan=z='1.2':x='px+2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Slow Pan Left to Right
-            f"zoompan=z='1.2':x='if(eq(in,1),iw*0.2,px-2)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # Slow Pan Right to Left
+            f"zoompan=z='min(zoom+0.005,1.5)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Push-In
+            f"zoompan=z='if(eq(in,1),1.5,max(1.001,zoom-0.005))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Pull-Out
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/d)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Left -> Right
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/d)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Right -> Left
+            f"zoompan=z='if(lt(in,10),min(zoom+0.05,1.5),zoom)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # The Snap Zoom (1 to 1.5 in ~10 frames)
         ]
-        kb_filter = f"{scale_filter},{random.choice(zoompans)}"
+        kb_filter = f"{scale_filter},{random.choice(zoompans)},{grade_filter}"
         cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    
     else:
-        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", scale_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        # 4. "Never Static" Video Kinetics 
+        # Using d=1 for proper video frame-by-frame zoompan rendering + continuous push-in to 1.15x
+        vid_kinetic = "zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
+        vid_filter = f"{scale_filter},{vid_kinetic},{grade_filter}"
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", vid_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
 
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return out_file, dur
