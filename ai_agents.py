@@ -175,31 +175,35 @@ Return ONLY VALID JSON:
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (Narrative & Pacing - GenZ Optimized)
+    # AGENT 2: THE SCRIPTWRITER (Elite Retention & TTS Prosody)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (GenZ Pacing, Retention & TTS Prosody)...")
-    script_prompt = f"""Write a fast-paced, high-retention 60-second YouTube Shorts script tailored for a GenZ audience based on this:
+    print("✍️ API CALL 2/4: The Scriptwriter (Elite Pacing & Viral Loop)...")
+    script_prompt = f"""You are an elite, top-1% YouTube Shorts scriptwriter (think MrBeast or VSauce pacing). Your goal is absolute maximum retention.
+Transform this topic into a viral 60-second script tailored for a highly distractible Gen-Z audience.
+
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT GEN-Z RETENTION & TTS PROSODY RULES:
-1. Sentence 1 MUST be a massive pattern-interrupt hook (e.g., "Wait... everything you know about X is a lie?!").
-2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-8 words per sentence.
-3. ENFORCE EXPRESSIVE NARRATION: Use conversational fillers ("Wait...", "Look...", "Boom.", "Crazy, right?!") to make it sound natural and unscripted.
-4. AGGRESSIVE PUNCTUATION FOR TTS: You MUST manipulate the text-to-speech engine using punctuation. Use ellipses ("...") for dramatic pauses. Use multiple exclamation marks ("!!!") for hype. Use question marks followed by exclamation marks ("?!") to force a pitch raise.
-5. Build rapid tension. No fluff, no boring intros. Keep the energy extremely high.
-6. End with a loopable or thought-provoking statement.
-7. No cringey slang. Just pure, fast-paced curiosity.
-8. No visual instructions, no titles. ONLY the spoken words.
+STRICT VIRALITY & TTS PROSODY RULES:
+1. THE HOOK (0-3s): BAN cliché hooks like "Everything you know is a lie." Start immediately with a visceral, high-stakes statement, a bizarre fact, or an impossible scenario.
+2. ROLLERCOASTER PACING: Do NOT write only 4-word sentences. That sounds like a robot. Mix rapid 2-3 word punchlines with 8-12 word flowing explanations to create a dynamic, human rhythm.
+3. THE ESCALATION: Introduce a twist immediately. Use bridging phrases to build rapid tension (e.g., "But here's the crazy part...", "It actually gets weirder...").
+4. EXPRESSIVE NARRATION (TTS HACKS): Manipulate the AI voice using typography:
+   - ALL CAPS for heavy emphasis on crucial words (e.g., "This changes EVERYTHING.").
+   - Ellipses ("...") for dramatic, suspenseful pauses.
+   - Question marks followed by exclamation marks ("?!") to force a sharp pitch raise.
+   - Use natural breath/fillers sparingly and strategically ("Wait...", "Okay, so...").
+5. THE PERFECT LOOP: The final sentence MUST end in a way that grammatically and logically flows seamlessly back into the first word of your hook.
+6. TONE: No cringey Gen-Z slang. Just pure, fast-paced, breathless fascination. No visual instructions. ONLY output the spoken words.
 
-Return ONLY A VALID JSON ARRAY of strings. Example format:
-["Wait...", "Everything you know about space?!", "It's completely wrong!!!", "Look...", "Time actually stops..."]"""
+Return ONLY A VALID JSON ARRAY of strings, where each string is a distinct pacing beat.
+Example Format:
+["Wait...", "This tiny jellyfish is biologically immortal.", "Meaning?!", "It can LITERALLY age backwards...", "But there is a terrifying catch..."]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
     script_text_full = " ".join(script_array)
-
     # =================================================================
     # AGENT 3: THE VISUAL DIRECTOR (Cinematic Documentary Framing)
     # =================================================================
