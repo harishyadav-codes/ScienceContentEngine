@@ -1,4 +1,4 @@
-
+from config import *
 # Semantic Matching Imports
 try:
     from sentence_transformers import SentenceTransformer, util
