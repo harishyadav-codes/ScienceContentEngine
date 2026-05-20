@@ -1,11 +1,3 @@
-# PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
-import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
-import concurrent.futures, subprocess
-from datetime import datetime
-from io import BytesIO
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-import edge_tts
 
 # Semantic Matching Imports
 try:
@@ -33,28 +25,7 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.http import MediaFileUpload
 
-GEMINI_KEY = os.getenv("GEMINI_KEY")
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-PEXELS_KEY = os.getenv("PEXELS_KEY")
-PIXABAY_KEY = os.getenv("PIXABAY_KEY") 
-INSTA_USER = os.getenv("INSTA_USER")
-INSTA_PASS = os.getenv("INSTA_PASS")
-FONT_FILE = "THEBOLDFONT-FREEVERSION.ttf" 
-
-SCIENCE_FEEDS = [
-    "https://www.quantamagazine.org/feed/",
-    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-    "https://phys.org/rss-feed/",
-    "https://bigthink.com/feed/",
-    "https://www.sciencealert.com/feed",
-    "https://www.iflscience.com/rss"
-]
-
 LAST_CALL_TIME = 0
-MAX_DAILY_CALLS = 200
-USAGE_FILE = "usage.json"
-MIN_SEMANTIC_SCORE = 0.25 
-
 MEDIA_LOCK = threading.Lock()
 USED_MEDIA_URLS = set()
 
@@ -172,8 +143,6 @@ def extract_safe_json(raw_text):
             try: return json.loads(match.group(1))
             except: pass
     return None
-
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "youtube_title": "Black Holes Explained! #shorts", "youtube_tags": ["science"], "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
 
 def fetch_feed_task(url):
     try: 
