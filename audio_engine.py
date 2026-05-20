@@ -27,7 +27,7 @@ async def generate_perfect_sync_audio(text):
         # The viral mastering chain: Tempo up -> Kill silences -> EQ for smartphones -> Brickwall compress -> Limit
         audio_filter_chain = (
             f"atempo={speed_factor},"
-            "silenceremove=stop_periods=-1:stop_duration=0.15:stop_threshold=-35dB,"
+            "silenceremove=stop_periods=-1:stop_duration=0.3:stop_threshold=-50dB,"
             "highpass=f=80,"
             "equalizer=f=150:width_type=o:width=1.5:g=4,"
             "equalizer=f=4000:width_type=o:width=2:g=5,"
