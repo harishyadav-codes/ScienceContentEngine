@@ -12,8 +12,10 @@ except ImportError:
     WHISPER_AVAILABLE = False
 
 async def generate_perfect_sync_audio(text):
-    VOICE_NAME = "en-US-GuyNeural" 
-    speed_factor = 1.15
+    # Christopher is punchy, articulate, and responds incredibly well to heavy compression
+    VOICE_NAME = "en-US-ChristopherNeural" 
+    # Hyper-energetic pacing optimized for TikTok/Shorts retention
+    speed_factor = 1.20 
     
     try:
         print("🎙️ Synthesizing Voiceover...")
@@ -22,13 +24,15 @@ async def generate_perfect_sync_audio(text):
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
         
+        # The viral mastering chain: Tempo up -> Kill silences -> EQ for smartphones -> Brickwall compress -> Limit
         audio_filter_chain = (
             f"atempo={speed_factor},"
+            "silenceremove=stop_periods=-1:stop_duration=0.15:stop_threshold=-35dB,"
             "highpass=f=80,"
-            "equalizer=f=200:width_type=o:width=2:g=2,"
-            "equalizer=f=3000:width_type=o:width=2:g=2,"
-            "treble=g=-2,"
-            "acompressor=threshold=-18dB:ratio=4:attack=5:release=50:makeup=3.5,"
+            "equalizer=f=150:width_type=o:width=1.5:g=4,"
+            "equalizer=f=4000:width_type=o:width=2:g=5,"
+            "equalizer=f=8000:width_type=o:width=2:g=3,"
+            "acompressor=threshold=-24dB:ratio=8:attack=5:release=40:makeup=8,"
             "alimiter=limit=-1dB"
         )
         
@@ -43,6 +47,7 @@ async def generate_perfect_sync_audio(text):
         print("🧠 Running Faster-Whisper Acoustic Alignment...")
         word_timestamps = []
         
+        # Whisper runs on the final gapless file, guaranteeing perfect visual sync
         if WHISPER_AVAILABLE:
             whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
             segments, _ = whisper_model.transcribe("voice.mp3", word_timestamps=True)
