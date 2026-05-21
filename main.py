@@ -146,8 +146,8 @@ def process_clip_ffmpeg(p_data):
         zoompans = [
             f"zoompan=z='min(zoom+0.005,1.5)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Push-In
             f"zoompan=z='if(eq(in,1),1.5,max(1.001,zoom-0.005))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Pull-Out
-            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/d)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Left -> Right
-            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/d)':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Right -> Left
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Left -> Right
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Right -> Left
             f"zoompan=z='if(lt(in,10),min(zoom+0.05,1.5),zoom)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # The Snap Zoom (1 to 1.5 in ~10 frames)
         ]
         kb_filter = f"{scale_filter},{random.choice(zoompans)},{grade_filter}"
@@ -160,8 +160,7 @@ def process_clip_ffmpeg(p_data):
         vid_filter = f"{scale_filter},{vid_kinetic},{grade_filter}"
         cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", vid_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
 
-    # ADDED check=True to prevent silent failures hiding upstream bugs
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return out_file, dur
 
 def job():
@@ -264,16 +263,10 @@ def job():
 
             out_map = current_v if len(processed_files) > 2 else "[v1]"
 
-            # FIX: Strip the trailing semicolon. This was preventing 'bg_video.mp4' from rendering.
-            filter_complex = filter_complex.rstrip(';')
-
             cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_complex, "-map", out_map, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "bg_video.mp4"]
-            
-            # ADDED check=True
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            # ADDED check=True
-            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         print("📝 Generating Native ASS Subtitles...")
         create_ass_subtitles(word_timestamps, "subs.ass")
