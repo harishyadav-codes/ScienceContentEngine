@@ -1,8 +1,8 @@
 import os
 import re
 import subprocess
-import soundfile as sf
 import numpy as np
+import soundfile as sf
 from kokoro import KPipeline
 
 # Whisper Sync Imports
@@ -13,39 +13,39 @@ except ImportError:
     print("⚠️ 'faster-whisper' not found. Subtitles will fail. Please update requirements.txt.")
     WHISPER_AVAILABLE = False
 
-def generate_perfect_sync_audio(text):
-    # Top-tier Gen-Z optimized Kokoro voice (e.g., am_michael, af_heart, af_bella)
-    VOICE_NAME = "am_michael" 
-    # High-energy pacing for algorithmic retention
+async def generate_perfect_sync_audio(text):
+    # am_fenrir provides a highly dynamic, authoritative tone ideal for viral facts
+    VOICE_NAME = "am_fenrir" 
+    # Hyper-energetic pacing optimized natively within Kokoro
     speed_factor = 1.15 
     
     try:
         print("🎙️ Synthesizing Voiceover with Kokoro TTS...")
         
-        # Initialize the American English pipeline
+        # Initialize Kokoro Pipeline
         pipeline = KPipeline(lang_code='a')
         
-        # Generate audio chunks (Kokoro processes text in segments)
-        audio_chunks = []
-        generator = pipeline(text, voice=VOICE_NAME, speed=speed_factor, split_pattern=r'\n+')
+        # Generate audio chunks
+        generator = pipeline(
+            text, voice=VOICE_NAME, speed=speed_factor, split_pattern=r'\n+'
+        )
         
+        audio_chunks = []
         for i, (gs, ps, audio) in enumerate(generator):
             if audio is not None:
                 audio_chunks.append(audio)
                 
         if not audio_chunks:
-            raise ValueError("Kokoro pipeline yielded no audio data.")
+            raise ValueError("Kokoro TTS generated no audio data.")
             
-        # Concatenate all generated numpy arrays into a single pristine audio track
+        # Aggregate the raw chunks and save as a high-quality WAV
         final_audio = np.concatenate(audio_chunks)
-        
-        # Save as high-quality WAV at 24kHz (Kokoro's native sample rate)
         sf.write("voice_raw.wav", final_audio, 24000)
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
         
         # The viral mastering chain: EQ for smartphones -> Brickwall compress -> Limit
-        # (Silenceremove and atempo stripped to preserve Kokoro's superior natural pacing)
+        # (atempo and silenceremove stripped as Kokoro handles pacing natively)
         audio_filter_chain = (
             "highpass=f=80,"
             "equalizer=f=150:width_type=o:width=1.5:g=4,"
@@ -66,7 +66,7 @@ def generate_perfect_sync_audio(text):
         print("🧠 Running Faster-Whisper Acoustic Alignment...")
         word_timestamps = []
         
-        # Whisper runs on the final mastered MP3, guaranteeing perfect visual sync to the processed audio
+        # Whisper runs on the final gapless file, guaranteeing perfect visual sync
         if WHISPER_AVAILABLE:
             whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
             segments, _ = whisper_model.transcribe("voice.mp3", word_timestamps=True)
