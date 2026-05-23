@@ -158,67 +158,68 @@ def generate_unified_content(posted_links):
     # =================================================================
     # AGENT 1: THE ANALYST (Selection & Angle)
     # =================================================================
-    print("🧠 API CALL 1/4: The Analyst (Topic & Angle)...")
-    selection_prompt = f"You are a viral YouTube Shorts data analyst. \n{viral_context}\n\nReview these recent science articles:\n"
+    print("🧠 API CALL 1/4: The Analyst (Hunting Top 0.1% Angle)...")
+    selection_prompt = f"""You are a Lead YouTube Shorts Producer hunting for top 0.1% viral content. 
+{viral_context}
+
+Review these recent science articles:
+"""
     for i, c in enumerate(candidates): selection_prompt += f"[{i}] {c['title']} - {c['summary'][:150]}...\n"
     selection_prompt += """
-TASK: Select the ONE topic with the absolute highest viral potential. If YouTube growth data was provided, you MUST pick an article that matches the themes of those past viral videos. Find a crazy 'Viral Angle' (curiosity gap, pattern interrupt, or shock value).
+TASK: Select the ONE topic with the absolute highest viral potential. DO NOT pick boring textbook definitions. Look for the most bizarre, visually striking, counter-intuitive, or slightly terrifying scientific angles. Find a crazy 'Viral Angle'.
 Return ONLY VALID JSON:
-{"index": 0, "viral_angle": "Start by proving a common belief wrong, then explain..."}"""
+{"index": 0, "viral_angle": "Start by describing the terrifying scale of..."}"""
 
     agent_1_out = extract_safe_json(ask_gemini_with_retry(selection_prompt))
     if not agent_1_out or 'index' not in agent_1_out: return candidates[0], FALLBACK_SCRIPT
     
     idx = min(max(int(agent_1_out['index']), 0), len(candidates) - 1)
     selected_article = candidates[idx]
-    angle = agent_1_out.get('viral_angle', 'Make it mind-blowing.')
+    angle = agent_1_out.get('viral_angle', 'Highlight the bizarre nature of the phenomenon.')
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (Elite Retention & TTS Prosody)
+    # AGENT 2: THE SCRIPTWRITER (Authoritative Pacing & Kokoro Splitting)
     # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (Elite Pacing & Viral Loop)...")
-    script_prompt = f"""You are an elite, top-1% YouTube Shorts scriptwriter (think MrBeast or VSauce pacing). Your goal is absolute maximum retention.
-Transform this topic into a viral 60-second script tailored for a highly distractible Gen-Z audience.
+    print("✍️ API CALL 2/4: The Scriptwriter (Kokoro TTS Rhythmic Chunking)...")
+    script_prompt = f"""You are an elite YouTube Shorts scriptwriter writing for an intense, authoritative, cinematic narrator (think Christopher Nolan movie trailers or high-end documentary).
+Your goal is absolute maximum retention. Transform this topic into a viral 60-second script tailored for a highly distractible audience.
 
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT VIRALITY & TTS PROSODY RULES:
-1. THE HOOK (0-3s): BAN cliché hooks like "Everything you know is a lie." Start immediately with a visceral, high-stakes statement, a bizarre fact, or an impossible scenario.
-2. ROLLERCOASTER PACING: Do NOT write only 4-word sentences. That sounds like a robot. Mix rapid 2-3 word punchlines with 8-12 word flowing explanations to create a dynamic, human rhythm.
-3. THE ESCALATION: Introduce a twist immediately. Use bridging phrases to build rapid tension (e.g., "But here's the crazy part...", "It actually gets weirder...").
-4. EXPRESSIVE NARRATION (TTS HACKS): Manipulate the AI voice using typography:
-   - ALL CAPS for heavy emphasis on crucial words (e.g., "This changes EVERYTHING.").
-   - Ellipses ("...") for dramatic, suspenseful pauses.
-   - Question marks followed by exclamation marks ("?!") to force a sharp pitch raise.
-   - Use natural breath/fillers sparingly and strategically ("Wait...", "Okay, so...").
-5. THE PERFECT LOOP: The final sentence MUST end in a way that grammatically and logically flows seamlessly back into the first word of your hook.
-6. TONE: No cringey Gen-Z slang. Just pure, fast-paced, breathless fascination. No visual instructions. ONLY output the spoken words.
+STRICT PROSODY & SCRIPT RULES:
+1. THE HOOK (0-3s): BAN cliché hooks like "Everything you know is a lie." Start IMMEDIATELY with the highest-stakes visual statement, a terrifying scenario, or an impossible physical action (e.g., "If you drop a feather into a black hole...").
+2. NO TTS PUNCTUATION HACKS: Do not use excessive exclamation marks or question marks to manipulate the AI. Rely entirely on visceral, powerful vocabulary and sentence structure. The AI narrator derives intensity from words, not punctuation.
+3. RHYTHMIC CHUNKING (CRITICAL): You must output an array of strings. EACH string represents a single audio chunk/breath for the AI narrator. You MUST mix rapid, punchy chunks (2-3 words) with flowing, explanatory chunks (10-12 words) to create a human-like rhythm and dynamic pacing.
+4. THE PERFECT LOOP: The final chunk MUST be grammatically and conceptually designed to flow seamlessly back into the very first word of the script.
+5. STRICT LENGTH: The total script MUST be exactly 130-150 words to fit perfectly within 60 seconds at a 1.15x narration speed. DO NOT exceed 150 words.
 
-Return ONLY A VALID JSON ARRAY of strings, where each string is a distinct pacing beat.
+Return ONLY A VALID JSON ARRAY of strings. No visual instructions. ONLY output the spoken words.
 Example Format:
-["Wait...", "This tiny jellyfish is biologically immortal.", "Meaning?!", "It can LITERALLY age backwards...", "But there is a terrifying catch..."]"""
+["The deepest part of the ocean", "isn't empty.", "In fact,", "it's hiding a creature that can literally age backwards.", "It begins as a tiny polyp...", "but when threatened by predators or starvation,", "it absorbs its own cells", "restarting its life cycle completely.", "Which means if you sink to the ocean floor", "you might just find"]"""
 
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
-    script_text_full = " ".join(script_array)
+    
+    # CRITICAL: Join with double newlines so audio_engine.py Kokoro regex r'\n+' splits it perfectly.
+    script_text_full = "\n\n".join(script_array)
+
     # =================================================================
-    # AGENT 3: THE VISUAL DIRECTOR (Cinematic Documentary Framing)
+    # AGENT 3: THE VISUAL DIRECTOR (Aggressive Cinematic Framing)
     # =================================================================
-    print("🎬 API CALL 3/4: The Visual Director (Documentary Framing)...")
-    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map visual prompts to these script scenes.
+    print("🎬 API CALL 3/4: The Visual Director (Aggressive B-Roll Prompts)...")
+    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map highly aggressive, cinematic B-roll prompts to these script scenes.
 {json.dumps(script_array)}
 
 RULES FOR IMAGE PROMPTS:
-1. NO GENERIC WALLPAPER: Focus on high-end, cinematic, Christopher Nolan-esque lighting, Oppenheimer-style physical effects, and ultra-realistic textures. 
+1. NO GENERIC WALLPAPER: Focus on high-end, cinematic, intense lighting, physical effects, and ultra-realistic textures. 
 2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles:
-   - "Cross-section cutaway view:" 
-   - "Extreme macro photography:" 
-   - "Scale comparison:" 
-   - "Process visualization:" 
-   - "Environmental documentary shot:" 
+   - "Micro-photography:" 
+   - "Cosmic scale:" 
+   - "Surreal simulation:" 
+   - "Hyper-realistic anatomical:" 
 3. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting/style details].
 4. "search_query" should be a simple B-roll keyword (e.g., "dark space clouds 4k").
 
@@ -232,10 +233,11 @@ Return ONLY VALID JSON mapping each scene exactly:
     # AGENT 4: THE PACKAGER (Metadata)
     # =================================================================
     print("📦 API CALL 4/4: The Packager (SEO & Metadata)...")
-    packager_prompt = f"""Generate viral metadata for this script:
+    packager_prompt = f"""Generate viral metadata for this highly engaging science script:
 {script_text_full}
+
 Return ONLY VALID JSON:
-{{"caption": "Viral hook here 🤯 #shorts", "youtube_title": "Mind Blowing Fact! #shorts", "youtube_tags": ["science", "space"]}}"""
+{{"caption": "Viral hook here 🤯 #shorts", "youtube_title": "Visceral Title Here! #shorts", "youtube_tags": ["science", "physics"]}}"""
 
     agent_4_out = extract_safe_json(ask_gemini_with_retry(packager_prompt))
     if not agent_4_out: agent_4_out = {"caption": "#science", "youtube_title": "Fact #shorts", "youtube_tags": ["science"]}
@@ -243,4 +245,8 @@ Return ONLY VALID JSON:
     # MERGE DATA
     final_data = agent_3_out
     final_data.update(agent_4_out)
+    
+    # Injecting perfectly chunked script for downstream audio engines
+    final_data['script_text_full'] = script_text_full
+    
     return selected_article, final_data
