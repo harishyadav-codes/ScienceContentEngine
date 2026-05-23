@@ -188,19 +188,32 @@ TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT SCRIPTWRITING RULES:
-1. GRAMMATICAL PERFECTION: Your script MUST make perfect grammatical sense. It must flow logically from one sentence to the next. Do not output disjointed fragments or caveman-speak. 
-2. THE HOOK: Start with a visceral, high-stakes statement. 
-3. THE ESCALATION: Build tension logically. Explain the science clearly but dramatically.
-4. THE PERFECT LOOP: The final sentence MUST end in a way that grammatically flows seamlessly back into the first word of the hook.
+STRICT SCRIPTWRITING DIRECTIVES:
 
-TTS CHUNKING FORMAT:
-To control the AI voice pacing, you must output your script as a JSON array of strings. 
-Break your perfectly written, coherent script into chunks. 
-Example of a COHERENT chunked script:
-["Wait...", "This tiny jellyfish is biologically immortal.", "Which means...", "It can literally age backwards.", "But there is a terrifying catch..."]
+1. COHERENCE FIRST (NO GIBBERISH): Before you format anything, you must mentally write a single, continuous, flawlessly grammatical script. The narrative MUST flow logically from one sentence to the next. Ban "caveman speak," fragmented clauses, and disconnected thoughts. 
+2. THE VIRAL FRAMEWORK:
+   - The Hook: Start immediately with a visceral, high-stakes statement or an impossible physical action.
+   - The Escalation: Build curiosity logically. Explain the underlying science using powerful, authoritative vocabulary.
+   - The Perfect Loop: The final sentence MUST end in a way that grammatically and conceptually flows seamlessly back into the very first word of your hook.
+3. RHYTHMIC CHUNKING (TTS FORMAT): Write your fluent, captivating script first, then slice that perfect script into a JSON array of strings to simulate natural breathing and pacing for an AI voiceover. Mix short 2-3 word punchlines with flowing 8-12 word explanatory phrases. 
 
-Return ONLY A VALID JSON ARRAY. No other text."""
+Example of a FLAWLESS, perfectly grammatical chunked script:
+[
+  "If you drop a feather into a black hole...", 
+  "It doesn't just burn up.", 
+  "Instead, the laws of physics...", 
+  "Completely shatter.", 
+  "Because at the event horizon,", 
+  "time itself stretches into infinity.", 
+  "Which means from your perspective,", 
+  "you would be watching it fall forever.", 
+  "But for the feather,", 
+  "it crosses the threshold instantly,", 
+  "entering a realm where space and time swap places.", 
+  "And that is exactly what happens"
+]
+
+Return ONLY A VALID JSON ARRAY representing the spoken words. No extra text, no visual instructions."""
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
     
