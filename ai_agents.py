@@ -182,24 +182,25 @@ Return ONLY VALID JSON:
     # AGENT 2: THE SCRIPTWRITER (Authoritative Pacing & Kokoro Splitting)
     # =================================================================
     print("✍️ API CALL 2/4: The Scriptwriter (Kokoro TTS Rhythmic Chunking)...")
-    script_prompt = f"""You are an elite YouTube Shorts scriptwriter writing for an intense, authoritative, cinematic narrator (think Christopher Nolan movie trailers or high-end documentary).
-Your goal is absolute maximum retention. Transform this topic into a viral 60-second script tailored for a highly distractible audience.
+    script_prompt = f"""You are an elite, top-1% YouTube Shorts scriptwriter (think VSauce or Zack D. Films). 
 
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT PROSODY & SCRIPT RULES:
-1. THE HOOK (0-3s): BAN cliché hooks like "Everything you know is a lie." Start IMMEDIATELY with the highest-stakes visual statement, a terrifying scenario, or an impossible physical action (e.g., "If you drop a feather into a black hole...").
-2. NO TTS PUNCTUATION HACKS: Do not use excessive exclamation marks or question marks to manipulate the AI. Rely entirely on visceral, powerful vocabulary and sentence structure. The AI narrator derives intensity from words, not punctuation.
-3. RHYTHMIC CHUNKING (CRITICAL): You must output an array of strings. EACH string represents a single audio chunk/breath for the AI narrator. You MUST mix rapid, punchy chunks (2-3 words) with flowing, explanatory chunks (10-12 words) to create a human-like rhythm and dynamic pacing.
-4. THE PERFECT LOOP: The final chunk MUST be grammatically and conceptually designed to flow seamlessly back into the very first word of the script.
-5. STRICT LENGTH: The total script MUST be exactly 130-150 words to fit perfectly within 60 seconds at a 1.15x narration speed. DO NOT exceed 150 words.
+STRICT SCRIPTWRITING RULES:
+1. GRAMMATICAL PERFECTION: Your script MUST make perfect grammatical sense. It must flow logically from one sentence to the next. Do not output disjointed fragments or caveman-speak. 
+2. THE HOOK: Start with a visceral, high-stakes statement. 
+3. THE ESCALATION: Build tension logically. Explain the science clearly but dramatically.
+4. THE PERFECT LOOP: The final sentence MUST end in a way that grammatically flows seamlessly back into the first word of the hook.
 
-Return ONLY A VALID JSON ARRAY of strings. No visual instructions. ONLY output the spoken words.
-Example Format:
-["The deepest part of the ocean", "isn't empty.", "In fact,", "it's hiding a creature that can literally age backwards.", "It begins as a tiny polyp...", "but when threatened by predators or starvation,", "it absorbs its own cells", "restarting its life cycle completely.", "Which means if you sink to the ocean floor", "you might just find"]"""
+TTS CHUNKING FORMAT:
+To control the AI voice pacing, you must output your script as a JSON array of strings. 
+Break your perfectly written, coherent script into chunks. 
+Example of a COHERENT chunked script:
+["Wait...", "This tiny jellyfish is biologically immortal.", "Which means...", "It can literally age backwards.", "But there is a terrifying catch..."]
 
+Return ONLY A VALID JSON ARRAY. No other text."""
     script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
     if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
     
