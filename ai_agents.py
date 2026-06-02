@@ -1,266 +1,265 @@
-import os
-import sys
-import time
-import json
-import re
-import random
-import requests
-import feedparser
-import concurrent.futures
-from datetime import datetime
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
+def generate_unified_content(posted_links) -> tuple:
+    """
+    Execute the full 4-agent LLM pipeline.
 
-from config import *
+    Returns
+    ───────
+    (selected_article: dict, data: dict)
 
-LAST_CALL_TIME = 0
+    ``data`` always contains: scenes, caption, youtube_title,
+    youtube_tags, script_text_full.
 
-session = requests.Session()
-retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
-session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
+    Falls back to FALLBACK_SCRIPT on any unrecoverable agent failure.
+    """
 
-def check_daily_limit():
-    today = datetime.now().strftime("%Y-%m-%d")
-    usage = {"date": today, "calls": 0}
-    if os.path.exists(USAGE_FILE):
-        try:
-            with open(USAGE_FILE, "r") as f:
-                saved = json.load(f)
-                if saved.get("date") == today: usage = saved
-        except: pass
-    if usage["calls"] >= MAX_DAILY_CALLS:
-        print(f"🚨 Daily API limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
-        sys.exit(0)
-    usage["calls"] += 1
-    with open(USAGE_FILE, "w") as f: json.dump(usage, f)
-
-def wait_for_rate_limit():
-    global LAST_CALL_TIME
-    now = time.time()
-    elapsed = now - LAST_CALL_TIME
-    if elapsed < 6.5: time.sleep(6.5 - elapsed)
-    LAST_CALL_TIME = time.time()
-
-def get_youtube_growth_analytics():
-    if not os.path.exists("youtube_token.json"): return ""
-    try:
-        creds = Credentials.from_authorized_user_file('youtube_token.json')
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            with open('youtube_token.json', 'w') as token_file: token_file.write(creds.to_json())
-        youtube = build('youtube', 'v3', credentials=creds)
-        channel_res = youtube.channels().list(mine=True, part='contentDetails').execute()
-        playlist_id = channel_res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-        pl_res = youtube.playlistItems().list(playlistId=playlist_id, part='snippet', maxResults=30).execute()
-        video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
-        if not video_ids: return ""
-        vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-        viral_topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
-        if viral_topics:
-            return f"CRITICAL GROWTH DATA - Your past viral topics include: [{', '.join(viral_topics[:5])}]. You MUST prioritize RSS feeds that conceptually align with these proven topics."
-    except: pass
-    return ""
-
-def ask_gemini_with_retry(prompt_text):
-    check_daily_limit()
-    wait_for_rate_limit()
-    
-    # Try GitHub Models First
-    if GITHUB_TOKEN:
-        github_url = "https://models.inference.ai.azure.com/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {GITHUB_TOKEN}"
-        }
-        github_payload = {
-            "model": "gpt-4o",
-            "messages": [
-                {"role": "user", "content": prompt_text}
-            ],
-            "temperature": 0.7
-        }
-        
-        for attempt in range(2):
-            try:
-                res = session.post(github_url, headers=headers, json=github_payload, timeout=45)
-                if res.status_code == 200:
-                    data = res.json()
-                    if 'choices' in data and len(data['choices']) > 0:
-                        return data['choices'][0]['message']['content'].strip()
-            except Exception as e:
-                pass
-            time.sleep(5)
-        print("⚠️ GitHub Models API failed or timed out. Falling back to Gemini...")
-
-    # Fallback to Gemini API
-    models_to_try = ["gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-1.5-flash"]
-    payload = {
-        "contents": [{"parts": [{"text": prompt_text}]}],
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"}
-        ]
-    }
-    
-    for attempt in range(2):
-        for m_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
-            try:
-                res = session.post(url, json=payload, timeout=45).json()
-                if 'error' in res:
-                    if res['error'].get('code') == 429: time.sleep(15); continue 
-                    continue
-                if 'candidates' in res and 'content' in res['candidates'][0]:
-                    return res['candidates'][0]['content']['parts'][0]['text'].strip()
-            except: pass
-        time.sleep(10)
-    return None
-
-def extract_safe_json(raw_text):
-    if not raw_text: return None
-    try:
-        clean = re.sub(r'```json\n|```\n?', '', raw_text).strip()
-        return json.loads(clean)
-    except:
-        match = re.search(r'(\{.*\}|\[.*\])', raw_text, re.DOTALL)
-        if match:
-            try: return json.loads(match.group(1))
-            except: pass
-    return None
-
-def fetch_feed_task(url):
-    try: 
-        xml_data = session.get(url, timeout=10).content
-        return feedparser.parse(xml_data).entries[:4] 
-    except: return []
-
-def generate_unified_content(posted_links):
+    # ── YouTube viral-topic context ────────────────────────────────────────
     viral_context = get_youtube_growth_analytics()
-    candidates = []
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
-        for entries in results:
+
+    # ── Multithreaded RSS ingestion ────────────────────────────────────────
+    candidates: list = []
+    seen_links: set  = set(posted_links)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for entries in pool.map(fetch_feed_task, SCIENCE_FEEDS):
             for e in entries:
-                if e.link not in posted_links:
-                    candidates.append({"title": e.title, "link": e.link, "summary": e.get('summary', '')[:400]})
-    
-    if not candidates: return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
-    
+                if e["link"] not in seen_links:
+                    seen_links.add(e["link"])
+                    candidates.append(e)
+
+    if not candidates:
+        log.warning("No fresh RSS candidates found. Using fallback script.")
+        return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
+
     random.shuffle(candidates)
     candidates = candidates[:15]
 
-    # =================================================================
-    # AGENT 1: THE ANALYST (Selection & Angle)
-    # =================================================================
-    print("🧠 API CALL 1/4: The Analyst (Hunting Top 0.1% Angle)...")
-    selection_prompt = f"""You are a Lead YouTube Shorts Producer hunting for top 0.1% viral content. 
+    # ═══════════════════════════════════════════════════════════════════════
+    #  AGENT 1 — THE ANALYST   (topic selection + viral angle definition)
+    # ═══════════════════════════════════════════════════════════════════════
+    print("🧠 API CALL 1/4: The Analyst (Hunting Top 0.1% Viral Angle)...")
+
+    feed_list = "\n".join(
+        f"[{i}] {c['title']} — {c['summary'][:160]}..."
+        for i, c in enumerate(candidates)
+    )
+
+    analyst_prompt = f"""You are a Top YouTube Shorts Producer. Identify the single most VIRAL-WORTHY science topic from this candidate list.
 {viral_context}
 
-Review these recent science articles:
-"""
-    for i, c in enumerate(candidates): selection_prompt += f"[{i}] {c['title']} - {c['summary'][:150]}...\n"
-    selection_prompt += """
-TASK: Select the ONE topic with the absolute highest viral potential. DO NOT pick boring textbook definitions. Look for the most bizarre, visually striking, counter-intuitive, or slightly terrifying scientific angles. Find a crazy 'Viral Angle'.
-Return ONLY VALID JSON:
-{"index": 0, "viral_angle": "Start by describing the terrifying scale of..."}"""
+CANDIDATE ARTICLES:
+{feed_list}
 
-    agent_1_out = extract_safe_json(ask_gemini_with_retry(selection_prompt))
-    if not agent_1_out or 'index' not in agent_1_out: return candidates[0], FALLBACK_SCRIPT
-    
-    idx = min(max(int(agent_1_out['index']), 0), len(candidates) - 1)
+SELECTION CRITERIA (ranked by importance):
+1. Counter-intuitive, terrifying, or mind-bending angle. NOT a textbook definition.
+2. Visually demonstrable — can be shown with stunning cinematic imagery.
+3. Emotionally provocative — triggers awe, existential fear, or obsessive curiosity.
+4. Broad appeal — no niche jargon; a curious 17-year-old must immediately care.
+
+TASK: Pick ONE article index. Define one specific "Viral Angle" — the single most shocking angle on that topic that would stop someone mid-scroll.
+
+Respond with ONLY this exact JSON object. No preamble. No explanation. No markdown:
+{{"index": 0, "viral_angle": "The most terrifying or bizarre aspect stated as a punchy revelation..."}}"""
+
+    agent1_raw = ask_gemini_with_retry(analyst_prompt, temperature=0.5)
+    agent1_out = extract_safe_json(agent1_raw)
+
+    if not agent1_out or "index" not in agent1_out:
+        log.warning("Agent 1 failed JSON validation. Using fallback.")
+        return candidates[0], FALLBACK_SCRIPT
+
+    idx              = max(0, min(int(agent1_out.get("index", 0)), len(candidates) - 1))
     selected_article = candidates[idx]
-    angle = agent_1_out.get('viral_angle', 'Highlight the bizarre nature of the phenomenon.')
-    print(f"🎯 Selected Topic: {selected_article['title']}")
+    viral_angle      = (
+        agent1_out.get("viral_angle") or
+        "Highlight the most bizarre and terrifying aspect of this phenomenon."
+    )
+    print(f"🎯 Selected: {selected_article['title']}")
 
-    # =================================================================
-    # AGENT 2: THE SCRIPTWRITER (Authoritative Pacing & Kokoro Splitting)
-    # =================================================================
-    print("✍️ API CALL 2/4: The Scriptwriter (Kokoro TTS Rhythmic Chunking)...")
-    script_prompt = f"""You are an elite, top-1% YouTube Shorts scriptwriter (think VSauce or Zack D. Films). 
+    # ═══════════════════════════════════════════════════════════════════════
+    #  AGENT 2 — THE SCRIPTWRITER  (Smart Subtitle Chunking & TTS Sync)
+    # ═══════════════════════════════════════════════════════════════════════
+    print("✍️  API CALL 2/4: The Scriptwriter (Smart Subtitle Chunking + TTS Sync)...")
 
-TITLE: {selected_article['title']}
-SUMMARY: {selected_article['summary']}
-VIRAL ANGLE: {angle}
+    script_prompt = f"""You are an elite YouTube Shorts Scriptwriter. Write a fast-paced, high-retention 60-second science script for a Gen-Z audience.
 
-STRICT SCRIPTWRITING DIRECTIVES:
+TOPIC:       {selected_article['title']}
+SUMMARY:     {selected_article['summary']}
+VIRAL ANGLE: {viral_angle}
 
-1. COHERENCE FIRST (NO GIBBERISH): Before you format anything, you must mentally write a single, continuous, flawlessly grammatical script. The narrative MUST flow logically from one sentence to the next. Ban "caveman speak," fragmented clauses, and disconnected thoughts. 
-2. THE VIRAL FRAMEWORK:
-   - The Hook: Start immediately with a visceral, high-stakes statement or an impossible physical action.
-   - The Escalation: Build curiosity logically. Explain the underlying science using powerful, authoritative vocabulary.
-   - The Perfect Loop: The final sentence MUST end in a way that grammatically and conceptually flows seamlessly back into the very first word of your hook.
-3. RHYTHMIC CHUNKING (TTS FORMAT): Write your fluent, captivating script first, then slice that perfect script into a JSON array of strings to simulate natural breathing and pacing for an AI voiceover. Mix short 2-3 word punchlines with flowing 8-12 word explanatory phrases. 
+═══ SMART SUBTITLE SEGMENTATION (CRITICAL) ═══
+Instead of rigid sentences, you are writing EXACTLY how the subtitles will appear on screen.
+• Each string in your JSON array represents ONE subtitle screen (a 'chunk').
+• Group words by natural spoken phrases or logical clauses (3 to 7 words per chunk).
+• NEVER mix the end of one sentence with the start of another in the same chunk.
+• Keep short questions completely within a single chunk.
+• BAD EXAMPLE: "amount after the Big Bang,", "BANG. BUT SOMEHOW MATTER"
+• GOOD EXAMPLE: "amount after the Big Bang.", "But somehow matter won."
 
-Example of a FLAWLESS, perfectly grammatical chunked script:
-[
-  "If you drop a feather into a black hole...", 
-  "It doesn't just burn up.", 
-  "Instead, the laws of physics...", 
-  "Completely shatter.", 
-  "Because at the event horizon,", 
-  "time itself stretches into infinity.", 
-  "Which means from your perspective,", 
-  "you would be watching it fall forever.", 
-  "But for the feather,", 
-  "it crosses the threshold instantly,", 
-  "entering a realm where space and time swap places.", 
-  "And that is exactly what happens"
-]
+═══ MANDATORY STRUCTURE ═══
+• Chunk 1  — MASSIVE pattern-interrupt hook. Must create instant fear or curiosity.
+• Middle Chunks — Rapid escalating tension. ONE shocking revelation per chunk.
+• Final Chunk — Thought-provoking loop-back that echoes the hook theme.
 
-Return ONLY A VALID JSON ARRAY representing the spoken words. No extra text, no visual instructions."""
-    script_array = extract_safe_json(ask_gemini_with_retry(script_prompt))
-    if not script_array or not isinstance(script_array, list): return selected_article, FALLBACK_SCRIPT
+═══ TTS COMPATIBILITY — violations break the audio engine ═══
+• NO apostrophes in contractions. Write: "do not" not "don't". "it is" not "it's".
+• NO em-dashes (—). 
+• NO percent signs. Write: "99 percent" not "99%".
+• NO ampersands. Write: "and" not "&".
+• NO exclamation mark chains. One exclamation maximum per chunk.
+• ALLOWED punctuation only: period  comma  exclamation  question mark  ellipsis.
+
+Respond with ONLY a valid JSON array of strings. No preamble. No explanation. No markdown fences.
+Correct format: ["This thing should not exist.", "Everything you know is a lie.", "Here is why...", ...]"""
+
+    script_raw   = ask_gemini_with_retry(script_prompt, temperature=0.85)
+    script_array = extract_safe_json(script_raw)
+
+    if not isinstance(script_array, list):
+        log.warning("Agent 2 did not return a list. Falling back.")
+        return selected_article, FALLBACK_SCRIPT
+
+    # Clean each chunk and add strict telemetry for the rendering pipeline
+    print("\n📊 --- [SUBTITLE TELEMETRY: SMART SEGMENTS] ---")
+    cleaned_script_array = []
+    for i, s in enumerate(script_array):
+        if isinstance(s, str) and s.strip():
+            clean_chunk = s.strip().strip('"').strip("'").strip()
+            cleaned_script_array.append(clean_chunk)
+            print(f"   Screen [{i+1:02d}]: {clean_chunk}")
+    print("----------------------------------------------\n")
     
-    # CRITICAL: Join with double newlines so audio_engine.py Kokoro regex r'\n+' splits it perfectly.
-    script_text_full = "\n\n".join(script_array)
+    script_array = cleaned_script_array
 
-    # =================================================================
-    # AGENT 3: THE VISUAL DIRECTOR (Aggressive Cinematic Framing)
-    # =================================================================
-    print("🎬 API CALL 3/4: The Visual Director (Aggressive B-Roll Prompts)...")
-    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map highly aggressive, cinematic B-roll prompts to these script scenes.
-{json.dumps(script_array)}
+    # Clamp to ensure proper length for shorts
+    script_array = script_array[:18]
+    if len(script_array) < 4:
+        log.warning("Script too short after cleaning (%d chunks). Falling back.", len(script_array))
+        return selected_article, FALLBACK_SCRIPT
 
-RULES FOR IMAGE PROMPTS:
-1. NO GENERIC WALLPAPER: Focus on high-end, cinematic, intense lighting, physical effects, and ultra-realistic textures. 
-2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles:
-   - "Micro-photography:" 
-   - "Cosmic scale:" 
-   - "Surreal simulation:" 
-   - "Hyper-realistic anatomical:" 
-3. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting/style details].
-4. "search_query" should be a simple B-roll keyword (e.g., "dark space clouds 4k").
+    script_text_full = " ".join(script_array)
 
-Return ONLY VALID JSON mapping each scene exactly:
-{{ "scenes": [ {{"text": "exact scene text", "use_ai": true, "search_query": "keyword", "image_prompt": "[Archetype]..."}} ] }}"""
+    # Compute pacing metrics for Agent 3 context
+    word_count   = len(script_text_full.split())
+    est_duration = word_count / 2.5          # Kokoro TTS ~2.5 words/second
+    scene_count  = len(script_array)         # 1 visual scene per script chunk
+    log.info(
+        "Script: %d subtitle chunks | ~%d words | est. %.1fs audio | %d scenes",
+        len(script_array), word_count, est_duration, scene_count,
+    )
 
-    agent_3_out = extract_safe_json(ask_gemini_with_retry(visual_prompt))
-    if not agent_3_out or 'scenes' not in agent_3_out: return selected_article, FALLBACK_SCRIPT
+    # ═══════════════════════════════════════════════════════════════════════
+    #  AGENT 3 — THE VISUAL DIRECTOR  (cinematic storyboarding)
+    # ═══════════════════════════════════════════════════════════════════════
+    print("🎬 API CALL 3/4: The Visual Director (Cinematic Storyboarding)...")
 
-    # =================================================================
-    # AGENT 4: THE PACKAGER (Metadata)
-    # =================================================================
+    numbered_script = "\n".join(
+        f"[{i}] {s}" for i, s in enumerate(script_array)
+    )
+
+    visual_prompt = f"""You are an elite Science Documentary Storyboard Artist. Map a cinematic visual to each of the {scene_count} script chunks below.
+
+SCRIPT — you MUST produce exactly {scene_count} scenes, one per numbered chunk:
+{numbered_script}
+
+═══ IMAGE PROMPT RULES ═══
+
+ARCHETYPE — every image_prompt MUST begin with EXACTLY ONE of:
+  "Environmental documentary shot:"
+  "Cross-section cutaway view:"
+  "Extreme macro photography:"
+  "Scale comparison:"
+  "Process visualization:"
+
+STRUCTURE after the archetype:
+  [Archetype]: Foreground: [specific physical subject]. Background: [cinematic environment]. [Lighting/style — Christopher Nolan, IMAX, Oppenheimer practical effects, photorealistic].
+
+QUALITY:
+• Ultra-specific subjects. Never generic "space" or "lab".
+• Name the exact scientific phenomenon depicted.
+• Vary archetypes — never repeat the same one on consecutive scenes.
+• Cinematic, high-contrast, photorealistic. No cartoon or illustration styles.
+
+SEARCH QUERY:
+• 3 to 6 words of B-roll keywords for stock footage search.
+• Specific and cinematic: "neutron star plasma jets 4k" not "space".
+• No quotation marks inside the search_query value.
+
+Set use_ai to true for every scene.
+
+═══ OUTPUT FORMAT — return ONLY this JSON with exactly {scene_count} scenes ═══
+{{
+  "scenes": [
+    {{
+      "text": "exact text from script chunk [0]",
+      "use_ai": true,
+      "search_query": "specific b-roll keywords 4k",
+      "image_prompt": "[Archetype]: Foreground: ... Background: ... Cinematic style."
+    }}
+  ]
+}}"""
+
+    agent3_raw = ask_gemini_with_retry(visual_prompt, temperature=0.7)
+    agent3_out = extract_safe_json(agent3_raw)
+
+    if not agent3_out or "scenes" not in agent3_out:
+        log.warning("Agent 3 failed JSON validation. Falling back.")
+        return selected_article, FALLBACK_SCRIPT
+
+    # Coerce every scene into a valid dict, then align count to script length
+    raw_scenes = agent3_out.get("scenes") or []
+    coerced    = [
+        _validate_scene(
+            s if isinstance(s, dict) else {},
+            script_array[i] if i < len(script_array) else "",
+            i,
+        )
+        for i, s in enumerate(raw_scenes)
+    ]
+    agent3_out["scenes"] = _align_scenes_to_script(coerced, script_array)
+
+    # ═══════════════════════════════════════════════════════════════════════
+    #  AGENT 4 — THE PACKAGER  (SEO metadata)
+    # ═══════════════════════════════════════════════════════════════════════
     print("📦 API CALL 4/4: The Packager (SEO & Metadata)...")
-    packager_prompt = f"""Generate viral metadata for this highly engaging science script:
-{script_text_full}
 
-Return ONLY VALID JSON:
-{{"caption": "Viral hook here 🤯 #shorts", "youtube_title": "Visceral Title Here! #shorts", "youtube_tags": ["science", "physics"]}}"""
+    packager_prompt = f"""Generate viral SEO metadata for this high-retention YouTube Shorts science script.
 
-    agent_4_out = extract_safe_json(ask_gemini_with_retry(packager_prompt))
-    if not agent_4_out: agent_4_out = {"caption": "#science", "youtube_title": "Fact #shorts", "youtube_tags": ["science"]}
+TOPIC:  {selected_article['title']}
+SCRIPT: {script_text_full}
 
-    # MERGE DATA
-    final_data = agent_3_out
-    final_data.update(agent_4_out)
-    
-    # Injecting perfectly chunked script for downstream audio engines
-    final_data['script_text_full'] = script_text_full
-    
+RULES:
+• youtube_title — max 70 characters, must end with #shorts.
+  Must be visceral, specific, and curiosity-triggering.
+• caption — 1 tight sentence teasing the content + 5 to 7 relevant hashtags + 1 or 2 emojis.
+• youtube_tags — 8 to 12 lowercase tags mixing broad terms with topic-specific terms.
+
+Respond with ONLY this exact JSON object. No preamble. No markdown fences:
+{{"caption": "...", "youtube_title": "...", "youtube_tags": ["tag1", "tag2"]}}"""
+
+    agent4_raw = ask_gemini_with_retry(packager_prompt, temperature=0.6)
+    agent4_out = extract_safe_json(agent4_raw)
+
+    if not agent4_out or not isinstance(agent4_out, dict):
+        agent4_out = {}
+
+    title_base = (selected_article.get("title") or "Science Fact")[:60]
+    agent4_out.setdefault(
+        "caption",
+        f"🤯 {title_base} — you will not believe this. #science #space #shorts",
+    )
+    agent4_out.setdefault("youtube_title", f"{title_base} #shorts")
+    agent4_out.setdefault(
+        "youtube_tags",
+        ["science", "space", "shorts", "physics", "facts", "universe", "mindblowing"],
+    )
+
+    title = agent4_out.get("youtube_title", "")
+    if len(title) > 100:
+        agent4_out["youtube_title"] = title[:97] + "..."
+
+    # ── Assemble final data payload ────────────────────────────────────────
+    final_data: dict = dict(agent3_out)
+    final_data.update(agent4_out)
+    final_data["script_text_full"] = script_text_full
+
     return selected_article, final_data
