@@ -105,48 +105,80 @@ def format_ass_time(seconds):
     return f"{hours}:{minutes:02}:{secs:02}.{centiseconds:02}"
 
 def create_ass_subtitles(word_timestamps, filename="subs.ass"):
+    print("DEBUG: Starting intelligent semantic ASS subtitle generation...")
+    
     ass_header = """[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 1\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Main,The Bold Font,85,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,4,5,80,80,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"""
+    
     with open(filename, "w", encoding="utf-8") as f:
         f.write(ass_header)
         
         valid_wts = []
         for wt in word_timestamps:
-            clean = re.sub(r"[^A-Z0-9\.,!\?'\s]", '', wt['word'].upper()).strip()
+            # Strip invalid chars but preserve punctuation for grammatical alignment
+            clean = re.sub(r"[^A-Z0-9\.,!\?'\s-]", '', wt['word'].upper()).strip()
             if clean:
                 valid_wts.append({'word': clean, 'start': wt['start'], 'end': wt['end']})
+                
+        print(f"DEBUG: Synthesized {len(valid_wts)} valid timestamped words.")
         
         chunks = []
         current_chunk = []
+        char_count = 0
+        
+        # 1. SMART SEGMENTATION: Break by grammar boundaries, not hard integers
         for wt in valid_wts:
             current_chunk.append(wt)
-            if len(current_chunk) >= 3:
+            word_str = wt['word']
+            char_count += len(word_str)
+            
+            # Detect natural pause indicators
+            has_punctuation = bool(re.search(r'[.,!?:]', word_str))
+            
+            # Force chunk bounds to prevent screen wrapping edge-cases 
+            is_max_words = len(current_chunk) >= 4 
+            is_max_chars = char_count >= 22
+            
+            if has_punctuation or is_max_words or is_max_chars:
                 chunks.append(current_chunk)
                 current_chunk = []
-        if current_chunk: chunks.append(current_chunk)
+                char_count = 0
+                
+        if current_chunk:
+            chunks.append(current_chunk)
+            
+        print(f"DEBUG: Subtitles perfectly segmented into {len(chunks)} contextual flow chunks.")
 
+        # 2. RENDER SUBTITLES WITH MINIMIZED HORIZONTAL SHAKE
         for chunk_idx, chunk in enumerate(chunks):
             words_text = [w['word'] for w in chunk]
             
             for i, active_wt in enumerate(chunk):
                 start = format_ass_time(active_wt['start'])
                 
+                # Dynamic duration alignment to prevent visual frame tearing between segments
                 if i < len(chunk) - 1:
                     end_time = chunk[i+1]['start']
                 else:
                     if chunk_idx < len(chunks) - 1:
                         next_chunk_start = chunks[chunk_idx+1][0]['start']
-                        end_time = min(active_wt['end'] + 0.2, next_chunk_start)
+                        end_time = min(active_wt['end'] + 0.15, next_chunk_start)
                     else:
-                        end_time = active_wt['end'] + 0.2
+                        end_time = active_wt['end'] + 0.15
                 
                 end = format_ass_time(end_time)
 
                 line_parts = []
                 for j, word_str in enumerate(words_text):
                     if j == i:
-                        line_parts.append(f"{{\\c&H0000FFFF&\\fscx115\\fscy115}}{word_str}{{\\r}}")
+                        # REDUCED HORIZONTAL SCALING: By limiting fscx to 105 and pushing fscy to 115, 
+                        # the targeted word still "bounces" viscerally, but we prevent shifting 
+                        # the bounding box layout of adjacent words outward under Alignment 5 (Center)
+                        line_parts.append(f"{{\\c&H0000FFFF&\\fscx105\\fscy115}}{word_str}{{\\r}}")
                     else:
                         line_parts.append(word_str)
 
                 full_text = " ".join(line_parts)
+                print(f"DEBUG: Frame >>> [Start: {start} | End: {end}] | Render: {full_text}")
+                
+                # Coordinates remain structurally centered
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
