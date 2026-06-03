@@ -65,19 +65,19 @@ SEMANTIC_MODEL = None
 SEMANTIC_FALLBACK = None
 
 try:
-from sentence_transformers import SentenceTransformer, util
+    from sentence_transformers import SentenceTransformer, util
 
 ```
-logger.info("Loading semantic transformer model...")
-SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    logger.info("Loading semantic transformer model...")
+    SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
 ```
 
 except Exception as e:
-logger.warning(f"Semantic model unavailable: {e}")
+    logger.warning(f"Semantic model unavailable: {e}")
 
 ```
-import difflib
-SEMANTIC_FALLBACK = difflib.SequenceMatcher
+    import difflib
+    SEMANTIC_FALLBACK = difflib.SequenceMatcher
 ```
 
 # =========================================================
