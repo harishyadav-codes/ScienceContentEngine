@@ -1,81 +1,210 @@
 name: Daily Science Post
 
 on:
-  schedule:
-    # Triggers at 10 AM and 7 PM UTC. 
-    # If your engine makes 4 videos a day, ensure your job() loop in python 
-    # handles the batching, or adjust this cron to fire 4 times a day.
-    - cron: '0 10,19 * * *'  
-  workflow_dispatch:        
+schedule:
+# Twice daily execution
+- cron: '0 10,19 * * *'
+
+workflow_dispatch:
 
 permissions:
-  contents: write
+contents: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60 # Increased slightly to account for Whisper audio processing
+build:
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+```
+runs-on: ubuntu-latest
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip' 
+# Increased because:
+# - Whisper alignment
+# - FFmpeg rendering
+# - HuggingFace cache warmup
+timeout-minutes: 90
 
-      - name: Install System Dependencies (FFmpeg & eSpeak)
-        run: |
-          sudo apt-get update -qq
-          # FFmpeg is for video mixing. espeak-ng is required for Kokoro TTS.
-          sudo apt-get install -y -qq ffmpeg espeak-ng
+env:
+  # =========================
+  # HUGGINGFACE STABILITY
+  # =========================
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+  HF_HOME: ./hf_cache
+  TRANSFORMERS_CACHE: ./hf_cache
+  HF_HUB_DISABLE_TELEMETRY: 1
+  TOKENIZERS_PARALLELISM: false
 
-      - name: Cache AI Models (Whisper & Sentence Transformers)
-        uses: actions/cache@v3
-        with:
-          # Both models cache to this directory by default
-          path: ~/.cache/huggingface 
-          key: ${{ runner.os }}-huggingface-ai-models
+  # =========================
+  # CPU STABILITY
+  # =========================
 
-      - name: Run Content Engine
-        env:
-          # Mapped your requested secret name to the environment variable the script expects
-          GITHUB_TOKEN: ${{ secrets.GH_TOCKEN }} 
-          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
-          PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
-          PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
-          INSTA_USER: ${{ secrets.INSTA_USER }}
-          INSTA_PASS: ${{ secrets.INSTA_PASS }}
-        run: python main.py
+  OMP_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
 
-      - name: Upload Video as Artifact
-        uses: actions/upload-artifact@v4
-        if: always() 
-        with:
-          name: Viral-Video-Output
-          path: final.mp4
+  # =========================
+  # PYTHON STABILITY
+  # =========================
 
-      - name: Save memory & session state
-        run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          
-          # Stage the memory files (posted.txt, usage.json, session.json, youtube_token.json)
-          git add .
-          
-          git stash
-          
-          git pull --rebase origin main
-          
-          git stash pop || echo "No stash to pop"
-          
-          git add .
-          git commit -m "chore: update engine memory state [skip ci]" || echo "No changes to commit"
-          git push
+  PYTHONUNBUFFERED: 1
+
+steps:
+
+  # =========================================================
+  # CHECKOUT
+  # =========================================================
+
+  - name: Checkout Repository
+    uses: actions/checkout@v4
+
+  # =========================================================
+  # PYTHON
+  # =========================================================
+
+  - name: Setup Python
+    uses: actions/setup-python@v5
+    with:
+      python-version: '3.11'
+      cache: 'pip'
+
+  # =========================================================
+  # SYSTEM DEPENDENCIES
+  # =========================================================
+
+  - name: Install FFmpeg + Audio Dependencies
+    run: |
+      sudo apt-get update -qq
+
+      sudo apt-get install -y -qq \
+        ffmpeg \
+        espeak-ng \
+        git \
+        wget
+
+      ffmpeg -version
+
+  # =========================================================
+  # PYTHON DEPENDENCIES
+  # =========================================================
+
+  - name: Install Python Dependencies
+    run: |
+      python -m pip install --upgrade pip setuptools wheel
+      pip install -r requirements.txt
+
+  # =========================================================
+  # HUGGINGFACE CACHE
+  # =========================================================
+
+  - name: Restore HuggingFace Cache
+    uses: actions/cache@v3
+    with:
+      path: |
+        ./hf_cache
+        ~/.cache/huggingface
+      key: ${{ runner.os }}-hf-cache-v3
+      restore-keys: |
+        ${{ runner.os }}-hf-cache-
+
+  # =========================================================
+  # CREATE CACHE DIRECTORIES
+  # =========================================================
+
+  - name: Prepare Cache Directories
+    run: |
+      mkdir -p hf_cache
+      mkdir -p music
+
+  # =========================================================
+  # OPTIONAL MODEL PRE-WARM
+  # Prevents repeated runtime HF request storms
+  # =========================================================
+
+  - name: Warm HuggingFace Cache
+    continue-on-error: true
+    run: |
+      python - << 'EOF'
+      import os
+
+      os.environ["HF_HOME"] = "./hf_cache"
+      os.environ["TRANSFORMERS_CACHE"] = "./hf_cache"
+
+      try:
+          from sentence_transformers import SentenceTransformer
+
+          SentenceTransformer(
+              "sentence-transformers/all-MiniLM-L6-v2",
+              cache_folder="./hf_cache"
+          )
+
+          print("Semantic model cached successfully.")
+
+      except Exception as e:
+          print(f"Warmup skipped: {e}")
+      EOF
+
+  # =========================================================
+  # ENGINE EXECUTION
+  # =========================================================
+
+  - name: Run Content Engine
+    env:
+      GITHUB_TOKEN: ${{ secrets.GH_TOCKEN }}
+      GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+      PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+      PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+      INSTA_USER: ${{ secrets.INSTA_USER }}
+      INSTA_PASS: ${{ secrets.INSTA_PASS }}
+
+    run: |
+      python main.py
+
+  # =========================================================
+  # VIDEO ARTIFACT
+  # =========================================================
+
+  - name: Upload Final Video Artifact
+    if: always()
+    uses: actions/upload-artifact@v4
+    with:
+      name: Viral-Video-Output
+      path: |
+        final.mp4
+        *.log
+      retention-days: 7
+
+  # =========================================================
+  # SAVE STATE FILES
+  # =========================================================
+
+  - name: Persist Engine Memory State
+    if: always()
+    run: |
+
+      git config --global user.name "github-actions[bot]"
+      git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      git add .
+
+      git stash || true
+
+      git pull --rebase origin main || true
+
+      git stash pop || echo "No stash"
+
+      git add .
+
+      git commit -m "chore: update engine memory state [skip ci]" || echo "No changes"
+
+      git push || echo "Push skipped"
+
+  # =========================================================
+  # FINAL CLEANUP
+  # =========================================================
+
+  - name: Cleanup Temporary Files
+    if: always()
+    run: |
+      rm -rf __pycache__
+      rm -rf .pytest_cache
+      rm -rf temp
+      rm -rf tmp
+      rm -rf /tmp/*
+```
