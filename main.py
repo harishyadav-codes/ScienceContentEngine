@@ -1,8 +1,7 @@
-
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V72.0
-# FULL PRODUCTION HARDENED BUILD
+# ELITE ENTERPRISE V72.1
+# FULL PRODUCTION HARDENED BUILD (SEQUENTIAL FETCHING)
 # ===========================
 
 import os
@@ -100,7 +99,6 @@ ENGINE_START_TIME = time.time()
 
 MAX_FFMPEG_THREADS = 2
 MAX_RENDER_WORKERS = 2
-MAX_DOWNLOAD_WORKERS = 6
 
 TRANSITION_DURATION = 0.35
 MINIMUM_CLIP_DURATION = 1.15
@@ -1169,7 +1167,7 @@ def job():
         aggressive_gc("audio_generation")
 
         # =================================================
-        # MEDIA ACQUISITION
+        # MEDIA ACQUISITION (SEQUENTIAL)
         # =================================================
         phase_memory = get_memory_mb()
         headers = {}
@@ -1179,20 +1177,12 @@ def job():
 
         media_results = [None] * len(scenes)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_DOWNLOAD_WORKERS) as executor:
-            futures = {
-                executor.submit(download_media_worker, i, scene, headers): i
-                for i, scene in enumerate(scenes)
-            }
-
-            for future in concurrent.futures.as_completed(futures):
-                idx = futures[future]
-
-                try:
-                    media_results[idx] = future.result()
-                except Exception as e:
-                    logger.warning(f"Media worker failed: {e}")
-                    media_results[idx] = ("color", None)
+        for i, scene in enumerate(scenes):
+            try:
+                media_results[i] = download_media_worker(i, scene, headers)
+            except Exception as e:
+                logger.warning(f"Media worker failed for scene {i}: {e}")
+                media_results[i] = ("color", None)
 
         log_memory_delta("media_acquisition", phase_memory)
         aggressive_gc("media_acquisition")
@@ -1211,7 +1201,7 @@ def job():
             clip_payloads.append((i, media[0], media[1], durations[i]))
 
         # =================================================
-        # CLIP RENDERING
+        # CLIP RENDERING (MULTITHREADED)
         # =================================================
         phase_memory = get_memory_mb()
         processed_files = []
