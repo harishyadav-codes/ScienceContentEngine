@@ -1,6 +1,6 @@
 # =========================================================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V73.0 — AUDIT-RESOLVED PRODUCTION BUILD
+# ELITE ENTERPRISE V73.1 — FINAL AUDITED PRODUCTION BUILD
 # =========================================================
 
 import os
@@ -409,8 +409,8 @@ def process_clip_ffmpeg(payload):
     duration = round(max(duration, MINIMUM_CLIP_DURATION), 3)
     output_file = register_temp_file("processed", "mp4")
 
-    # P3-4: Deterministic Random Seed for reproducibility
-    random.seed(hash(input_file) if input_file else time.time())
+    # P3-4: Immutable determinism. random.seed() hashes strings deterministically, unlike Python's native hash()
+    random.seed(input_file if input_file else "fallback")
     frames = max(int(duration * 30), 30)
 
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
@@ -447,16 +447,18 @@ def build_xfade_video(processed_files):
 
     filter_complex = []
     
-    # P0-3: Correct iterative offset math based on overlapping frame deductions
+    # P0-3 FIXED: We accumulate timeline offset correctly by incrementing prior to the next calculation.
     accumulated = processed_files[0][1] - TRANSITION_DURATION
     filter_complex.append(f"[0:v][1:v]xfade=transition=fade:duration={TRANSITION_DURATION}:offset={round(accumulated, 3)}[v1]")
 
     current_tag = "[v1]"
     for i in range(2, len(processed_files)):
+        # MUST advance accumulation by the length of the newly merged clip BEFORE rendering next crossfade
+        accumulated += processed_files[i - 1][1] - TRANSITION_DURATION
+        
         next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
         filter_complex.append(f"{current_tag}[{i}:v]xfade=transition=fade:duration={TRANSITION_DURATION}:offset={round(accumulated, 3)}{next_tag}")
         current_tag = next_tag
-        accumulated += processed_files[i][1] - TRANSITION_DURATION
 
     command.extend([
         "-filter_complex", ";".join(filter_complex),
@@ -469,8 +471,8 @@ def build_xfade_video(processed_files):
 def build_final_master(video_file, voice_file, subtitle_file):
     output_file = register_temp_file("final", "mp4")
     
-    # P1-4: Absolute, strict FFmpeg filter_complex path escaping
-    escaped = os.path.abspath(subtitle_file).replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
+    # P1-4: Safest FFmpeg cross-platform path encoding (forward slashes + escaped colon/quotes)
+    escaped = os.path.abspath(subtitle_file).replace('\\', '/').replace(':', '\\:').replace("'", "\\'")
 
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS), "-i", video_file, "-i", voice_file]
     music_files = [os.path.join("music", x) for x in os.listdir("music") if x.endswith(".mp3")] if os.path.exists("music") else []
@@ -554,7 +556,7 @@ def job():
             gc.collect()
             
         word_timestamps = state_manager.get("word_timestamps")
-        voice_file = "voice.mp3" # Dependent function should write this directly to CWD based on state logic
+        voice_file = "voice.mp3"
         audio_duration = get_audio_duration(voice_file) if os.path.exists(voice_file) else 60.0
 
         # 3. Media Acquisition 
