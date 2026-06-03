@@ -1,1308 +1,334 @@
-# ===========================
-# PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V72.0
-# FULL PRODUCTION HARDENED BUILD
-# ===========================
-
-import os
-import re
-import gc
-import ssl
-import sys
-import json
-import time
-import math
-import glob
-import queue
-import psutil
-import signal
-import shutil
-import random
-import logging
-import asyncio
-import platform
-import threading
-import traceback
-import subprocess
-import concurrent.futures
-import urllib.parse
-
-from pathlib import Path
+# PRO CONTENT CREATOR ENGINE - V65.6 (PRISTINE AUDIO & KINETIC SUBS)
+import requests, json, feedparser, ssl, os, random, asyncio, re, platform, sys, urllib.parse, time, glob, threading
+import concurrent.futures, subprocess
 from datetime import datetime
-from contextlib import contextmanager
-
-import requests
-import feedparser
-
+from io import BytesIO
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-# =========================================================
-# STRUCTURED TELEMETRY
-# =========================================================
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | [PID:%(process)d] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
-)
-
-logger = logging.getLogger("V72_ENGINE")
-
-# =========================================================
-# OPTIONAL ML IMPORTS
-# =========================================================
-
-SEMANTIC_MODEL = None
-SEMANTIC_FALLBACK = None
-
+# Semantic Matching Imports
 try:
     from sentence_transformers import SentenceTransformer, util
-    logger.info("Loading semantic transformer model...")
-    SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
-except Exception as e:
-    logger.warning(f"Semantic model unavailable: {e}")
+    print("🧠 Loading Semantic Embedding Model...")
+    SEMANTIC_MODEL = SentenceTransformer('all-MiniLM-L6-v2')
+except ImportError:
+    print("⚠️ 'sentence-transformers' not found. Falling back to sequence matching.")
+    SEMANTIC_MODEL = None
     import difflib
-    SEMANTIC_FALLBACK = difflib.SequenceMatcher
-
-# =========================================================
-# SSL OVERRIDE
-# =========================================================
 
 ssl._create_default_https_context = ssl._create_unverified_context
-
-# =========================================================
-# LOCAL IMPORTS
-# =========================================================
 
 from config import *
 from uploaders import upload_to_youtube, upload_to_instagram
 from ai_agents import generate_unified_content
-from audio_engine import (
-    generate_perfect_sync_audio,
-    get_audio_duration,
-    create_ass_subtitles
-)
-
-# =========================================================
-# GLOBALS
-# =========================================================
+from audio_engine import generate_perfect_sync_audio, get_audio_duration, create_ass_subtitles
 
 MEDIA_LOCK = threading.Lock()
-POST_LOCK = threading.Lock()
-TEMP_LOCK = threading.Lock()
-
 USED_MEDIA_URLS = set()
-TEMP_FILES = set()
-
-ENGINE_START_TIME = time.time()
-
-MAX_FFMPEG_THREADS = 2
-MAX_RENDER_WORKERS = 2
-MAX_DOWNLOAD_WORKERS = 6
-
-TRANSITION_DURATION = 0.35
-MINIMUM_CLIP_DURATION = 1.15
-
-FFMPEG_TIMEOUT = 420
-
-# =========================================================
-# NETWORK SESSION
-# =========================================================
-
-session = requests.Session()
-
-retry_strategy = Retry(
-    total=4,
-    backoff_factor=1.5,
-    status_forcelist=[429, 500, 502, 503, 504],
-    allowed_methods=["GET", "POST"]
-)
-
-adapter = HTTPAdapter(
-    pool_connections=20,
-    pool_maxsize=20,
-    max_retries=retry_strategy
-)
-
-session.mount("https://", adapter)
-session.mount("http://", adapter)
-
-# =========================================================
-# MEMORY TELEMETRY
-# =========================================================
-
-def get_memory_mb():
-    process = psutil.Process(os.getpid())
-    return round(process.memory_info().rss / 1024 / 1024, 2)
-
-def log_memory_delta(stage_name, before_mb):
-    after_mb = get_memory_mb()
-    delta = round(after_mb - before_mb, 2)
-
-    logger.info(
-        f"[MEMORY] {stage_name} | "
-        f"Before={before_mb}MB | "
-        f"After={after_mb}MB | "
-        f"Delta={delta}MB"
-    )
-
-# =========================================================
-# CLEANUP
-# =========================================================
-
-def register_temp_file(path):
-    if not path:
-        return path
-
-    with TEMP_LOCK:
-        TEMP_FILES.add(path)
-
-    return path
-
-def safe_delete(path):
-    try:
-        if path and os.path.exists(path):
-            os.remove(path)
-    except Exception as e:
-        logger.debug(f"Delete failed: {path} | {e}")
-
-def cleanup_temp_files():
-    logger.info("Running strict temp cleanup...")
-
-    with TEMP_LOCK:
-        files = list(TEMP_FILES)
-
-    for f in files:
-        safe_delete(f)
-
-# =========================================================
-# VALIDATION
-# =========================================================
-
-def ensure_file_exists(path, minimum_bytes=1024):
-    if not path:
-        raise ValueError("Empty file path.")
-
-    if not os.path.exists(path):
-        raise FileNotFoundError(path)
-
-    size = os.path.getsize(path)
-
-    if size < minimum_bytes:
-        raise ValueError(f"File too small/corrupt: {path}")
-
-    return True
-
-def ffprobe_duration(path):
-    ensure_file_exists(path)
-
-    cmd = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "default=noprint_wrappers=1:nokey=1",
-        path
-    ]
-
-    result = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=20
-    )
-
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr)
-
-    duration = float(result.stdout.strip())
-
-    if duration <= 0:
-        raise ValueError("Invalid media duration.")
-
-    return duration
-
-def validate_media_integrity(path):
-    ensure_file_exists(path)
-
-    try:
-        duration = ffprobe_duration(path)
-
-        if duration <= 0:
-            return False
-
-        return True
-
-    except Exception as e:
-        logger.warning(f"Media validation failed: {path} | {e}")
-        return False
-
-# =========================================================
-# GARBAGE COLLECTION
-# =========================================================
-
-def aggressive_gc(stage_name=""):
-    logger.info(f"GC cleanup triggered: {stage_name}")
-
-    try:
-        gc.collect()
-
-    except Exception:
-        pass
-
-# =========================================================
-# PROCESS CONTROL
-# =========================================================
-
-def terminate_process_tree(pid):
-    try:
-        parent = psutil.Process(pid)
-
-        children = parent.children(recursive=True)
-
-        for child in children:
-            try:
-                child.kill()
-            except Exception:
-                pass
-
-        try:
-            parent.kill()
-        except Exception:
-            pass
-
-    except Exception:
-        pass
-
-# =========================================================
-# FFMPEG WATCHDOG
-# =========================================================
-
-class FFmpegExecutionError(Exception):
-    pass
-
-class FFmpegTimeoutError(Exception):
-    pass
-
-class FFmpegIntegrityError(Exception):
-    pass
-
-def stream_reader(pipe, q):
-    try:
-        for line in iter(pipe.readline, ''):
-            q.put(line)
-    finally:
-        pipe.close()
-
-def execute_ffmpeg(
-    command,
-    timeout=FFMPEG_TIMEOUT,
-    validate_output=None,
-    stage_name="ffmpeg"
-):
-    start_time = time.time()
-
-    logger.info(f"[FFMPEG START] {stage_name}")
-    logger.debug(" ".join(command))
-
-    process = subprocess.Popen(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        universal_newlines=True
-    )
-
-    stderr_queue = queue.Queue()
-
-    stderr_thread = threading.Thread(
-        target=stream_reader,
-        args=(process.stderr, stderr_queue),
-        daemon=True
-    )
-
-    stderr_thread.start()
-    stderr_lines = []
-
-    try:
-        while True:
-            if process.poll() is not None:
-                break
-
-            try:
-                line = stderr_queue.get(timeout=0.2)
-                stderr_lines.append(line)
-
-                if len(stderr_lines) > 500:
-                    stderr_lines = stderr_lines[-500:]
-
-                lower = line.lower()
-                critical_patterns = [
-                    "error",
-                    "invalid",
-                    "failed",
-                    "unable",
-                    "corrupt",
-                    "cannot",
-                    "broken pipe",
-                    "conversion failed"
-                ]
-
-                if any(p in lower for p in critical_patterns):
-                    logger.warning(line.strip())
-
-            except queue.Empty:
-                pass
-
-            elapsed = time.time() - start_time
-
-            if elapsed > timeout:
-                terminate_process_tree(process.pid)
-                raise FFmpegTimeoutError(f"FFmpeg timeout exceeded ({timeout}s)")
-
-        return_code = process.wait()
-
-        if return_code != 0:
-            joined = "\n".join(stderr_lines[-100:])
-            raise FFmpegExecutionError(f"FFmpeg failed:\n{joined}")
-
-        if validate_output:
-            if not validate_media_integrity(validate_output):
-                raise FFmpegIntegrityError(f"Output validation failed: {validate_output}")
-
-        logger.info(f"[FFMPEG COMPLETE] {stage_name} | {round(time.time()-start_time,2)}s")
-        return True
-
-    finally:
-        try:
-            process.stdout.close()
-        except Exception:
-            pass
-
-        try:
-            process.stderr.close()
-        except Exception:
-            pass
-
-# =========================================================
-# TEXT SANITIZATION
-# =========================================================
 
 def clean_text(text):
-    if not text:
-        return ""
-
-    text = re.sub(r"\(.*?\)", "", text)
-    text = re.sub(r"\[.*?\]", "", text)
-    text = re.sub(r"[^a-zA-Z0-9\.\,\!\?\:\;\'\"\-\ ]", "", text)
-    text = re.sub(r"\s+", " ", text)
-
-    return text.strip()
-
-# =========================================================
-# SEMANTIC MATCHING
-# =========================================================
+    if not text: return ""
+    text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
+    text = re.sub(r'[^a-zA-Z0-9 \.,!\?]', '', text)
+    return " ".join(text.split()).strip()
 
 def calculate_semantic_similarity(script_text, media_tags):
-    if not script_text or not media_tags:
-        return 0.0
-
-    try:
-        if SEMANTIC_MODEL:
-            emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
-            emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
-
-            score = util.cos_sim(emb1, emb2).item()
-
-            del emb1
-            del emb2
-
-            return float(score)
-
-        else:
-            matcher = SEMANTIC_FALLBACK(None, script_text.lower(), media_tags.lower())
-            return matcher.ratio()
-
-    except Exception as e:
-        logger.warning(f"Semantic scoring failed: {e}")
-        return 0.0
-
-# =========================================================
-# AI IMAGE FALLBACK
-# =========================================================
+    if not script_text or not media_tags: return 0.0
+    if SEMANTIC_MODEL:
+        emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
+        emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
+        return util.cos_sim(emb1, emb2).item()
+    else:
+        return difflib.SequenceMatcher(None, script_text.lower(), media_tags.lower()).ratio()
 
 def generate_ai_image(prompt, filename):
-    filename = register_temp_file(filename)
-
-    style_prefix = (
-        "High-end cinematic science documentary still, "
-        "Christopher Nolan lighting, "
-        "ultra realistic, "
-        "editorial composition, "
-        "9:16 portrait, "
-        "photorealistic, "
-        "textless, "
-    )
-
-    clean_prompt = clean_text(prompt)
-    encoded = urllib.parse.quote(style_prefix + clean_prompt)
-
-    url = (
-        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/)"
-        f"{encoded}"
-        f"?width=1080&height=1920"
-        f"&enhance=true"
-        f"&nologo=true"
-    )
-
-    for attempt in range(3):
+    style_prefix = "High-end science documentary still, Christopher Nolan lighting, photorealistic editorial illustration, clear educational composition, soft depth of field, vertical portrait 9:16, completely textless, "
+    clean_prompt = prompt.replace('"', '').replace("'", "")
+    safe_prompt = urllib.parse.quote(style_prefix + clean_prompt)
+    url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1080&height=1920&nologo=true&enhance=true"
+    
+    for _ in range(3):
         try:
-            logger.info(f"Generating AI image | Attempt {attempt+1}")
-
-            response = session.get(url, stream=True, timeout=90)
-            response.raise_for_status()
-
-            content_type = response.headers.get("Content-Type", "")
-
-            if "image" not in content_type:
-                raise RuntimeError(f"Invalid content type: {content_type}")
-
-            with open(filename, "wb") as f:
-                for chunk in response.iter_content(8192):
-                    if chunk:
-                        f.write(chunk)
-
-            ensure_file_exists(filename, minimum_bytes=5000)
-            return True
-
-        except Exception as e:
-            logger.warning(f"AI image generation failed: {e}")
-            safe_delete(filename)
-            time.sleep(4)
-
+            res = requests.get(url, timeout=80)
+            if res.status_code == 200:
+                with open(filename, 'wb') as f: 
+                    f.write(res.content)
+                return True
+        except: pass
+        time.sleep(5)
     return False
 
-# =========================================================
-# STOCK VIDEO RETRIEVAL
-# =========================================================
-
 def get_best_stock_video(scene_text, keyword, headers):
-    best_url = None
-    best_score = 0.0
+    search_queries = [keyword, f"{keyword} cinematic"]
+    best_candidate_url = None
+    highest_score = 0.0
 
-    queries = [
-        keyword,
-        f"{keyword} cinematic",
-        f"{keyword} documentary"
-    ]
-
-    # =====================================================
-    # PEXELS
-    # =====================================================
     if PEXELS_KEY:
-        for q in queries:
-            if not q.strip():
-                continue
-
+        for query in search_queries:
+            if not query.strip(): continue
             try:
-                url = (
-                    "[https://api.pexels.com/videos/search](https://api.pexels.com/videos/search)"
-                    f"?query={urllib.parse.quote(q)}"
-                    "&per_page=12"
-                    "&orientation=portrait"
-                )
+                res = session.get(f"https://api.pexels.com/v1/videos/search?query={query}&per_page=10&orientation=portrait&sort=popular", headers=headers, timeout=12).json()
+                if videos := res.get('videos', []):
+                    for v in videos:
+                        hd_files = [f for f in v.get('video_files', []) if f.get('width', 0) >= 1080 and f.get('height', 0) >= 1920]
+                        if not hd_files: continue
+                        
+                        best_file = sorted(hd_files, key=lambda x: x.get('width', 0), reverse=True)[0]
+                        vid_url = best_file['link']
+                        media_tags = v.get('url', '').replace('-', ' ')
+                        score = calculate_semantic_similarity(scene_text, media_tags)
+                        
+                        if score > highest_score and score >= MIN_SEMANTIC_SCORE:
+                            with MEDIA_LOCK:
+                                if vid_url not in USED_MEDIA_URLS:
+                                    highest_score = score
+                                    best_candidate_url = vid_url
+            except: pass
 
-                response = session.get(url, headers=headers, timeout=15)
-
-                if response.status_code != 200:
-                    continue
-
-                data = response.json()
-
-                for vid in data.get("videos", []):
-                    files = vid.get("video_files", [])
-
-                    if not files:
-                        continue
-
-                    valid_files = []
-
-                    for f in files:
-                        width = f.get("width", 0)
-                        height = f.get("height", 0)
-
-                        if width >= 720 and height >= 1280:
-                            valid_files.append(f)
-
-                    if not valid_files:
-                        continue
-
-                    best_file = sorted(
-                        valid_files,
-                        key=lambda x: x.get("width", 0),
-                        reverse=True
-                    )[0]
-
-                    media_url = best_file.get("link")
-
-                    if not media_url:
-                        continue
-
-                    semantic_text = vid.get("url", "").replace("-", " ")
-
-                    score = calculate_semantic_similarity(scene_text, semantic_text)
-
-                    if score < MIN_SEMANTIC_SCORE:
-                        continue
-
-                    with MEDIA_LOCK:
-                        if media_url in USED_MEDIA_URLS:
-                            continue
-
-                    if score > best_score:
-                        best_score = score
-                        best_url = media_url
-
-            except Exception as e:
-                logger.warning(f"Pexels query failed: {e}")
-
-    # =====================================================
-    # PIXABAY
-    # =====================================================
-    if PIXABAY_KEY and not best_url:
-        for q in queries:
+    if PIXABAY_KEY and not best_candidate_url:
+        for query in search_queries:
+            if not query.strip(): continue
             try:
-                url = (
-                    "[https://pixabay.com/api/videos/](https://pixabay.com/api/videos/)"
-                    f"?key={PIXABAY_KEY}"
-                    f"&q={urllib.parse.quote(q)}"
-                    "&per_page=12"
-                )
+                res = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=10&order=popular", timeout=12).json()
+                if hits := res.get('hits', []):
+                    for hit in hits:
+                        videos_data = hit.get('videos', {}).get('large', {})
+                        if videos_data.get('width', 0) < 1080 or videos_data.get('height', 0) < 1920: continue
+                            
+                        vid_url = videos_data['url']
+                        media_tags = hit.get('tags', '')
+                        score = calculate_semantic_similarity(scene_text, media_tags)
+                        
+                        if score > highest_score and score >= MIN_SEMANTIC_SCORE:
+                            with MEDIA_LOCK:
+                                if vid_url not in USED_MEDIA_URLS:
+                                    highest_score = score
+                                    best_candidate_url = vid_url
+            except: pass
 
-                response = session.get(url, timeout=15)
+    if best_candidate_url:
+        USED_MEDIA_URLS.add(best_candidate_url)
+        return best_candidate_url
+    return None
 
-                if response.status_code != 200:
-                    continue
+def download_media_sequential(i, scene, headers):
+    img_prompt = scene.get('image_prompt', scene.get('text', 'cinematic science scene'))
+    sq = scene.get('search_query', 'science cinematic 4k')
+    scene_text = scene.get('text', '')
 
-                data = response.json()
-
-                for hit in data.get("hits", []):
-                    videos = hit.get("videos", {})
-                    large = videos.get("large", {})
-
-                    width = large.get("width", 0)
-                    height = large.get("height", 0)
-
-                    if width < 720 or height < 1280:
-                        continue
-
-                    media_url = large.get("url")
-
-                    if not media_url:
-                        continue
-
-                    semantic_text = hit.get("tags", "")
-                    score = calculate_semantic_similarity(scene_text, semantic_text)
-
-                    if score < MIN_SEMANTIC_SCORE:
-                        continue
-
-                    with MEDIA_LOCK:
-                        if media_url in USED_MEDIA_URLS:
-                            continue
-
-                    if score > best_score:
-                        best_score = score
-                        best_url = media_url
-
-            except Exception as e:
-                logger.warning(f"Pixabay query failed: {e}")
-
-    if best_url:
-        with MEDIA_LOCK:
-            USED_MEDIA_URLS.add(best_url)
-
-    return best_url
-
-# =========================================================
-# DOWNLOAD MEDIA
-# =========================================================
-
-def download_media_worker(index, scene, headers):
-    logger.info(f"Downloading scene media {index}")
-
-    scene_text = clean_text(scene.get("text", ""))
-    search_query = clean_text(scene.get("search_query", "science"))
-    image_prompt = clean_text(scene.get("image_prompt", scene_text))
-
-    mp4_path = register_temp_file(f"media_{index}.mp4")
-    image_path = register_temp_file(f"media_{index}.jpg")
-
-    video_url = get_best_stock_video(scene_text, search_query, headers)
-
-    if video_url:
+    v_url = get_best_stock_video(scene_text, sq, headers)
+    if v_url:
         try:
-            with session.get(video_url, stream=True, timeout=60) as response:
-                response.raise_for_status()
+            with open(f"m{i}.mp4", 'wb') as f: f.write(session.get(v_url, timeout=30).content)
+            return ("vid", f"m{i}.mp4")
+        except: pass
+        
+    return ("need_img", img_prompt, f"m{i}.jpg")
 
-                with open(mp4_path, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=1024 * 128):
-                        if chunk:
-                            f.write(chunk)
+def process_clip_ffmpeg(p_data):
+    i, m_type, filename, dur = p_data
+    out_file = f"processed_{i}.mp4"
+    
+    # 1. Base Resolution Scale (Fills screen without distortion)
+    scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
+    
+    # 2. Global "Smartphone Pop" Grade & Vignette
+    # 15% Contrast Boost, 20% Saturation Boost, Dark Edges for Subtitle Focus
+    grade_filter = "eq=contrast=1.15:saturation=1.2,vignette=PI/4"
 
-            if validate_media_integrity(mp4_path):
-                logger.info(f"Video acquired for scene {index}")
-                return ("vid", mp4_path)
-
-        except Exception as e:
-            logger.warning(f"Video download failed: {e}")
-            safe_delete(mp4_path)
-
-    logger.info(f"Falling back to AI image for scene {index}")
-    image_success = generate_ai_image(image_prompt, image_path)
-
-    if image_success:
-        return ("img", image_path)
-
-    return ("color", None)
-
-# =========================================================
-# KINETIC VIDEO PROCESSING
-# =========================================================
-
-def normalize_duration(value):
-    return round(max(value, MINIMUM_CLIP_DURATION), 3)
-
-def build_zoompan_filter(duration):
-    frames = max(int(duration * 30), 30)
-
-    presets = [
-        (
-            "zoompan="
-            "z='min(zoom+0.0025,1.18)':"
-            "x='iw/2-(iw/zoom)/2':"
-            "y='ih/2-(ih/zoom)/2':"
-            f"d={frames}:"
-            "s=1080x1920:"
-            "fps=30"
-        ),
-        (
-            "zoompan="
-            "z='1.12':"
-            f"x='(iw-iw/zoom)*(on/{frames})':"
-            "y='ih/2-(ih/zoom)/2':"
-            f"d={frames}:"
-            "s=1080x1920:"
-            "fps=30"
-        ),
-        (
-            "zoompan="
-            "z='1.15':"
-            "x='iw/2-(iw/zoom)/2':"
-            f"y='(ih-ih/zoom)*(on/{frames})':"
-            f"d={frames}:"
-            "s=1080x1920:"
-            "fps=30"
-        )
-    ]
-
-    return random.choice(presets)
-
-def process_clip_ffmpeg(payload):
-    (index, media_type, input_file, duration) = payload
-
-    duration = normalize_duration(duration)
-    output_file = register_temp_file(f"processed_{index}.mp4")
-
-    logger.info(
-        f"Rendering clip {index} | "
-        f"Type={media_type} | "
-        f"Duration={duration}"
-    )
-
-    common_chain = (
-        "scale=1080:1920:"
-        "force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        "fps=30,"
-        "setsar=1,"
-        "format=yuv420p,"
-        "eq=contrast=1.08:saturation=1.15,"
-        "unsharp=5:5:0.8:3:3:0.4"
-    )
-
-    command = [
-        "ffmpeg",
-        "-y",
-        "-threads",
-        str(MAX_FFMPEG_THREADS)
-    ]
-
-    if media_type == "img":
-        zoom_filter = build_zoompan_filter(duration)
-        filter_chain = f"{common_chain},{zoom_filter}"
-
-        command.extend([
-            "-loop", "1",
-            "-i", input_file,
-            "-t", str(duration),
-            "-vf", filter_chain,
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "20",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            output_file
-        ])
-
-    elif media_type == "vid":
-        filter_chain = (
-            f"{common_chain},"
-            "zoompan="
-            "z='min(max(zoom,pzoom)+0.0008,1.08)':"
-            "d=1:"
-            "x='iw/2-(iw/zoom)/2':"
-            "y='ih/2-(ih/zoom)/2':"
-            "s=1080x1920"
-        )
-
-        command.extend([
-            "-stream_loop", "-1",
-            "-i", input_file,
-            "-t", str(duration),
-            "-vf", filter_chain,
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "21",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            output_file
-        ])
-
-    else:
-        filter_chain = (
-            "color=c=#101820:s=1080x1920:r=30,"
-            "noise=alls=12:allf=t+u,"
-            "eq=brightness=-0.02:saturation=0.4"
-        )
-
-        command.extend([
-            "-f", "lavfi",
-            "-i", filter_chain,
-            "-t", str(duration),
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "medium",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            output_file
-        ])
-
-    execute_ffmpeg(
-        command,
-        validate_output=output_file,
-        stage_name=f"clip_{index}"
-    )
-
-    return (output_file, duration)
-
-# =========================================================
-# TIMELINE NORMALIZATION
-# =========================================================
-
-def build_scene_durations(scenes, word_timestamps, total_audio_duration):
-    durations = []
-    cleaned_scenes = []
-
-    for s in scenes:
-        cleaned = clean_text(s.get("text", ""))
-        cleaned_scenes.append(cleaned)
-
-    words_per_scene = [len(x.split()) for x in cleaned_scenes]
-    current_word_index = 0
-
-    for i, scene in enumerate(cleaned_scenes):
-        count = words_per_scene[i]
-
-        if count <= 0:
-            durations.append(MINIMUM_CLIP_DURATION)
-            continue
-
-        if current_word_index >= len(word_timestamps):
-            durations.append(MINIMUM_CLIP_DURATION)
-            continue
-
-        start_time = word_timestamps[current_word_index]["start"]
-        next_index = min(current_word_index + count, len(word_timestamps) - 1)
-
-        if i == len(cleaned_scenes) - 1:
-            end_time = total_audio_duration
-        else:
-            end_time = word_timestamps[next_index]["start"]
-
-        raw_duration = max(end_time - start_time, MINIMUM_CLIP_DURATION)
-        current_word_index += count
-
-        durations.append(normalize_duration(raw_duration))
-
-    normalized = []
-
-    for i, d in enumerate(durations):
-        if i != len(durations) - 1:
-            normalized.append(normalize_duration(d + TRANSITION_DURATION))
-        else:
-            normalized.append(normalize_duration(d))
-
-    return normalized
-
-# =========================================================
-# XFADE ASSEMBLY
-# =========================================================
-
-def build_xfade_video(processed_files):
-    output_file = register_temp_file("timeline_master.mp4")
-
-    if len(processed_files) == 1:
-        shutil.copy(processed_files[0][0], output_file)
-        return output_file
-
-    command = [
-        "ffmpeg",
-        "-y",
-        "-threads",
-        str(MAX_FFMPEG_THREADS)
-    ]
-
-    for clip, _ in processed_files:
-        command.extend(["-i", clip])
-
-    transitions = [
-        "fade",
-        "smoothleft",
-        "smoothright",
-        "slideup",
-        "slideright"
-    ]
-
-    filter_complex = []
-    offset = round(processed_files[0][1] - TRANSITION_DURATION, 3)
-    first_transition = random.choice(transitions)
-
-    filter_complex.append(
-        f"[0:v][1:v]"
-        f"xfade=transition={first_transition}:"
-        f"duration={TRANSITION_DURATION}:"
-        f"offset={offset}"
-        f"[v1]"
-    )
-
-    current_tag = "[v1]"
-    accumulated = processed_files[0][1]
-
-    for i in range(2, len(processed_files)):
-        accumulated += (processed_files[i - 1][1] - TRANSITION_DURATION)
-        offset = round(accumulated, 3)
-
-        next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
-        transition = random.choice(transitions)
-
-        filter_complex.append(
-            f"{current_tag}[{i}:v]"
-            f"xfade=transition={transition}:"
-            f"duration={TRANSITION_DURATION}:"
-            f"offset={offset}"
-            f"{next_tag}"
-        )
-
-        current_tag = next_tag
-
-    filter_joined = ";".join(filter_complex)
-
-    command.extend([
-        "-filter_complex", filter_joined,
-        "-map", current_tag,
-        "-c:v", "libx264",
-        "-preset", "medium",
-        "-crf", "21",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        output_file
-    ])
-
-    execute_ffmpeg(
-        command,
-        validate_output=output_file,
-        stage_name="xfade_assembly"
-    )
-
-    return output_file
-
-# =========================================================
-# FINAL MASTERING
-# =========================================================
-
-def build_final_master(video_file, voice_file, subtitle_file):
-    output_file = register_temp_file("final.mp4")
-    music_files = []
-
-    if os.path.exists("music"):
-        music_files = [
-            os.path.join("music", x)
-            for x in os.listdir("music")
-            if x.endswith(".mp3")
+    if m_type == "color":
+        lavfi_bg = f"testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5,{grade_filter}"
+        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    
+    elif m_type == "img":
+        frames = int(dur * 30)
+        # 3. ARRAY OF 5 AGGRESSIVE IMAGE KINETICS
+        zoompans = [
+            f"zoompan=z='min(zoom+0.005,1.5)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Push-In
+            f"zoompan=z='if(eq(in,1),1.5,max(1.001,zoom-0.005))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Pull-Out
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Left -> Right
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Right -> Left
+            f"zoompan=z='if(lt(in,10),min(zoom+0.05,1.5),zoom)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # The Snap Zoom (1 to 1.5 in ~10 frames)
         ]
-
-    command = [
-        "ffmpeg",
-        "-y",
-        "-threads", str(MAX_FFMPEG_THREADS),
-        "-i", video_file,
-        "-i", voice_file
-    ]
-
-    subtitle_path = subtitle_file.replace("\\", "/").replace(":", "\\:")
-
-    if music_files:
-        bgm = random.choice(music_files)
-
-        command.extend([
-            "-stream_loop", "-1",
-            "-i", bgm
-        ])
-
-        filter_complex = (
-            f"[0:v]"
-            f"drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,"
-            f"ass='{subtitle_path}'"
-            f"[v];"
-
-            "[1:a]"
-            "highpass=f=120,lowpass=f=12000,"
-            "acompressor=threshold=-18dB:ratio=3,"
-            "alimiter=limit=-1.2dB"
-            "[voice];"
-
-            "[2:a]"
-            "volume=0.13"
-            "[music];"
-
-            "[music][voice]"
-            "sidechaincompress=threshold=0.015:ratio=10:attack=20:release=300"
-            "[ducked];"
-
-            "[voice][ducked]"
-            "amix=inputs=2:duration=first:dropout_transition=2,"
-            "loudnorm"
-            "[a]"
-        )
-
+        kb_filter = f"{scale_filter},{random.choice(zoompans)},{grade_filter}"
+        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+    
     else:
-        filter_complex = (
-            f"[0:v]"
-            f"drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,"
-            f"ass='{subtitle_path}'"
-            f"[v];"
+        # 4. "Never Static" Video Kinetics 
+        # Using d=1 for proper video frame-by-frame zoompan rendering + continuous push-in to 1.15x
+        vid_kinetic = "zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
+        vid_filter = f"{scale_filter},{vid_kinetic},{grade_filter}"
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", vid_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
 
-            "[1:a]"
-            "highpass=f=120,lowpass=f=12000,"
-            "acompressor=threshold=-18dB:ratio=3,"
-            "alimiter=limit=-1.2dB,"
-            "loudnorm"
-            "[a]"
-        )
-
-    command.extend([
-        "-filter_complex", filter_complex,
-        "-map", "[v]",
-        "-map", "[a]",
-        "-c:v", "libx264",
-        "-preset", "medium",
-        "-crf", "20",
-        "-maxrate", "8M",
-        "-bufsize", "16M",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-movflags", "+faststart",
-        output_file
-    ])
-
-    execute_ffmpeg(
-        command,
-        validate_output=output_file,
-        stage_name="final_master"
-    )
-
-    return output_file
-
-# =========================================================
-# COVER EXTRACTION
-# =========================================================
-
-def extract_cover(video_file):
-    cover = register_temp_file("cover.jpg")
-
-    command = [
-        "ffmpeg",
-        "-y",
-        "-ss", "00:00:01.500",
-        "-i", video_file,
-        "-frames:v", "1",
-        "-q:v", "2",
-        cover
-    ]
-
-    execute_ffmpeg(
-        command,
-        validate_output=cover,
-        stage_name="cover_extract"
-    )
-
-    return cover
-
-# =========================================================
-# POSTED FILE MANAGEMENT
-# =========================================================
-
-def load_posted_links():
-    path = "posted.txt"
-
-    if not os.path.exists(path):
-        return []
-
-    with open(path, "r", encoding="utf-8") as f:
-        return [
-            x.strip()
-            for x in f.readlines()
-            if x.strip()
-        ]
-
-def append_posted_link(link):
-    if not link:
-        return
-
-    with POST_LOCK:
-        with open("posted.txt", "a", encoding="utf-8") as f:
-            f.write(link + "\n")
-
-# =========================================================
-# MAIN JOB
-# =========================================================
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_file, dur
 
 def job():
-    boot_memory = get_memory_mb()
-
-    logger.info("================================")
-    logger.info("V72 ENGINE BOOT")
-    logger.info("================================")
+    print(f"🚀 V65.6 CONTENT ENGINE STARTING (PRISTINE AUDIO & KINETIC SUBS)...")
+    posted = open("posted.txt", "r").read().splitlines() if os.path.exists("posted.txt") else []
 
     try:
-        # =================================================
-        # CONTENT GENERATION
-        # =================================================
-        phase_memory = get_memory_mb()
-        posted_links = load_posted_links()
+        article, data = generate_unified_content(posted)
+        if not data or 'scenes' not in data: return
 
-        logger.info(f"Loaded {len(posted_links)} posted links")
-
-        article, data = generate_unified_content(posted_links)
-
-        if not data:
-            raise RuntimeError("Content generation failed.")
-
-        scenes = data.get("scenes")
-
-        if not scenes:
-            raise RuntimeError("No scenes returned.")
-
-        full_text = clean_text(" ".join([s.get("text", "") for s in scenes]))
-
-        if not full_text:
-            raise RuntimeError("Empty generated script.")
-
-        log_memory_delta("content_generation", phase_memory)
-        aggressive_gc("content_generation")
-
-        # =================================================
-        # AUDIO
-        # =================================================
-        phase_memory = get_memory_mb()
-        logger.info("Generating synchronized audio...")
-
-        word_timestamps = asyncio.run(generate_perfect_sync_audio(full_text))
-
-        voice_file = register_temp_file("voice.mp3")
-        ensure_file_exists(voice_file, minimum_bytes=5000)
-
-        audio_duration = get_audio_duration(voice_file)
+        full_speech = clean_text(" ".join([s['text'] for s in data['scenes']]))
+        
+        word_timestamps = asyncio.run(generate_perfect_sync_audio(full_speech))
+        
+        if not os.path.exists("voice.mp3"): return
+        audio_dur = get_audio_duration("voice.mp3")
 
         if not word_timestamps or len(word_timestamps) == 0:
-            logger.warning("Whisper timestamps missing. Using mathematical distribution.")
-
-            words = full_text.split()
+            words = full_speech.split()
             total_chars = sum(len(w) for w in words)
-            current = 0.0
-            word_timestamps = []
+            curr = 0
+            for w in words:
+                dur = (len(w) / total_chars) * audio_dur
+                word_timestamps.append({"word": w, "start": curr, "end": curr + dur})
+                curr += dur
 
-            for word in words:
-                proportion = (len(word) / total_chars)
-                duration = (proportion * audio_duration)
+        print("DEBUG: Fetching Stock Video Media Concurrent I/O...")
+        headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
+        media_results = [None] * len(data['scenes'])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            future_to_idx = {executor.submit(download_media_sequential, i, scene, headers): i for i, scene in enumerate(data['scenes'])}
+            for future in concurrent.futures.as_completed(future_to_idx):
+                media_results[future_to_idx[future]] = future.result()
 
-                word_timestamps.append({
-                    "word": word,
-                    "start": current,
-                    "end": current + duration
-                })
+        print("DEBUG: Processing AI Fallback Images Sequentially...")
+        for i, res in enumerate(media_results):
+            if res and res[0] == "need_img":
+                prompt, filename = res[1], res[2]
+                if generate_ai_image(prompt, filename):
+                    media_results[i] = ("img", filename)
+                else:
+                    media_results[i] = ("color", None)
 
-                current += duration
+        words_per_scene = [len(clean_text(s['text']).split()) for s in data['scenes']]
+        clip_params = []
+        curr_idx = 0
+        
+        for i, res in enumerate(media_results):
+            num_w = words_per_scene[i]
+            if curr_idx >= len(word_timestamps): break
+            start_t = word_timestamps[curr_idx]['start']
+            
+            if i == len(data['scenes']) - 1: 
+                dur = audio_dur - start_t
+            else:
+                next_start = word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start']
+                dur = (next_start - start_t) + 0.1
+                
+            curr_idx += num_w
+            
+            # Add xfade transition overlap time so Whisper timestamps do NOT drift
+            transition_dur = 0.3
+            is_last = (i == len(media_results) - 1)
+            actual_dur = dur + (transition_dur if not is_last else 0.0)
+            
+            if res is None or res[0] == "color": 
+                clip_params.append((i, "color", None, actual_dur))
+            else: 
+                clip_params.append((i, res[0], res[1], actual_dur))
 
-        log_memory_delta("audio_generation", phase_memory)
-        aggressive_gc("audio_generation")
+        print("DEBUG: Processing & Standardizing Video Clips (FFmpeg)...")
+        processed_files = [None] * len(clip_params)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+            for i, result in enumerate(executor.map(process_clip_ffmpeg, clip_params)):
+                processed_files[i] = result
 
-        # =================================================
-        # MEDIA ACQUISITION
-        # =================================================
-        phase_memory = get_memory_mb()
-        headers = {}
+        processed_files = [c for c in processed_files if c is not None]
+        if not processed_files: raise Exception("Pipeline failed. No valid clips.")
 
-        if PEXELS_KEY:
-            headers["Authorization"] = PEXELS_KEY
+        print("DEBUG: Applying Dynamic xfade Transitions (FFmpeg)...")
+        if len(processed_files) > 1:
+            inputs = []
+            for pf, _ in processed_files:
+                inputs.extend(["-i", pf])
 
-        media_results = [None] * len(scenes)
+            transitions = ["fade", "smoothleft", "smoothright", "slideup", "slidedown"]
+            filter_complex = ""
+            offset = max(0.0, processed_files[0][1] - 0.3)
+            
+            t_type = random.choice(transitions)
+            filter_complex += f"[0:v][1:v]xfade=transition={t_type}:duration=0.3:offset={offset:.3f}[v1];"
+            current_v = "[v1]"
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_DOWNLOAD_WORKERS) as executor:
-            futures = {
-                executor.submit(download_media_worker, i, scene, headers): i
-                for i, scene in enumerate(scenes)
-            }
+            for i in range(2, len(processed_files)):
+                offset += max(0.0, processed_files[i-1][1] - 0.3)
+                next_v = f"[v{i}]" if i < len(processed_files) - 1 else "[v_out]"
+                t_type = random.choice(transitions)
+                filter_complex += f"{current_v}[{i:d}:v]xfade=transition={t_type}:duration=0.3:offset={offset:.3f}{next_v};"
+                current_v = next_v
 
-            for future in concurrent.futures.as_completed(futures):
-                idx = futures[future]
+            out_map = current_v if len(processed_files) > 2 else "[v1]"
 
-                try:
-                    media_results[idx] = future.result()
-                except Exception as e:
-                    logger.warning(f"Media worker failed: {e}")
-                    media_results[idx] = ("color", None)
+            cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_complex, "-map", out_map, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "bg_video.mp4"]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        log_memory_delta("media_acquisition", phase_memory)
-        aggressive_gc("media_acquisition")
+        print("📝 Generating Native ASS Subtitles...")
+        create_ass_subtitles(word_timestamps, "subs.ass")
 
-        # =================================================
-        # DURATION NORMALIZATION
-        # =================================================
-        durations = build_scene_durations(scenes, word_timestamps, audio_duration)
-        clip_payloads = []
+        print("🔥 Finalizing Audio Mix, Dark Wash, and Subtitle Burn (FFmpeg)...")
+        m_files = [f for f in os.listdir("music") if f.endswith(".mp3")] if os.path.exists("music") else []
+        
+        ffmpeg_cmd = [
+            "ffmpeg", "-y",
+            "-i", "bg_video.mp4",
+            "-i", "voice.mp3"
+        ]
+        
+        if m_files:
+            bg_m = random.choice(m_files)
+            ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
+            
+            # ADVANCED BROADCAST MIXING:
+            # [0:v] Apply dark wash and burn ASS subtitles
+            # [1:a] Split Voiceover track into Main Mix [v_mix] and Sidechain Trigger [v_sc]
+            # [2:a] Pre-level Background Music [bg_pre]
+            # sidechaincompress: Voiceover triggers heavy ducking on the BGM track [bg_duck]
+            # amix: Combine ducked BGM and Voiceover. Post-volume boost -> True Peak Limiter
+            filter_complex = (
+                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
+                "[1:a]asplit=2[v_mix][v_sc];"
+                "[2:a]volume=0.2[bg_pre];"
+                "[bg_pre][v_sc]sidechaincompress=threshold=-20dB:ratio=5:attack=10:release=300[bg_duck];"
+                "[v_mix][bg_duck]amix=inputs=2:duration=first:dropout_transition=2[mixed];"
+                "[mixed]volume=2.0,alimiter=limit=-1.5dB[a]"
+            )
+            map_args = ["-map", "[v]", "-map", "[a]"]
+        else:
+            filter_complex = (
+                "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
+                "[1:a]alimiter=limit=-1.5dB[a]"
+            )
+            map_args = ["-map", "[v]", "-map", "[a]"]
 
-        for i, media in enumerate(media_results):
-            if not media:
-                clip_payloads.append((i, "color", None, durations[i]))
-                continue
+        ffmpeg_cmd.extend(["-filter_complex", filter_complex])
+        ffmpeg_cmd.extend(map_args)
+        # Upgraded final audio output to high quality AAC 256k
+        ffmpeg_cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12M", "-c:a", "aac", "-b:a", "256k", "final.mp4"])
+        
+        subprocess.run(ffmpeg_cmd, check=True)
 
-            clip_payloads.append((i, media[0], media[1], durations[i]))
+        print("📸 Extracting Cover Image...")
+        subprocess.run(["ffmpeg", "-y", "-ss", "00:00:01.500", "-i", "final.mp4", "-vframes", "1", "cover.jpg"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        
+        upload_to_youtube("final.mp4", data)
+        
+        upload_to_instagram("final.mp4", data.get('caption', ''))
 
-        # =================================================
-        # CLIP RENDERING
-        # =================================================
-        phase_memory = get_memory_mb()
-        processed_files = []
+        with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
+        print("✅ SUCCESS: Post Live!")
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_RENDER_WORKERS) as executor:
-            results = executor.map(process_clip_ffmpeg, clip_payloads)
-
-            for result in results:
-                processed_files.append(result)
-
-        if not processed_files:
-            raise RuntimeError("No clips rendered.")
-
-        log_memory_delta("clip_rendering", phase_memory)
-        aggressive_gc("clip_rendering")
-
-        # =================================================
-        # TIMELINE ASSEMBLY
-        # =================================================
-        phase_memory = get_memory_mb()
-        timeline_video = build_xfade_video(processed_files)
-
-        ensure_file_exists(timeline_video, minimum_bytes=100000)
-
-        log_memory_delta("timeline_assembly", phase_memory)
-        aggressive_gc("timeline_assembly")
-
-        # =================================================
-        # SUBTITLES
-        # =================================================
-        phase_memory = get_memory_mb()
-        subtitle_file = register_temp_file("subs.ass")
-
-        create_ass_subtitles(word_timestamps, subtitle_file)
-        ensure_file_exists(subtitle_file, minimum_bytes=100)
-
-        log_memory_delta("subtitle_generation", phase_memory)
-        aggressive_gc("subtitle_generation")
-
-        # =================================================
-        # FINAL MASTER
-        # =================================================
-        phase_memory = get_memory_mb()
-        final_video = build_final_master(timeline_video, voice_file, subtitle_file)
-
-        ensure_file_exists(final_video, minimum_bytes=500000)
-
-        log_memory_delta("final_master", phase_memory)
-        aggressive_gc("final_master")
-
-        # =================================================
-        # COVER
-        # =================================================
-        cover_file = extract_cover(final_video)
-
-        # =================================================
-        # UPLOAD
-        # =================================================
-        logger.info("Uploading to YouTube...")
-        upload_to_youtube(final_video, data)
-
-        logger.info("Uploading to Instagram...")
-        upload_to_instagram(final_video, data.get("caption", ""), cover_image=cover_file)
-
-        if article and article.get("link"):
-            append_posted_link(article["link"])
-
-        total_runtime = round(time.time() - ENGINE_START_TIME, 2)
-
-        logger.info("================================")
-        logger.info(f"PIPELINE SUCCESS | Runtime={total_runtime}s")
-        logger.info("================================")
-
-    except Exception as e:
-        logger.error("FATAL PIPELINE FAILURE")
-        logger.error(str(e))
-        logger.error(traceback.format_exc())
-
+    except Exception as e: print(f"❌ Fatal Error: {e}")
     finally:
-        logger.info("Final cleanup sequence...")
-        aggressive_gc("final")
-        cleanup_temp_files()
-        aggressive_gc("post_cleanup")
+        for p in ["voice_raw.mp3", "voice.mp3", "bg_video.mp4", "concat.txt", "subs.ass", "final.mp4", "cover.jpg", "processed_*.mp4", "m*.jpg", "m*.mp4"]:
+            for f in glob.glob(p):
+                try: os.remove(f)
+                except: pass
 
 if __name__ == "__main__":
-    try:
-        job()
-    except KeyboardInterrupt:
-        logger.warning("Interrupted by user.")
-    except Exception as e:
-        logger.error(f"Top-level crash: {e}")
-        logger.error(traceback.format_exc())
-    finally:
-        cleanup_temp_files()
-        aggressive_gc("shutdown")
+    job()
