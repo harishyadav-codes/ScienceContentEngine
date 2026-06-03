@@ -1,14 +1,23 @@
 {
     "current_phase": "media",
+<<<<<<< Updated upstream
     "last_update": 1780512266.6552804,
     "article": {
         "title": "Entanglement Builds Space-Time. Now \u201cMagic\u201d Gives It Gravity.",
         "link": "https://www.quantamagazine.org/entanglement-builds-space-time-now-magic-gives-it-gravity-20260603/",
         "summary": "In holographic theories, physicists may have traced the pliability of space-time to its quantum roots: a measure of quantumness known as \u201cmagic.\u201d            <p>The post <a href=\"https://www.quantamagazine.org/entanglement-builds-space-time-now-magic-gives-it-gravity-20260603/\" target=\"_blank\">Entanglement Builds Space-Time. Now \u201cMagic\u201d Gives It Gravity.</a> first appeared on <a href=\"https://www.q"
+=======
+    "last_update": 1780512500.134144,
+    "article": {
+        "title": "It Turns Out Birds Masturbate Too, And Evolution May Explain Why",
+        "link": "https://www.sciencealert.com/it-turns-out-birds-masturbate-too-and-evolution-may-explain-why",
+        "summary": "<p><img alt=\"It Turns Out Birds Masturbate Too, And Evolution May Explain Why\" class=\"attachment-large size-large wp-post-image\" height=\"675\" src=\"https://www.sciencealert.com/images/2026/06/owl.jpg\" style=\"float: left; margin: 0 15px 15px 0;\" width=\"1200\" />Scientists say it\u2019s not a sign of boredom.</p><p><a href=\"https://www.sciencealert.com/newsletter?utm_source=rss_feed&#038;utm_medium=feed&#0"
+>>>>>>> Stashed changes
     },
     "data": {
         "scenes": [
             {
+<<<<<<< Updated upstream
                 "text": "What if I told you...",
                 "use_ai": true,
                 "search_query": "cosmic fabric simulation 4k",
@@ -191,6 +200,189 @@
             "use_ai": true,
             "search_query": "cosmic depths 4k",
             "image_prompt": "Environmental documentary shot: Foreground: A spacecraft plunging into a glowing, infinite abyss of light and particles. Background: A swirling, multicolored cosmic tunnel. Cinematic lighting/style details: Dynamic, high-energy lighting with motion blur effects."
+=======
+                "text": "Think birds are pure? Think again.",
+                "use_ai": true,
+                "search_query": "bird silhouette dramatic sky",
+                "image_prompt": "Environmental documentary shot: Foreground: Silhouette of a bird perched on a branch. Background: Fiery sunset sky with dramatic clouds. Cinematic lighting: High contrast, warm tones, and subtle lens flare."
+            },
+            {
+                "text": "Turns out, birds masturbate too.",
+                "use_ai": true,
+                "search_query": "bird behavior close up",
+                "image_prompt": "Extreme macro photography: Foreground: A bird's claw lightly gripping a branch. Background: Soft blurred forest greens with natural light. Cinematic lighting: Diffused sunlight highlighting the claw."
+            },
+            {
+                "text": "Wait\u2014what? Why would they?",
+                "use_ai": true,
+                "search_query": "confused animal expression",
+                "image_prompt": "Extreme macro photography: Foreground: Close-up of an owl\u2019s wide, surprised eyes. Background: Dark forest shadows with dappled light. Cinematic lighting: Moody and dramatic, with sharp contrast."
+            },
+            {
+                "text": "Scientists think it\u2019s evolutionary.",
+                "use_ai": true,
+                "search_query": "scientist in lab working",
+                "image_prompt": "Process visualization: Foreground: A researcher holding a clipboard, analyzing data. Background: A modern lab with microscopes and test tubes. Cinematic lighting: Cool tones with warm accents for contrast."
+            },
+            {
+                "text": "It boosts reproductive success.",
+                "use_ai": true,
+                "search_query": "bird mating ritual",
+                "image_prompt": "Environmental documentary shot: Foreground: Two birds performing a courtship dance. Background: Lush green foliage and soft sunlight filtering through trees. Cinematic lighting: Golden hour glow with soft focus on the background."
+            },
+            {
+                "text": "And reduces disease risks.",
+                "use_ai": true,
+                "search_query": "microscopic bacteria",
+                "image_prompt": "Extreme macro photography: Foreground: Microscopic view of bacteria on a feather. Background: Abstract glowing cellular structures. Cinematic lighting: Bioluminescent-like glow with high contrast."
+            },
+            {
+                "text": "Yup, it\u2019s all about survival.",
+                "use_ai": true,
+                "search_query": "bird flying in storm",
+                "image_prompt": "Environmental documentary shot: Foreground: A bird flying against strong wind, mid-storm. Background: Dark storm clouds with rain streaks and lightning. Cinematic lighting: Dramatic, high contrast with cold tones."
+            },
+            {
+                "text": "Even \u2018pure\u2019 nature isn\u2019t so pure...",
+                "use_ai": true,
+                "search_query": "nature duality light dark",
+                "image_prompt": "Scale comparison: Foreground: A bird perched on a branch, half in shadow, half in sunlight. Background: A mix of bright, warm sunlight and dark, moody shadows. Cinematic lighting: Stark chiaroscuro effect for duality."
+            },
+            {
+                "text": "It\u2019s weird, but it makes sense.",
+                "use_ai": true,
+                "search_query": "bird looking curious",
+                "image_prompt": "Extreme macro photography: Foreground: A bird tilting its head inquisitively. Background: Blurred green forest with bokeh effect. Cinematic lighting: Soft natural light, warm tones."
+            },
+            {
+                "text": "Nature is wilder than we think.",
+                "use_ai": true,
+                "search_query": "wild nature scenery",
+                "image_prompt": "Environmental documentary shot: Foreground: A vibrant jungle with exotic birds in motion. Background: Dense trees and cascading waterfalls. Cinematic lighting: Dynamic sunlight breaking through the canopy."
+            },
+            {
+                "text": "So next time you see a bird...",
+                "use_ai": true,
+                "search_query": "bird watching scene",
+                "image_prompt": "Environmental documentary shot: Foreground: A person holding binoculars, observing birds. Background: A calm meadow with birds flying in the distance. Cinematic lighting: Warm morning light with soft shadows."
+            },
+            {
+                "text": "Remember\u2014they\u2019re just like us.",
+                "use_ai": true,
+                "search_query": "bird looking at camera",
+                "image_prompt": "Extreme macro photography: Foreground: A bird staring directly into the camera. Background: Slightly blurred treetops under a golden sky. Cinematic lighting: Warm, soft light with sharp focus on the bird\u2019s eyes."
+            },
+            {
+                "text": "Still think they\u2019re innocent?",
+                "use_ai": true,
+                "search_query": "bird shadow ominous",
+                "image_prompt": "Environmental documentary shot: Foreground: A bird\u2019s shadow on a textured forest floor. Background: Soft light filtering through leaves, creating intricate patterns. Cinematic lighting: High contrast, mysterious atmosphere."
+            },
+            {
+                "text": "Nature... It\u2019s full of surprises.",
+                "use_ai": true,
+                "search_query": "mysterious nature landscape",
+                "image_prompt": "Environmental documentary shot: Foreground: Mist rising in a dense forest, with birds faintly visible in the distance. Background: Layers of trees fading into the fog. Cinematic lighting: Cool, ethereal tones with soft diffused light."
+            }
+        ],
+        "caption": "Birds are not as innocent as you think... \ud83e\udd2f #shorts",
+        "youtube_title": "Do Birds Masturbate? The Shocking Truth! \ud83d\udc26 #shorts",
+        "youtube_tags": [
+            "science",
+            "biology",
+            "nature",
+            "evolution",
+            "birds",
+            "wildlife"
+        ],
+        "script_text_full": "Think birds are pure? Think again. Turns out, birds masturbate too. Wait\u2014what? Why would they? Scientists think it\u2019s evolutionary. It boosts reproductive success. And reduces disease risks. Yup, it\u2019s all about survival. Even \u2018pure\u2019 nature isn\u2019t so pure... It\u2019s weird, but it makes sense. Nature is wilder than we think. So next time you see a bird... Remember\u2014they\u2019re just like us. Still think they\u2019re innocent? Nature... It\u2019s full of surprises."
+    },
+    "full_text": "Think birds are pure? Think again. Turns out, birds masturbate too. Waitwhat? Why would they? Scientists think its evolutionary. It boosts reproductive success. And reduces disease risks. Yup, its all about survival. Even pure nature isnt so pure... Its weird, but it makes sense. Nature is wilder than we think. So next time you see a bird... Remembertheyre just like us. Still think theyre innocent? Nature... Its full of surprises.",
+    "scenes": [
+        {
+            "text": "Think birds are pure? Think again.",
+            "use_ai": true,
+            "search_query": "bird silhouette dramatic sky",
+            "image_prompt": "Environmental documentary shot: Foreground: Silhouette of a bird perched on a branch. Background: Fiery sunset sky with dramatic clouds. Cinematic lighting: High contrast, warm tones, and subtle lens flare."
+        },
+        {
+            "text": "Turns out, birds masturbate too.",
+            "use_ai": true,
+            "search_query": "bird behavior close up",
+            "image_prompt": "Extreme macro photography: Foreground: A bird's claw lightly gripping a branch. Background: Soft blurred forest greens with natural light. Cinematic lighting: Diffused sunlight highlighting the claw."
+        },
+        {
+            "text": "Wait\u2014what? Why would they?",
+            "use_ai": true,
+            "search_query": "confused animal expression",
+            "image_prompt": "Extreme macro photography: Foreground: Close-up of an owl\u2019s wide, surprised eyes. Background: Dark forest shadows with dappled light. Cinematic lighting: Moody and dramatic, with sharp contrast."
+        },
+        {
+            "text": "Scientists think it\u2019s evolutionary.",
+            "use_ai": true,
+            "search_query": "scientist in lab working",
+            "image_prompt": "Process visualization: Foreground: A researcher holding a clipboard, analyzing data. Background: A modern lab with microscopes and test tubes. Cinematic lighting: Cool tones with warm accents for contrast."
+        },
+        {
+            "text": "It boosts reproductive success.",
+            "use_ai": true,
+            "search_query": "bird mating ritual",
+            "image_prompt": "Environmental documentary shot: Foreground: Two birds performing a courtship dance. Background: Lush green foliage and soft sunlight filtering through trees. Cinematic lighting: Golden hour glow with soft focus on the background."
+        },
+        {
+            "text": "And reduces disease risks.",
+            "use_ai": true,
+            "search_query": "microscopic bacteria",
+            "image_prompt": "Extreme macro photography: Foreground: Microscopic view of bacteria on a feather. Background: Abstract glowing cellular structures. Cinematic lighting: Bioluminescent-like glow with high contrast."
+        },
+        {
+            "text": "Yup, it\u2019s all about survival.",
+            "use_ai": true,
+            "search_query": "bird flying in storm",
+            "image_prompt": "Environmental documentary shot: Foreground: A bird flying against strong wind, mid-storm. Background: Dark storm clouds with rain streaks and lightning. Cinematic lighting: Dramatic, high contrast with cold tones."
+        },
+        {
+            "text": "Even \u2018pure\u2019 nature isn\u2019t so pure...",
+            "use_ai": true,
+            "search_query": "nature duality light dark",
+            "image_prompt": "Scale comparison: Foreground: A bird perched on a branch, half in shadow, half in sunlight. Background: A mix of bright, warm sunlight and dark, moody shadows. Cinematic lighting: Stark chiaroscuro effect for duality."
+        },
+        {
+            "text": "It\u2019s weird, but it makes sense.",
+            "use_ai": true,
+            "search_query": "bird looking curious",
+            "image_prompt": "Extreme macro photography: Foreground: A bird tilting its head inquisitively. Background: Blurred green forest with bokeh effect. Cinematic lighting: Soft natural light, warm tones."
+        },
+        {
+            "text": "Nature is wilder than we think.",
+            "use_ai": true,
+            "search_query": "wild nature scenery",
+            "image_prompt": "Environmental documentary shot: Foreground: A vibrant jungle with exotic birds in motion. Background: Dense trees and cascading waterfalls. Cinematic lighting: Dynamic sunlight breaking through the canopy."
+        },
+        {
+            "text": "So next time you see a bird...",
+            "use_ai": true,
+            "search_query": "bird watching scene",
+            "image_prompt": "Environmental documentary shot: Foreground: A person holding binoculars, observing birds. Background: A calm meadow with birds flying in the distance. Cinematic lighting: Warm morning light with soft shadows."
+        },
+        {
+            "text": "Remember\u2014they\u2019re just like us.",
+            "use_ai": true,
+            "search_query": "bird looking at camera",
+            "image_prompt": "Extreme macro photography: Foreground: A bird staring directly into the camera. Background: Slightly blurred treetops under a golden sky. Cinematic lighting: Warm, soft light with sharp focus on the bird\u2019s eyes."
+        },
+        {
+            "text": "Still think they\u2019re innocent?",
+            "use_ai": true,
+            "search_query": "bird shadow ominous",
+            "image_prompt": "Environmental documentary shot: Foreground: A bird\u2019s shadow on a textured forest floor. Background: Soft light filtering through leaves, creating intricate patterns. Cinematic lighting: High contrast, mysterious atmosphere."
+        },
+        {
+            "text": "Nature... It\u2019s full of surprises.",
+            "use_ai": true,
+            "search_query": "mysterious nature landscape",
+            "image_prompt": "Environmental documentary shot: Foreground: Mist rising in a dense forest, with birds faintly visible in the distance. Background: Layers of trees fading into the fog. Cinematic lighting: Cool, ethereal tones with soft diffused light."
+>>>>>>> Stashed changes
         }
     ],
     "word_timestamps": 
