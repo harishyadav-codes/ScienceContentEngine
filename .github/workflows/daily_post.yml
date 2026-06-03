@@ -2,7 +2,7 @@ name: Daily Science Post
 
 on:
 schedule:
-# Twice daily execution
+# 10 AM + 7 PM UTC
 - cron: '0 10,19 * * *'
 
 workflow_dispatch:
@@ -12,51 +12,44 @@ contents: write
 
 jobs:
 build:
-
-```
 runs-on: ubuntu-latest
 
+```
 # Increased because:
-# - Whisper alignment
+# - AI model cold starts
 # - FFmpeg rendering
-# - HuggingFace cache warmup
+# - Whisper alignment
+# - HuggingFace cache restore
 timeout-minutes: 90
 
 env:
   # =========================
   # HUGGINGFACE STABILITY
   # =========================
-
   HF_HOME: ./hf_cache
   TRANSFORMERS_CACHE: ./hf_cache
   HF_HUB_DISABLE_TELEMETRY: 1
   TOKENIZERS_PARALLELISM: false
 
   # =========================
-  # CPU STABILITY
+  # CPU / MEMORY STABILITY
   # =========================
-
   OMP_NUM_THREADS: 1
   MKL_NUM_THREADS: 1
-
-  # =========================
-  # PYTHON STABILITY
-  # =========================
-
   PYTHONUNBUFFERED: 1
 
 steps:
 
-  # =========================================================
+  # =========================
   # CHECKOUT
-  # =========================================================
+  # =========================
 
   - name: Checkout Repository
     uses: actions/checkout@v4
 
-  # =========================================================
+  # =========================
   # PYTHON
-  # =========================================================
+  # =========================
 
   - name: Setup Python
     uses: actions/setup-python@v5
@@ -64,9 +57,9 @@ steps:
       python-version: '3.11'
       cache: 'pip'
 
-  # =========================================================
-  # SYSTEM DEPENDENCIES
-  # =========================================================
+  # =========================
+  # SYSTEM PACKAGES
+  # =========================
 
   - name: Install FFmpeg + Audio Dependencies
     run: |
@@ -76,110 +69,128 @@ steps:
         ffmpeg \
         espeak-ng \
         git \
-        wget
+        wget \
+        curl
 
-      ffmpeg -version
+  # =========================
+  # PIP
+  # =========================
 
-  # =========================================================
-  # PYTHON DEPENDENCIES
-  # =========================================================
+  - name: Upgrade pip
+    run: |
+      python -m pip install --upgrade pip wheel setuptools
 
   - name: Install Python Dependencies
     run: |
-      python -m pip install --upgrade pip setuptools wheel
       pip install -r requirements.txt
 
-  # =========================================================
-  # HUGGINGFACE CACHE
-  # =========================================================
+  # =========================
+  # CACHE HF MODELS
+  # =========================
 
-  - name: Restore HuggingFace Cache
+  - name: Cache HuggingFace Models
     uses: actions/cache@v3
     with:
       path: |
         ./hf_cache
         ~/.cache/huggingface
-      key: ${{ runner.os }}-hf-cache-v3
+      key: >
+        ${{ runner.os }}-hf-cache-v2-${{ hashFiles('requirements.txt') }}
       restore-keys: |
+        ${{ runner.os }}-hf-cache-v2-
         ${{ runner.os }}-hf-cache-
 
-  # =========================================================
-  # CREATE CACHE DIRECTORIES
-  # =========================================================
+  # =========================
+  # CACHE TORCH
+  # =========================
 
-  - name: Prepare Cache Directories
+  - name: Cache Torch Models
+    uses: actions/cache@v3
+    with:
+      path: |
+        ~/.cache/torch
+      key: >
+        ${{ runner.os }}-torch-cache-v1
+
+  # =========================
+  # VERIFY FFMPEG
+  # =========================
+
+  - name: Verify FFmpeg
+    run: |
+      ffmpeg -version
+      ffprobe -version
+
+  # =========================
+  # CREATE REQUIRED DIRS
+  # =========================
+
+  - name: Prepare Runtime Directories
     run: |
       mkdir -p hf_cache
       mkdir -p music
 
-  # =========================================================
-  # OPTIONAL MODEL PRE-WARM
-  # Prevents repeated runtime HF request storms
-  # =========================================================
-
-  - name: Warm HuggingFace Cache
-    continue-on-error: true
-    run: |
-      python - << 'EOF'
-      import os
-
-      os.environ["HF_HOME"] = "./hf_cache"
-      os.environ["TRANSFORMERS_CACHE"] = "./hf_cache"
-
-      try:
-          from sentence_transformers import SentenceTransformer
-
-          SentenceTransformer(
-              "sentence-transformers/all-MiniLM-L6-v2",
-              cache_folder="./hf_cache"
-          )
-
-          print("Semantic model cached successfully.")
-
-      except Exception as e:
-          print(f"Warmup skipped: {e}")
-      EOF
-
-  # =========================================================
-  # ENGINE EXECUTION
-  # =========================================================
+  # =========================
+  # RUN ENGINE
+  # =========================
 
   - name: Run Content Engine
     env:
       GITHUB_TOKEN: ${{ secrets.GH_TOCKEN }}
+
       GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+
       PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
+
       PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+
       INSTA_USER: ${{ secrets.INSTA_USER }}
+
       INSTA_PASS: ${{ secrets.INSTA_PASS }}
 
     run: |
       python main.py
 
-  # =========================================================
-  # VIDEO ARTIFACT
-  # =========================================================
+  # =========================
+  # ARTIFACTS
+  # =========================
 
-  - name: Upload Final Video Artifact
-    if: always()
+  - name: Upload Final Video
     uses: actions/upload-artifact@v4
+    if: always()
     with:
       name: Viral-Video-Output
       path: |
         final.mp4
+        cover.jpg
+      if-no-files-found: ignore
+
+  # =========================
+  # DEBUG LOGS
+  # =========================
+
+  - name: Upload Logs
+    uses: actions/upload-artifact@v4
+    if: always()
+    with:
+      name: Engine-Logs
+      path: |
         *.log
-      retention-days: 7
+        posted.txt
+      if-no-files-found: ignore
 
-  # =========================================================
-  # SAVE STATE FILES
-  # =========================================================
+  # =========================
+  # SAVE STATE
+  # =========================
 
-  - name: Persist Engine Memory State
+  - name: Save Engine Memory State
     if: always()
     run: |
 
       git config --global user.name "github-actions[bot]"
-      git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      git config --global user.email \
+        "github-actions[bot]@users.noreply.github.com"
 
       git add .
 
@@ -187,24 +198,33 @@ steps:
 
       git pull --rebase origin main || true
 
-      git stash pop || echo "No stash"
+      git stash pop || true
 
       git add .
 
-      git commit -m "chore: update engine memory state [skip ci]" || echo "No changes"
+      git commit -m \
+        "chore: update engine memory state [skip ci]" \
+        || echo "No changes to commit"
 
-      git push || echo "Push skipped"
+      git push || echo "Nothing to push"
 
-  # =========================================================
+  # =========================
   # FINAL CLEANUP
-  # =========================================================
+  # =========================
 
-  - name: Cleanup Temporary Files
+  - name: Cleanup Runner Storage
     if: always()
     run: |
-      rm -rf __pycache__
-      rm -rf .pytest_cache
-      rm -rf temp
-      rm -rf tmp
-      rm -rf /tmp/*
+
+      rm -rf temp || true
+
+      rm -rf __pycache__ || true
+
+      rm -rf .pytest_cache || true
+
+      find . -name "*.pyc" -delete || true
+
+      sudo apt-get clean
+
+      docker system prune -af || true
 ```
