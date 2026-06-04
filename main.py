@@ -133,32 +133,30 @@ def process_clip_ffmpeg(p_data):
     scale_filter = "scale='max(1080,iw*1920/ih)':'max(1920,ih*1080/iw)',crop=1080:1920"
     
     # 2. Global "Smartphone Pop" Grade & Vignette
-    # 15% Contrast Boost, 20% Saturation Boost, Dark Edges for Subtitle Focus
     grade_filter = "eq=contrast=1.15:saturation=1.2,vignette=PI/4"
 
+    # FIX: Added -video_track_timescale 90000 across all encoders to guarantee uniform xfade timebases
     if m_type == "color":
         lavfi_bg = f"testsrc=size=1080x1920:rate=30,boxblur=max(iw\\,ih)/10,hue=H=t*0.5,{grade_filter}"
-        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", lavfi_bg, "-t", str(dur), "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", out_file]
     
     elif m_type == "img":
         frames = int(dur * 30)
-        # 3. ARRAY OF 5 AGGRESSIVE IMAGE KINETICS
         zoompans = [
-            f"zoompan=z='min(zoom+0.005,1.5)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Push-In
-            f"zoompan=z='if(eq(in,1),1.5,max(1.001,zoom-0.005))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Fast Center Pull-Out
-            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Left -> Right
-            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30", # Smooth Time-based Pan Right -> Left
-            f"zoompan=z='if(lt(in,10),min(zoom+0.05,1.5),zoom)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30" # The Snap Zoom (1 to 1.5 in ~10 frames)
+            f"zoompan=z='min(zoom+0.005,1.5)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+            f"zoompan=z='if(eq(in,1),1.5,max(1.001,zoom-0.005))':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+            f"zoompan=z='1.25':x='(iw-iw/zoom)*(1-in/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+            f"zoompan=z='if(lt(in,10),min(zoom+0.05,1.5),zoom)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30"
         ]
         kb_filter = f"{scale_filter},{random.choice(zoompans)},{grade_filter}"
-        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", filename, "-t", str(dur), "-vf", kb_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", out_file]
     
     else:
-        # 4. "Never Static" Video Kinetics 
-        # Using d=1 for proper video frame-by-frame zoompan rendering + continuous push-in to 1.15x
-        vid_kinetic = "zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
+        # FIX: Added fps=30 to vid_kinetic. zoompan defaults to 25fps which broke the timebase for xfade!
+        vid_kinetic = "zoompan=z='min(max(zoom,pzoom)+0.0015,1.15)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920:fps=30"
         vid_filter = f"{scale_filter},{vid_kinetic},{grade_filter}"
-        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", vid_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", out_file]
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", filename, "-t", str(dur), "-vf", vid_filter, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", out_file]
 
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return out_file, dur
@@ -218,10 +216,11 @@ def job():
             else:
                 next_start = word_timestamps[min(curr_idx + num_w, len(word_timestamps)-1)]['start']
                 dur = (next_start - start_t) + 0.1
-                
+            
+            # FIX: Prevent micro-clips from reversing the xfade offset math
+            dur = max(0.5, dur)    
             curr_idx += num_w
             
-            # Add xfade transition overlap time so Whisper timestamps do NOT drift
             transition_dur = 0.3
             is_last = (i == len(media_results) - 1)
             actual_dur = dur + (transition_dur if not is_last else 0.0)
@@ -261,12 +260,20 @@ def job():
                 filter_complex += f"{current_v}[{i:d}:v]xfade=transition={t_type}:duration=0.3:offset={offset:.3f}{next_v};"
                 current_v = next_v
 
-            out_map = current_v if len(processed_files) > 2 else "[v1]"
+            # FIX: FFmpeg crashes silently if filtergraph ends in a trailing semicolon.
+            filter_complex = filter_complex.rstrip(';')
+            
+            out_map = current_v 
 
             cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_complex, "-map", out_map, "-c:v", "libx264", "-r", "30", "-pix_fmt", "yuv420p", "bg_video.mp4"]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            
+            # FIX: Added stderr catching instead of DEVNULL to expose failure contexts.
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if res.returncode != 0:
+                print(f"❌ Xfade Render Error: {res.stderr}")
+                raise Exception("Fatal error during xfade video concatenation.")
         else:
-            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["ffmpeg", "-y", "-i", processed_files[0][0], "-c", "copy", "bg_video.mp4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
         print("📝 Generating Native ASS Subtitles...")
         create_ass_subtitles(word_timestamps, "subs.ass")
@@ -284,16 +291,12 @@ def job():
             bg_m = random.choice(m_files)
             ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", os.path.join("music", bg_m)])
             
-            # ADVANCED BROADCAST MIXING:
-            # [0:v] Apply dark wash and burn ASS subtitles
-            # [1:a] Split Voiceover track into Main Mix [v_mix] and Sidechain Trigger [v_sc]
-            # [2:a] Pre-level Background Music [bg_pre]
-            # sidechaincompress: Voiceover triggers heavy ducking on the BGM track [bg_duck]
-            # amix: Combine ducked BGM and Voiceover. Post-volume boost -> True Peak Limiter
+            # FIX: Added `aresample=48000,aformat=channel_layouts=stereo` logic. 
+            # sidechaincompress will violently crash if TTS audio and BG music differ in layouts/sample rate.
             filter_complex = (
                 "[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.15:t=fill,ass='subs.ass'[v];"
-                "[1:a]asplit=2[v_mix][v_sc];"
-                "[2:a]volume=0.2[bg_pre];"
+                "[1:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[v_mix][v_sc];"
+                "[2:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.2[bg_pre];"
                 "[bg_pre][v_sc]sidechaincompress=threshold=-20dB:ratio=5:attack=10:release=300[bg_duck];"
                 "[v_mix][bg_duck]amix=inputs=2:duration=first:dropout_transition=2[mixed];"
                 "[mixed]volume=2.0,alimiter=limit=-1.5dB[a]"
@@ -308,7 +311,6 @@ def job():
 
         ffmpeg_cmd.extend(["-filter_complex", filter_complex])
         ffmpeg_cmd.extend(map_args)
-        # Upgraded final audio output to high quality AAC 256k
         ffmpeg_cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12M", "-c:a", "aac", "-b:a", "256k", "final.mp4"])
         
         subprocess.run(ffmpeg_cmd, check=True)
@@ -317,7 +319,6 @@ def job():
         subprocess.run(["ffmpeg", "-y", "-ss", "00:00:01.500", "-i", "final.mp4", "-vframes", "1", "cover.jpg"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
         upload_to_youtube("final.mp4", data)
-        
         upload_to_instagram("final.mp4", data.get('caption', ''))
 
         with open("posted.txt", "a") as f: f.write(article['link'] + "\n")
