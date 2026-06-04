@@ -5,7 +5,7 @@ on:
     # Triggers at 10 AM and 7 PM UTC. 
     # If your engine makes 4 videos a day, ensure your job() loop in python 
     # handles the batching, or adjust this cron to fire 4 times a day.
-    - cron:   
+    - cron: '0 10,19 * * *'   
   workflow_dispatch:        
 
 permissions:
