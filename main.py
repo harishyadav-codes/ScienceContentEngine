@@ -113,8 +113,10 @@ FFMPEG_TIMEOUT = 420
 # =========================================================
 
 class TimeoutHTTPAdapter(HTTPAdapter):
-    _CONNECT_TIMEOUT = 10   
-    _READ_TIMEOUT    = 45   
+    # Free-tier APIs (like Pollinations) can take up to 2 minutes to process a request
+    # heavily loaded GPUs. The read timeout MUST accommodate this.
+    _CONNECT_TIMEOUT = 15   
+    _READ_TIMEOUT    = 120   
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -126,9 +128,12 @@ class TimeoutHTTPAdapter(HTTPAdapter):
 session = requests.Session()
 session.verify = _SSL_VERIFY
 
+# Aggressive exponential backoff.
+# If we hit a 429 Rate Limit, we wait significantly longer between retries 
+# (e.g., 0s, 8s, 16s, 32s, 64s) to ensure the API unblocks us.
 retry_strategy = Retry(
-    total=4,
-    backoff_factor=1.5,
+    total=5,
+    backoff_factor=4.0,
     status_forcelist=[429, 500, 502, 503, 504],
     allowed_methods=["GET", "POST"]
 )
@@ -335,7 +340,7 @@ def generate_ai_image(prompt, filename):
                     if chunk: f.write(chunk)
             ensure_file_exists(filename, minimum_bytes=5000)
             return True
-        except Exception: time.sleep(4)
+        except Exception: time.sleep(8)
     return False
 
 # =========================================================
