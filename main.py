@@ -347,7 +347,7 @@ def generate_ai_image(prompt, filename):
             return True
         except Exception as e: 
             logger.warning(f"AI image generation error: {e}")
-            time.sleep(6)
+            time.sleep(15)
     return False
 
 # =========================================================
