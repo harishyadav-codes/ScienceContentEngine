@@ -1,10 +1,11 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V74.2
+# ELITE ENTERPRISE V75.0
 # CI/CD RUNNER OPTIMIZED (STRICT SEQUENTIAL)
 # Fixes applied: 
+#   - Removed custom TimeoutHTTPAdapter (using native Session.get timeouts)
+#   - Upgraded Pollinations to new 'gen.pollinations.ai' endpoint
 #   - Explicitly forced -r 30 to fix FFmpeg xfade 25fps mismatch (Error 234)
-#   - Hardened Pollinations.ai fallback (Resolution caps, User-Agent, Prompt Truncation)
 # ===========================
 
 import os
@@ -55,7 +56,7 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S"
 )
 
-logger = logging.getLogger("V74_ENGINE")
+logger = logging.getLogger("V75_ENGINE")
 
 # =========================================================
 # ML IMPORTS
@@ -109,31 +110,21 @@ MINIMUM_CLIP_DURATION = 1.15
 FFMPEG_TIMEOUT = 420
 
 # =========================================================
-# HTTP ADAPTER
+# PURE NETWORK SESSION (NATIVE)
 # =========================================================
-
-class TimeoutHTTPAdapter(HTTPAdapter):
-    _CONNECT_TIMEOUT = 15   
-    _READ_TIMEOUT    = 120   
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-    def send(self, *args, **kwargs):
-        kwargs.setdefault("timeout", (self._CONNECT_TIMEOUT, self._READ_TIMEOUT))
-        return super().send(*args, **kwargs)
 
 session = requests.Session()
 session.verify = _SSL_VERIFY
 
+# Standard native retry strategy. No custom adapters needed.
 retry_strategy = Retry(
-    total=5,
-    backoff_factor=4.0,
-    status_forcelist=[429, 500, 502, 503, 504],
-    allowed_methods=["GET", "POST"]
+    total=4,
+    backoff_factor=2.0,
+    status_forcelist=[429, 500, 502, 503, 504]
 )
 
-adapter = TimeoutHTTPAdapter(
+# Mount the standard HTTPAdapter
+adapter = HTTPAdapter(
     pool_connections=10,
     pool_maxsize=10,
     max_retries=retry_strategy
@@ -322,24 +313,23 @@ def escape_ass_path(path):
 
 def generate_ai_image(prompt, filename):
     filename = register_temp_file(filename)
-    
-    # FIX: Truncate prompt to 150 chars to avoid Free-tier 400 Bad Request/500 errors
     safe_prompt = clean_text(prompt)[:150]
     encoded = urllib.parse.quote(f"Cinematic science documentary still, ultra realistic, 9:16 portrait, textless, {safe_prompt}")
     
-    # FIX: Dropped to stable 1080x1920 to prevent free-tier GPU overload timeouts
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true"
+    # UPGRADED: Pollinations moved their core generator to gen.pollinations.ai 
+    url = f"https://gen.pollinations.ai/image/{encoded}?width=1080&height=1920&nologo=true"
     
-    # FIX: Added User-Agent. Free endpoints often block generic python-requests.
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
 
     for attempt in range(3):
         try:
             logger.info(f"Generating AI image | Attempt {attempt+1}")
-            response = session.get(url, headers=headers, stream=True, timeout=120)
+            # PURE NATIVE TIMEOUT: 15s to connect, 120s to wait for GPU rendering.
+            response = session.get(url, headers=headers, stream=True, timeout=(15, 120))
             response.raise_for_status()
+            
             with open(filename, "wb") as f:
                 for chunk in response.iter_content(8192):
                     if chunk: f.write(chunk)
@@ -347,7 +337,7 @@ def generate_ai_image(prompt, filename):
             return True
         except Exception as e: 
             logger.warning(f"AI image generation error: {e}")
-            time.sleep(15)
+            time.sleep(5)
     return False
 
 # =========================================================
@@ -361,7 +351,7 @@ def get_best_stock_video(scene_text, keyword, headers):
     if PEXELS_KEY:
         for q in queries:
             try:
-                response = session.get(f"https://api.pexels.com/videos/search?query={urllib.parse.quote(q)}&per_page=12&orientation=portrait", headers=headers, timeout=25)
+                response = session.get(f"https://api.pexels.com/videos/search?query={urllib.parse.quote(q)}&per_page=12&orientation=portrait", headers=headers, timeout=(10, 30))
                 if response.status_code != 200: continue
                 for vid in response.json().get("videos", []):
                     valid_files = [f for f in vid.get("video_files", []) if f.get("width", 0) >= 720]
@@ -378,7 +368,7 @@ def get_best_stock_video(scene_text, keyword, headers):
     if PIXABAY_KEY and not best_url:
         for q in queries:
             try:
-                response = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(q)}&per_page=12", timeout=25)
+                response = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(q)}&per_page=12", timeout=(10, 30))
                 if response.status_code != 200: continue
                 for hit in response.json().get("hits", []):
                     large = hit.get("videos", {}).get("large", {})
@@ -405,7 +395,7 @@ def download_media_worker(index, scene, headers):
     video_url = get_best_stock_video(scene_text, search_query, headers)
     if video_url:
         try:
-            with session.get(video_url, stream=True, timeout=60) as r:
+            with session.get(video_url, stream=True, timeout=(10, 60)) as r:
                 r.raise_for_status()
                 with open(mp4_path, "wb") as f:
                     for chunk in r.iter_content(chunk_size=1024 * 128):
@@ -421,7 +411,7 @@ def download_media_worker(index, scene, headers):
     return ("color", None)
 
 # =========================================================
-# KINETIC VIDEO PROCESSING
+# KINETIC VIDEO PROCESSING (XFADE FIX)
 # =========================================================
 
 def normalize_duration(value):
@@ -443,6 +433,8 @@ def process_clip_ffmpeg(payload):
 
     logger.info(f"Rendering clip {index} | Type={media_type} | Duration={duration}")
 
+    # TIMEBASE FIX: settb=1/90000 ensures ALL processed clips have identical 
+    # internal frame clocks. This prevents FFmpeg xfade from crashing.
     post_chain = (
         "fps=30,"
         "setsar=1,"
@@ -465,7 +457,7 @@ def process_clip_ffmpeg(payload):
     else:
         command.extend(["-f", "lavfi", "-i", f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}", "-t", str(duration), "-an"])
 
-    # FIX: Explicitly forcing -r 30 on the output container ensures Pixabay's native 25fps 
+    # FRAME RATE FIX: Explicitly forcing -r 30 on the output container ensures Pixabay's native 25fps 
     # doesn't bypass the filtergraph and break the final xfade assembly.
     command.extend([
         "-c:v", "libx264", "-preset", "medium", "-crf", "21", 
@@ -583,7 +575,7 @@ def append_posted_link(link):
 def job():
     boot_memory = get_memory_mb()
     logger.info("================================")
-    logger.info("V74.2 ENGINE BOOT (STRICT SEQUENTIAL)")
+    logger.info("V75 ENGINE BOOT (API RATE-LIMIT OPTIMIZED)")
     logger.info("================================")
 
     try:
