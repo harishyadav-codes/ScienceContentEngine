@@ -1,10 +1,10 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V74.0
+# ELITE ENTERPRISE V74.2
 # CI/CD RUNNER OPTIMIZED (STRICT SEQUENTIAL)
 # Fixes applied: 
-#   - Purged ThreadPoolExecutor for GitHub Actions stability
-#   - Fixed FFmpeg xfade timebase mismatch (Error 234)
+#   - Explicitly forced -r 30 to fix FFmpeg xfade 25fps mismatch (Error 234)
+#   - Hardened Pollinations.ai fallback (Resolution caps, User-Agent, Prompt Truncation)
 # ===========================
 
 import os
@@ -113,8 +113,6 @@ FFMPEG_TIMEOUT = 420
 # =========================================================
 
 class TimeoutHTTPAdapter(HTTPAdapter):
-    # Free-tier APIs (like Pollinations) can take up to 2 minutes to process a request
-    # heavily loaded GPUs. The read timeout MUST accommodate this.
     _CONNECT_TIMEOUT = 15   
     _READ_TIMEOUT    = 120   
 
@@ -128,9 +126,6 @@ class TimeoutHTTPAdapter(HTTPAdapter):
 session = requests.Session()
 session.verify = _SSL_VERIFY
 
-# Aggressive exponential backoff.
-# If we hit a 429 Rate Limit, we wait significantly longer between retries 
-# (e.g., 0s, 8s, 16s, 32s, 64s) to ensure the API unblocks us.
 retry_strategy = Retry(
     total=5,
     backoff_factor=4.0,
@@ -327,20 +322,32 @@ def escape_ass_path(path):
 
 def generate_ai_image(prompt, filename):
     filename = register_temp_file(filename)
-    encoded = urllib.parse.quote(f"High-end cinematic science documentary still, ultra realistic, 9:16 portrait, textless, {clean_text(prompt)}")
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1620&height=2880&enhance=true&nologo=true"
     
+    # FIX: Truncate prompt to 150 chars to avoid Free-tier 400 Bad Request/500 errors
+    safe_prompt = clean_text(prompt)[:150]
+    encoded = urllib.parse.quote(f"Cinematic science documentary still, ultra realistic, 9:16 portrait, textless, {safe_prompt}")
+    
+    # FIX: Dropped to stable 1080x1920 to prevent free-tier GPU overload timeouts
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true"
+    
+    # FIX: Added User-Agent. Free endpoints often block generic python-requests.
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+
     for attempt in range(3):
         try:
             logger.info(f"Generating AI image | Attempt {attempt+1}")
-            response = session.get(url, stream=True, timeout=90)
+            response = session.get(url, headers=headers, stream=True, timeout=120)
             response.raise_for_status()
             with open(filename, "wb") as f:
                 for chunk in response.iter_content(8192):
                     if chunk: f.write(chunk)
             ensure_file_exists(filename, minimum_bytes=5000)
             return True
-        except Exception: time.sleep(8)
+        except Exception as e: 
+            logger.warning(f"AI image generation error: {e}")
+            time.sleep(6)
     return False
 
 # =========================================================
@@ -354,7 +361,7 @@ def get_best_stock_video(scene_text, keyword, headers):
     if PEXELS_KEY:
         for q in queries:
             try:
-                response = session.get(f"https://api.pexels.com/videos/search?query={urllib.parse.quote(q)}&per_page=12&orientation=portrait", headers=headers, timeout=15)
+                response = session.get(f"https://api.pexels.com/videos/search?query={urllib.parse.quote(q)}&per_page=12&orientation=portrait", headers=headers, timeout=25)
                 if response.status_code != 200: continue
                 for vid in response.json().get("videos", []):
                     valid_files = [f for f in vid.get("video_files", []) if f.get("width", 0) >= 720]
@@ -371,7 +378,7 @@ def get_best_stock_video(scene_text, keyword, headers):
     if PIXABAY_KEY and not best_url:
         for q in queries:
             try:
-                response = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(q)}&per_page=12", timeout=15)
+                response = session.get(f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(q)}&per_page=12", timeout=25)
                 if response.status_code != 200: continue
                 for hit in response.json().get("hits", []):
                     large = hit.get("videos", {}).get("large", {})
@@ -414,7 +421,7 @@ def download_media_worker(index, scene, headers):
     return ("color", None)
 
 # =========================================================
-# KINETIC VIDEO PROCESSING (WITH XFADE TIMEBASE FIX)
+# KINETIC VIDEO PROCESSING
 # =========================================================
 
 def normalize_duration(value):
@@ -436,9 +443,8 @@ def process_clip_ffmpeg(payload):
 
     logger.info(f"Rendering clip {index} | Type={media_type} | Duration={duration}")
 
-    # TIMEBASE FIX: settb=1/90000 ensures ALL processed clips have identical 
-    # internal frame clocks. This completely prevents FFmpeg xfade from crashing.
     post_chain = (
+        "fps=30,"
         "setsar=1,"
         "format=yuv420p,"
         "eq=contrast=1.08:saturation=1.15,"
@@ -450,19 +456,20 @@ def process_clip_ffmpeg(payload):
 
     if media_type == "img":
         zoom_filter = build_zoompan_filter(duration)
-        filter_chain = f"scale=1620:2880:force_original_aspect_ratio=increase:flags=lanczos,crop=1620:2880,fps=30,{zoom_filter},{post_chain}"
+        filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{zoom_filter},{post_chain}"
         command.extend(["-loop", "1", "-i", input_file, "-t", str(duration), "-vf", filter_chain, "-an"])
     elif media_type == "vid":
-        pre_chain = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30"
+        pre_chain = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
         zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
         command.extend(["-stream_loop", "-1", "-i", input_file, "-t", str(duration), "-vf", f"{pre_chain},{zoom_filter_vid},{post_chain}", "-an"])
     else:
         command.extend(["-f", "lavfi", "-i", f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}", "-t", str(duration), "-an"])
 
-    # TIMEBASE FIX: -video_track_timescale 90000 locks the MP4 container timebase.
+    # FIX: Explicitly forcing -r 30 on the output container ensures Pixabay's native 25fps 
+    # doesn't bypass the filtergraph and break the final xfade assembly.
     command.extend([
         "-c:v", "libx264", "-preset", "medium", "-crf", "21", 
-        "-pix_fmt", "yuv420p", "-video_track_timescale", "90000", 
+        "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "90000", 
         "-movflags", "+faststart", output_file
     ])
 
@@ -576,7 +583,7 @@ def append_posted_link(link):
 def job():
     boot_memory = get_memory_mb()
     logger.info("================================")
-    logger.info("V74 ENGINE BOOT (STRICT SEQUENTIAL)")
+    logger.info("V74.2 ENGINE BOOT (STRICT SEQUENTIAL)")
     logger.info("================================")
 
     try:
@@ -616,18 +623,21 @@ def job():
         log_memory_delta("audio_generation", phase_memory)
         aggressive_gc("audio_generation")
 
-        # 3. Media Acquisition (STRICTLY SEQUENTIAL)
+        # 3. Media Acquisition (STRICTLY SEQUENTIAL WITH POLITE JITTER)
         phase_memory = get_memory_mb()
         headers = {"Authorization": PEXELS_KEY} if PEXELS_KEY else {}
         media_results = [None] * len(scenes)
 
-        # Removed ThreadPoolExecutor to prevent API hammering and TOCTOU bugs on GH Actions
         for i, scene in enumerate(scenes):
             try:
                 media_results[i] = download_media_worker(i, scene, headers)
             except Exception as e:
                 logger.warning(f"Media worker failed for scene {i}: {e}")
                 media_results[i] = ("color", None)
+            
+            # Polite Jitter: Ensures we do not fire off consecutive network requests 
+            # too quickly, preventing API bans on free tiers.
+            time.sleep(2)
 
         log_memory_delta("media_acquisition", phase_memory)
         aggressive_gc("media_acquisition")
@@ -638,7 +648,6 @@ def job():
         clip_payloads = [(i, m[0] if m else "color", m[1] if m else None, durations[i]) for i, m in enumerate(media_results)]
         
         processed_files = []
-        # Removed ThreadPoolExecutor to prevent GitHub Actions RAM Overload
         for payload in clip_payloads:
             processed_files.append(process_clip_ffmpeg(payload))
 
