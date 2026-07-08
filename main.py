@@ -1,12 +1,11 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V74.2 (AUTHENTIC MEDIA BUILD)
+# ELITE ENTERPRISE V75.0 (TRUE ACOUSTIC SYNC BUILD)
 # AUDIT-HARDENED BUILD
 # Fixes Applied: 
-#   - Async Audio Execution Restoration
-#   - Whisper Math Fallbacks
-#   - FFmpeg Exit Code 234 Fix (True Duration Harvest & EOF Safety Buffer)
-#   - Timescale Uniformity for Xfade
+#   - Dynamic Clip Durations mapped to Whisper Neural Timestamps
+#   - Absolute Master Timeline Offsets (Zero Acoustic Drift)
+#   - Dynamic Scene Looping & Acoustic Boundary Cutting
 # ===========================
 
 import os
@@ -59,7 +58,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | [PID:%(process)d] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
-logger = logging.getLogger("V74_ENGINE")
+logger = logging.getLogger("V75_ENGINE")
 
 # =========================================================
 # OPTIONAL ML IMPORTS
@@ -110,7 +109,6 @@ MAX_RENDER_WORKERS = 2
 PROVIDER_WORKERS = 10 
 
 TRANSITION_DURATION = 0.35
-MINIMUM_CLIP_DURATION = 1.15
 FFMPEG_TIMEOUT = 420
 
 # =========================================================
@@ -214,7 +212,6 @@ def validate_media_integrity(path):
         return False
 
 def get_exact_video_duration(path):
-    # CRITICAL FIX: Physically measures mp4 length to prevent xfade EOF crashes
     ensure_file_exists(path)
     try:
         cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
@@ -421,8 +418,7 @@ class UsgsProvider(BaseProvider):
 
 class EsaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        results = []
-        return results
+        return []
 
 class InternetArchiveProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
@@ -569,11 +565,7 @@ def download_media_worker(index, scene):
 # KINETIC VIDEO PROCESSING
 # =========================================================
 
-def normalize_duration(value):
-    return round(max(value, MINIMUM_CLIP_DURATION), 3)
-
 def build_zoompan_filter(duration, seed_value=None):
-    # CRITICAL FIX: math.ceil ensures we always generate enough frames to satisfy the -t duration parameter
     frames = max(math.ceil(duration * 30), 30)
     presets = [
         f"zoompan=z='min(zoom+0.0025,1.18)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
@@ -584,13 +576,12 @@ def build_zoompan_filter(duration, seed_value=None):
 
 def process_clip_ffmpeg(payload):
     (index, media_type, input_file, duration) = payload
-    duration = normalize_duration(duration)
     output_file = register_temp_file(f"processed_{index}.mp4")
 
     post_chain = "setsar=1,format=yuv420p,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4"
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     
-    # CRITICAL FIX: -video_track_timescale 30000 ensures ALL clips have perfectly identical timebases for xfade
+    # Common arguments ensure all clips perfectly align in timescales for Xfade
     common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
 
     if media_type == "img":
@@ -600,6 +591,8 @@ def process_clip_ffmpeg(payload):
     elif media_type == "vid":
         zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
         filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{zoom_filter_vid},{post_chain}"
+        
+        # -stream_loop -1 seamlessly loops the background video if its intrinsic length is shorter than the dynamic duration requirement
         command.extend(["-stream_loop", "-1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
     else:
         filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
@@ -607,10 +600,9 @@ def process_clip_ffmpeg(payload):
 
     execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
     
-    # CRITICAL FIX: Harvest the true physical duration of the encoded file instead of trusting mathematical assumptions
     actual_duration = get_exact_video_duration(output_file)
-    if actual_duration < MINIMUM_CLIP_DURATION:
-        actual_duration = duration # Fallback if probe fails completely
+    if actual_duration < TRANSITION_DURATION:
+        actual_duration = duration 
         
     return (output_file, actual_duration)
 
@@ -619,22 +611,87 @@ def process_clip_ffmpeg(payload):
 # TIMELINE & MASTERING
 # =========================================================
 
-def build_scene_durations(scenes, word_timestamps, total_audio_duration):
-    scene_texts = [clean_text(s.get("text", "")) for s in scenes]
-    char_counts  = [max(len(t), 1) for t in scene_texts]
-    total_chars  = sum(char_counts)
-    durations, cumulative = [], 0
+def build_scene_durations_and_offsets(scenes, word_timestamps, total_audio_duration):
+    """
+    PRO CONTENT CREATOR FIX:
+    Maps the LLM-generated script strictly to the Whisper neural word timestamps. 
+    Returns dynamically scaled clip physical lengths and absolute xfade offset timestamps 
+    so every visual cut aligns flawlessly with the spoken sentence boundary.
+    """
+    clip_durations = []
+    xfade_offsets = []
+    SAFE_BUFFER = 0.15 
+    
+    # Fallback in case Whisper completely fails
+    if not word_timestamps:
+        scene_texts = [clean_text(s.get("text", "")) for s in scenes]
+        char_counts = [max(len(t), 1) for t in scene_texts]
+        total_chars = sum(char_counts)
+        cumulative = 0
+        
+        for i, char_count in enumerate(char_counts):
+            start_time = (cumulative / total_chars) * total_audio_duration
+            cumulative += char_count
+            end_time = (cumulative / total_chars) * total_audio_duration
+            if i == len(scenes) - 1: end_time = total_audio_duration
+            
+            spoken_dur = end_time - start_time
+            if i < len(scenes) - 1:
+                clip_dur = spoken_dur + TRANSITION_DURATION + SAFE_BUFFER
+                offset = max(0.1, end_time - TRANSITION_DURATION)
+                xfade_offsets.append(round(offset, 3))
+            else:
+                clip_dur = spoken_dur + SAFE_BUFFER
+                
+            clip_dur = max(clip_dur, TRANSITION_DURATION * 1.5)
+            clip_durations.append(round(clip_dur, 3))
+        return clip_durations, xfade_offsets
 
-    for i, count in enumerate(char_counts):
-        start = (cumulative / total_chars) * total_audio_duration
-        cumulative += count
-        end = total_audio_duration if i == len(scenes) - 1 else (cumulative / total_chars) * total_audio_duration
-        raw = max(end - start, MINIMUM_CLIP_DURATION)
-        if i < len(scenes) - 1: raw += TRANSITION_DURATION
-        durations.append(normalize_duration(raw))
-    return durations
+    # True Dynamic Acoustic Sync
+    current_wt_idx = 0
+    num_wts = len(word_timestamps)
+    
+    for i, scene in enumerate(scenes):
+        scene_text = clean_text(scene.get("text", ""))
+        
+        # Pull exact start timestamp of this specific sentence
+        start_time = word_timestamps[current_wt_idx]['start'] if current_wt_idx < num_wts else 0.0
+        
+        words_in_scene = len(scene_text.split())
+        current_wt_idx += max(words_in_scene, 1)
+        
+        # Find exactly when this sentence stops being spoken
+        end_idx = min(current_wt_idx - 1, num_wts - 1)
+        if end_idx < num_wts and end_idx >= 0:
+            end_time = word_timestamps[end_idx]['end']
+        else:
+            end_time = total_audio_duration
+            
+        # Hard lock the final clip to the end of the audio track
+        if i == len(scenes) - 1:
+            end_time = total_audio_duration
+            
+        spoken_duration = end_time - start_time
+        
+        if i < len(scenes) - 1:
+            # Physical frame length needs to cover speaking time + the transition out
+            clip_dur = spoken_duration + TRANSITION_DURATION + SAFE_BUFFER
+            
+            # The exact timeline moment the NEXT video starts fading in over this one.
+            # Triggers exactly at the sentence boundary.
+            offset = max(0.1, end_time - TRANSITION_DURATION)
+            xfade_offsets.append(round(offset, 3))
+        else:
+            clip_dur = spoken_duration + SAFE_BUFFER
+            
+        # Protect FFmpeg from crashing if AI speaks a 1-word sentence unusually fast
+        clip_dur = max(clip_dur, TRANSITION_DURATION * 1.5)
+        clip_durations.append(round(clip_dur, 3))
+        
+    return clip_durations, xfade_offsets
 
-def build_xfade_video(processed_files):
+
+def build_xfade_video(processed_files, xfade_offsets):
     output_file = register_temp_file("timeline_master.mp4")
     if len(processed_files) == 1:
         shutil.copy(processed_files[0][0], output_file)
@@ -644,25 +701,20 @@ def build_xfade_video(processed_files):
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     for clip, _ in processed_files: command.extend(["-i", clip])
 
-    # CRITICAL FIX: The Safe Frame Buffer
-    # We strip a micro 0.05s from our offset math. This guarantees we transition fully *before* # hitting the EOF of the source clips. This completely eliminates 'Failed to inject frame' crashes.
-    SAFE_BUFFER = 0.05
-
     filter_complex = []
     
-    d0 = processed_files[0][1]
-    first_offset = max(0.1, round(d0 - TRANSITION_DURATION - SAFE_BUFFER, 3))
+    # First Offset (Clip 0 to 1) 
+    first_offset = xfade_offsets[0]
     filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
     
     current_tag = "[v1]"
-    accumulated = d0 + processed_files[1][1] - (2 * TRANSITION_DURATION) - (2 * SAFE_BUFFER)
 
+    # Iterate through all absolute timeline offsets
     for i in range(2, len(processed_files)):
-        offset = max(0.1, round(accumulated, 3))
+        offset = xfade_offsets[i-1]
         next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
         filter_complex.append(f"{current_tag}[{i}:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={offset}{next_tag}")
         current_tag = next_tag
-        accumulated += processed_files[i][1] - TRANSITION_DURATION - SAFE_BUFFER
 
     command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
     execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
@@ -720,7 +772,7 @@ def append_posted_link(link):
 def job():
     boot_memory = get_memory_mb()
     logger.info("==============================================")
-    logger.info("V74.2 ENGINE BOOT (AUTHENTIC MEDIA ARCH)")
+    logger.info("V75.0 ENGINE BOOT (TRUE ACOUSTIC SYNC BUILD)")
     logger.info("==============================================")
 
     try:
@@ -753,14 +805,14 @@ def job():
                 word_timestamps.append({"word": word, "start": current, "end": current + duration})
                 current += duration
 
-        # 3. Media Acquisition via New Authentic AssetManager
+        # 3. Media Acquisition
         media_results = [None] * len(scenes)
         for i, scene in enumerate(scenes):
             try: media_results[i] = download_media_worker(i, scene)
             except Exception as e: media_results[i] = ("color", None)
 
-        # 4. Timeline
-        durations = build_scene_durations(scenes, word_timestamps, audio_duration)
+        # 4. Dynamic Timeline Architecture
+        durations, offsets = build_scene_durations_and_offsets(scenes, word_timestamps, audio_duration)
         clip_payloads = [(i, m[0], m[1], durations[i]) if m else (i, "color", None, durations[i]) for i, m in enumerate(media_results)]
 
         # 5. Parallel FFmpeg Renders
@@ -770,7 +822,7 @@ def job():
                 processed_files.append(result)
 
         # 6. Assembly & Finishing
-        timeline_video = build_xfade_video(processed_files)
+        timeline_video = build_xfade_video(processed_files, offsets)
         subtitle_file = register_temp_file("subs.ass")
         create_ass_subtitles(word_timestamps, subtitle_file)
         
