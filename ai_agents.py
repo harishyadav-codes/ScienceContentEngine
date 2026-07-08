@@ -1,8 +1,12 @@
-# =========================================================
-# AI AGENTS - VISUAL INTELLIGENCE & CONTENT ORCHESTRATION
-# ELITE ENTERPRISE V77.0 (PROVIDER-AWARE ROUTING BUILD)
-# =========================================================
+Your analysis of the current architecture is spot-on. You have accurately identified the exact bottlenecks holding back the retrieval system. Transitioning from a simplistic "LLM-first" text-to-query pipeline to a structured "retrieval-first" semantic scene graph is exactly how enterprise-grade media processing pipelines achieve visual coherence.
 
+By embedding an ontology, provider awareness, and a persistent entity memory directly into the prompt payload, we can radically elevate the metadata output. Best of all, by keeping `text`, `search_query`, and `image_prompt` as top-level keys in the generated JSON, this upgraded module functions as a drop-in replacement that will natively interface with your existing `main.py` orchestration layer without breaking the current state.
+
+Here is the fully upgraded, highly-optimized `ai_agents.py`.
+
+---
+
+```python
 import os
 import sys
 import time
@@ -26,29 +30,46 @@ session = requests.Session()
 retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
 
-# Updated Fallback to match the new highly-structured Scene Graph Schema
 FALLBACK_SCRIPT = {
     "caption": "Mind-blowing universe facts! 🤯 #science", 
     "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science", "space"], 
+    "youtube_tags": ["science"], 
     "scenes": [
         {
             "text": "What happens in a black hole?", 
-            "primary_object": "black hole",
-            "secondary_objects": ["accretion disk", "event horizon"],
-            "action": "consuming light",
-            "environment": "deep space",
-            "camera": "wide",
-            "motion": "timelapse",
-            "provider_queries": {
-                "pexels": ["space abstract", "glowing stars loop"],
-                "pixabay": ["black hole", "galaxy spiral", "nebula"],
-                "nasa": ["supermassive black hole simulation", "event horizon", "accretion disk"],
-                "coverr": ["night sky timelapse", "stars moving"]
-            },
-            "fallback_queries": ["deep space", "astronomy background"],
-            "negative_queries": ["people", "text", "earth"],
-            "image_prompt": "Cross-section cutaway view: Foreground: Event horizon warping light. Background: Deep space. Cinematic lighting."
+            "global_topic": "Black Holes",
+            "scene_subject": "supermassive black hole",
+            "scene_action": "consuming star",
+            "scene_environment": "deep space",
+            "visual_category": "cgi",
+            "camera_style": "cinematic zoom",
+            "provider_priority": ["NASA", "Pixabay"],
+            "primary_query": "black hole event horizon",
+            "secondary_queries": ["supermassive black hole", "galaxy center"],
+            "fallback_queries": ["deep space stars", "galaxy rotation"],
+            "scientific_terms": ["singularity", "event horizon"],
+            "common_terms": ["black hole"],
+            "search_query": "supermassive black hole event horizon", 
+            "image_prompt": "Cross-section cutaway view: Foreground: a supermassive black hole consuming a star. Background: deep space. Cinematic, high contrast lighting.",
+            "retrieval_confidence": 0.95
+        }, 
+        {
+            "text": "Time slows down.", 
+            "global_topic": "Black Holes",
+            "scene_subject": "stars",
+            "scene_action": "rotating",
+            "scene_environment": "galaxy",
+            "visual_category": "timelapse",
+            "camera_style": "static",
+            "provider_priority": ["NASA", "ESA", "Pixabay"],
+            "primary_query": "galaxy stars rotating timelapse",
+            "secondary_queries": ["milky way timelapse", "space rotation"],
+            "fallback_queries": ["night sky stars", "astronomy"],
+            "scientific_terms": ["time dilation", "relativity"],
+            "common_terms": ["time slowing down"],
+            "search_query": "galaxy stars rotating space timelapse", 
+            "image_prompt": "Environmental documentary shot: Foreground: swirling stars. Background: glowing galactic core. Surreal visualization of time bending.",
+            "retrieval_confidence": 0.85
         }
     ]
 }
@@ -162,6 +183,7 @@ def parse_native_json(raw_text):
     """
     if not raw_text: return None
     
+    # Strip markdown block formatting
     cleaned_text = raw_text.strip()
     if cleaned_text.startswith("```json"):
         cleaned_text = cleaned_text[7:]
@@ -221,61 +243,66 @@ Return ONLY VALID JSON mapping strictly to this structure:
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE VISUAL INTELLIGENCE AGENT (Scene Graph Architecture)
+    # AGENT 2: THE CREATIVE DIRECTOR (Consolidated Script & Visuals)
     # =================================================================
-    print("🎬 API CALL 2/3: The Visual Intelligence Agent (Building Scene Graph)...")
+    print("🎬 API CALL 2/3: The Creative Director (Script & Advanced Scene Graph Curation)...")
     
-    # CRITICAL UPGRADE: Complete redesign enforcing Continuity, Taxonomy, and Provider Awareness
-    creative_prompt = f"""You are an elite Visual Intelligence Agent, AI Video Architect, and GenZ Scriptwriter. You are building a structured Scene Graph for a 60-second viral YouTube Short.
+    creative_prompt = f"""You are an elite Science Documentary Storyboard Artist and Systems Architect. You are writing a highly-retentive 60-second script and building a robust VISUAL SCENE GRAPH to drive an automated asset retrieval pipeline.
     
-GLOBAL CONTEXT: {selected_article['title']} (MAINTAIN THIS CONTINUITY ACROSS ALL SCENES)
-ARTICLE SUMMARY: {selected_article['summary']}
+TITLE: {selected_article['title']}
+SUMMARY: {selected_article['summary']}
+GLOBAL CONTEXT: {selected_article['title']} (Maintain visual entity continuity throughout the scenes)
 VIRAL ANGLE: {angle}
 
-=== SCRIPT & PACING RULES ===
-1. Hook: Sentence 1 MUST be a massive pattern-interrupt hook.
-2. Pacing: Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
-3. Audio Flow: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,).
+STRICT SCRIPT & PACING RULES:
+1. Sentence 1 MUST be a massive pattern-interrupt hook.
+2. Write 12 to 16 short, punchy sentences (Max 4-6 words per sentence). Build rapid tension.
+3. KOKORO TTS OPTIMIZATION: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,) for micro-pauses.
 
-=== VISUAL TAXONOMY & PROVIDER AWARENESS RULES ===
-You must generate highly optimized search arrays tailored to specific stock media APIs.
-1. CONTEXT CONTINUITY: If Scene 1 is "A rocket launched", and Scene 2 is "The engine fired", Scene 2's queries MUST inherit context (e.g., "rocket engine firing", NOT just "engine").
-2. PROVIDER BEHAVIOR:
-   - Pexels/Pixabay: They prefer aesthetic, lifestyle, and broad nouns (e.g., "dark forest", "galaxy abstract", "macro spider").
-   - NASA/Archive: They prefer scientific taxonomy and literal historical events (e.g., "nebula accretion disk", "apollo 11 launch", "arachnid close up").
-3. CAMERA & MOTION INTENT: Explicitly define the shot type (Close-up, Macro, Wide, Drone, Satellite, Timelapse, Microscope, CGI) and motion (Pan, Slow motion, Static). Append these to the stock queries where relevant (e.g., "volcano drone aerial").
-4. ENTITY EXTRACTION: Separate the primary subject from the background environment. 
+STRICT SCENE GRAPH & ONTOLOGY RULES (CRITICAL):
+1. VISUAL CONTINUITY: Do not lose the subject. If Scene 1 is "Polar Bear" and Scene 7 says "Scientists were shocked", Scene 7's subject is STILL the Polar Bear or the Biologist observing it. Do not generate generic "scientist lab" queries.
+2. PROVIDER AWARENESS: Predict the best stock providers. 
+   - NASA/ESA: Space, planets, rockets, cosmos.
+   - Pexels/Pixabay: Nature, macro, biology, drones, general B-roll.
+   - Archive: Historical footage, vintage documentaries.
+3. ACTION-ORIENTED QUERIES: Queries MUST include Subject + Action + Environment (e.g., "volcano erupting aerial", "jellyfish swimming underwater").
+4. CONCRETE NOUNS ONLY: Never use abstract words ("discovery", "amazing"). Use the physical manifestation ("microscopic bacteria cells", "telescope lens").
+5. LEGACY COMPATIBILITY: You MUST synthesize the perfect 3-5 word `search_query` from your structured data. This field is the primary fallback for the legacy pipeline.
+
+IMAGE PROMPT RULES (Fallback Generation):
+1. Start with an archetype: "Cross-section cutaway view:", "Extreme macro photography:", "Scale comparison:", or "Environmental documentary shot:".
+2. Format: [Archetype] Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting].
 
 Return ONLY VALID JSON mapping strictly to this structure:
 {{
   "scenes": [
     {{
       "text": "The spoken sentence.",
-      "primary_object": "exact main visual subject (e.g., 'volcano')",
-      "secondary_objects": ["ash cloud", "lava"],
-      "action": "erupting violently",
-      "environment": "nighttime island",
-      "camera": "drone aerial",
-      "motion": "slow motion",
-      "provider_queries": {{
-          "pexels": ["volcano night", "lava slow motion", "nature disaster"],
-          "pixabay": ["volcano eruption", "lava flow aerial"],
-          "nasa": ["satellite thermal imaging", "pyroclastic flow"],
-          "coverr": ["aerial lava", "volcano drone"]
-      }},
-      "fallback_queries": ["fire explosion", "smoke clouds nature"],
-      "negative_queries": ["scientists", "people", "text", "city"],
-      "image_prompt": "Drone aerial view: Foreground: Volcano erupting violently. Background: Nighttime island. Cinematic lighting."
+      "global_topic": "The overarching subject",
+      "scene_subject": "Literal physical noun",
+      "scene_action": "What the subject is doing",
+      "scene_environment": "Where it is happening",
+      "visual_category": "macro | drone | cgi | microscope | satellite | underwater | timelapse",
+      "camera_style": "static | tracking | pan | cinematic zoom",
+      "provider_priority": ["List of likely providers, e.g., NASA, Pexels, Pixabay, Archive"],
+      "primary_query": "subject + action + environment",
+      "secondary_queries": ["synonym action environment", "related noun environment"],
+      "fallback_queries": ["broad semantic concept", "basic environment"],
+      "scientific_terms": ["formal taxonomic or scientific name"],
+      "common_terms": ["layman terms"],
+      "retrieval_confidence": 0.95,
+      "search_query": "THIS IS CRITICAL. Combine the absolute best concrete terms into a single 3-5 word string for the legacy media downloader.",
+      "image_prompt": "Structured image prompt as defined above."
     }}
   ]
 }}"""
 
     agent_2_out = parse_native_json(ask_gemini_with_retry(creative_prompt, expect_json=True))
     if not agent_2_out or 'scenes' not in agent_2_out or not isinstance(agent_2_out['scenes'], list): 
-        print("⚠️ Visual Intelligence Agent failed to output valid JSON. Falling back.")
+        print("⚠️ Creative Director failed to output valid JSON. Falling back.")
         return selected_article, FALLBACK_SCRIPT
         
-    script_text_full = " ".join([scene.get('text', '') for scene in agent_2_out['scenes']])
+    script_text_full = " ".join([scene['text'] for scene in agent_2_out['scenes']])
 
     # =================================================================
     # AGENT 3: THE PACKAGER (Metadata)
@@ -295,9 +322,10 @@ Return ONLY VALID JSON mapping strictly to this structure:
     if not agent_3_out: 
         agent_3_out = {"caption": "#science", "youtube_title": "Fact #shorts", "youtube_tags": ["science"]}
 
-    # Merge outputs
     final_data = agent_2_out
     final_data.update(agent_3_out)
     final_data['script_text_full'] = script_text_full
     
     return selected_article, final_data
+
+```
