@@ -1,3 +1,8 @@
+# =========================================================
+# AI AGENTS - VISUAL INTELLIGENCE & CONTENT ORCHESTRATION
+# ELITE ENTERPRISE V77.0 (PROVIDER-AWARE ROUTING BUILD)
+# =========================================================
+
 import os
 import sys
 import time
@@ -21,13 +26,30 @@ session = requests.Session()
 retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
 
+# Updated Fallback to match the new highly-structured Scene Graph Schema
 FALLBACK_SCRIPT = {
     "caption": "Mind-blowing universe facts! 🤯 #science", 
     "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science"], 
+    "youtube_tags": ["science", "space"], 
     "scenes": [
-        {"text": "What happens in a black hole?", "search_query": "supermassive black hole event horizon", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, 
-        {"text": "Time slows down.", "search_query": "galaxy stars rotating space timelapse", "image_prompt": "surreal visualization of time bending in deep space glowing"}
+        {
+            "text": "What happens in a black hole?", 
+            "primary_object": "black hole",
+            "secondary_objects": ["accretion disk", "event horizon"],
+            "action": "consuming light",
+            "environment": "deep space",
+            "camera": "wide",
+            "motion": "timelapse",
+            "provider_queries": {
+                "pexels": ["space abstract", "glowing stars loop"],
+                "pixabay": ["black hole", "galaxy spiral", "nebula"],
+                "nasa": ["supermassive black hole simulation", "event horizon", "accretion disk"],
+                "coverr": ["night sky timelapse", "stars moving"]
+            },
+            "fallback_queries": ["deep space", "astronomy background"],
+            "negative_queries": ["people", "text", "earth"],
+            "image_prompt": "Cross-section cutaway view: Foreground: Event horizon warping light. Background: Deep space. Cinematic lighting."
+        }
     ]
 }
 
@@ -140,7 +162,6 @@ def parse_native_json(raw_text):
     """
     if not raw_text: return None
     
-    # Strip markdown block formatting
     cleaned_text = raw_text.strip()
     if cleaned_text.startswith("```json"):
         cleaned_text = cleaned_text[7:]
@@ -200,51 +221,61 @@ Return ONLY VALID JSON mapping strictly to this structure:
     print(f"🎯 Selected Topic: {selected_article['title']}")
 
     # =================================================================
-    # AGENT 2: THE CREATIVE DIRECTOR (Consolidated Script & Visuals)
+    # AGENT 2: THE VISUAL INTELLIGENCE AGENT (Scene Graph Architecture)
     # =================================================================
-    print("🎬 API CALL 2/3: The Creative Director (Script & B-Roll Curation)...")
+    print("🎬 API CALL 2/3: The Visual Intelligence Agent (Building Scene Graph)...")
     
-    # CRITICAL AI FIX: Elite Prompt Engineering for Context-Aware B-Roll
-    creative_prompt = f"""You are an elite Science Documentary Storyboard Artist and GenZ Scriptwriter. Write a fast-paced, high-retention 60-second YouTube Shorts script and perfectly curate the stock video search queries.
+    # CRITICAL UPGRADE: Complete redesign enforcing Continuity, Taxonomy, and Provider Awareness
+    creative_prompt = f"""You are an elite Visual Intelligence Agent, AI Video Architect, and GenZ Scriptwriter. You are building a structured Scene Graph for a 60-second viral YouTube Short.
     
-TITLE: {selected_article['title']}
-SUMMARY: {selected_article['summary']}
-GLOBAL CONTEXT: {selected_article['title']} (Always keep this overall theme in mind for visual searches)
+GLOBAL CONTEXT: {selected_article['title']} (MAINTAIN THIS CONTINUITY ACROSS ALL SCENES)
+ARTICLE SUMMARY: {selected_article['summary']}
 VIRAL ANGLE: {angle}
 
-STRICT SCRIPT & PACING RULES:
-1. Sentence 1 MUST be a massive pattern-interrupt hook.
-2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
-3. Build rapid tension. No fluff. Keep energy high and end with a loopable thought.
-4. KOKORO TTS OPTIMIZATION: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,) for micro-pauses.
+=== SCRIPT & PACING RULES ===
+1. Hook: Sentence 1 MUST be a massive pattern-interrupt hook.
+2. Pacing: Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
+3. Audio Flow: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,).
 
-STRICT B-ROLL SEARCH QUERY RULES (CRITICAL):
-1. Think like a professional video editor searching Pexels, NASA, or Pixabay APIs. Stock engines ONLY understand LITERAL, CONCRETE visual nouns.
-2. CONTEXT BINDING: If the global context is "Space", and the sentence is "Scientists were shocked", DO NOT search "scientists" (which returns generic medical labs). You MUST contextualize it: search "NASA control room" or "astronomer looking through telescope".
-3. NO ABSTRACT WORDS: Never search "discovery", "truth", "amazing", or "scary". Search for the physical object: "black hole galaxy", "rocket launch night", "microscopic bacteria cells".
-4. KEEP IT SHORT: 2 to 4 words maximum.
-
-STRICT IMAGE PROMPT RULES (For NASA/Coverr Stylistic Fallbacks):
-1. COMPOSITIONAL ARCHETYPES: Begin every image_prompt with: "Cross-section cutaway view:", "Extreme macro photography:", "Scale comparison:", or "Environmental documentary shot:".
-2. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting details].
+=== VISUAL TAXONOMY & PROVIDER AWARENESS RULES ===
+You must generate highly optimized search arrays tailored to specific stock media APIs.
+1. CONTEXT CONTINUITY: If Scene 1 is "A rocket launched", and Scene 2 is "The engine fired", Scene 2's queries MUST inherit context (e.g., "rocket engine firing", NOT just "engine").
+2. PROVIDER BEHAVIOR:
+   - Pexels/Pixabay: They prefer aesthetic, lifestyle, and broad nouns (e.g., "dark forest", "galaxy abstract", "macro spider").
+   - NASA/Archive: They prefer scientific taxonomy and literal historical events (e.g., "nebula accretion disk", "apollo 11 launch", "arachnid close up").
+3. CAMERA & MOTION INTENT: Explicitly define the shot type (Close-up, Macro, Wide, Drone, Satellite, Timelapse, Microscope, CGI) and motion (Pan, Slow motion, Static). Append these to the stock queries where relevant (e.g., "volcano drone aerial").
+4. ENTITY EXTRACTION: Separate the primary subject from the background environment. 
 
 Return ONLY VALID JSON mapping strictly to this structure:
 {{
   "scenes": [
     {{
       "text": "The spoken sentence.",
-      "search_query": "concrete literal visual nouns",
-      "image_prompt": "[Archetype] Foreground: ... Background: ..."
+      "primary_object": "exact main visual subject (e.g., 'volcano')",
+      "secondary_objects": ["ash cloud", "lava"],
+      "action": "erupting violently",
+      "environment": "nighttime island",
+      "camera": "drone aerial",
+      "motion": "slow motion",
+      "provider_queries": {{
+          "pexels": ["volcano night", "lava slow motion", "nature disaster"],
+          "pixabay": ["volcano eruption", "lava flow aerial"],
+          "nasa": ["satellite thermal imaging", "pyroclastic flow"],
+          "coverr": ["aerial lava", "volcano drone"]
+      }},
+      "fallback_queries": ["fire explosion", "smoke clouds nature"],
+      "negative_queries": ["scientists", "people", "text", "city"],
+      "image_prompt": "Drone aerial view: Foreground: Volcano erupting violently. Background: Nighttime island. Cinematic lighting."
     }}
   ]
 }}"""
 
     agent_2_out = parse_native_json(ask_gemini_with_retry(creative_prompt, expect_json=True))
     if not agent_2_out or 'scenes' not in agent_2_out or not isinstance(agent_2_out['scenes'], list): 
-        print("⚠️ Creative Director failed to output valid JSON. Falling back.")
+        print("⚠️ Visual Intelligence Agent failed to output valid JSON. Falling back.")
         return selected_article, FALLBACK_SCRIPT
         
-    script_text_full = " ".join([scene['text'] for scene in agent_2_out['scenes']])
+    script_text_full = " ".join([scene.get('text', '') for scene in agent_2_out['scenes']])
 
     # =================================================================
     # AGENT 3: THE PACKAGER (Metadata)
@@ -264,6 +295,7 @@ Return ONLY VALID JSON mapping strictly to this structure:
     if not agent_3_out: 
         agent_3_out = {"caption": "#science", "youtube_title": "Fact #shorts", "youtube_tags": ["science"]}
 
+    # Merge outputs
     final_data = agent_2_out
     final_data.update(agent_3_out)
     final_data['script_text_full'] = script_text_full
