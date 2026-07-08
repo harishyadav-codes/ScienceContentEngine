@@ -17,7 +17,7 @@ async def generate_perfect_sync_audio(text):
     # am_fenrir provides a highly dynamic, authoritative tone ideal for viral facts
     VOICE_NAME = "am_fenrir" 
     # Hyper-energetic pacing optimized natively within Kokoro
-    speed_factor = 1.05 
+    speed_factor = 1.00 
     
     try:
         print("🎙️ Synthesizing Voiceover with Kokoro TTS...")
