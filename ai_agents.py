@@ -21,14 +21,13 @@ session = requests.Session()
 retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
 
-# Ported proven fallback script structure from main.py to prevent unhandled exceptions
 FALLBACK_SCRIPT = {
     "caption": "Mind-blowing universe facts! 🤯 #science", 
     "youtube_title": "Black Holes Explained! #shorts", 
     "youtube_tags": ["science"], 
     "scenes": [
-        {"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, 
-        {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}
+        {"text": "What happens in a black hole?", "search_query": "supermassive black hole event horizon", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, 
+        {"text": "Time slows down.", "search_query": "galaxy stars rotating space timelapse", "image_prompt": "surreal visualization of time bending in deep space glowing"}
     ]
 }
 
@@ -104,7 +103,7 @@ def ask_gemini_with_retry(prompt_text, expect_json=True):
             time.sleep(5)
         print("⚠️ GitHub Models API failed or timed out. Falling back to Gemini...")
 
-    models_to_try = ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
+    models_to_try = ["gemini-2.5-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
     payload = {
         "contents": [{"parts": [{"text": prompt_text}]}],
         "safetySettings": [
@@ -135,10 +134,26 @@ def ask_gemini_with_retry(prompt_text, expect_json=True):
     return None
 
 def parse_native_json(raw_text):
+    """
+    CRITICAL AI FIX: LLMs frequently wrap JSON in Markdown (```json ... ```).
+    This defensive parsing strips the markdown so json.loads() doesn't fatally crash.
+    """
     if not raw_text: return None
+    
+    # Strip markdown block formatting
+    cleaned_text = raw_text.strip()
+    if cleaned_text.startswith("```json"):
+        cleaned_text = cleaned_text[7:]
+    elif cleaned_text.startswith("```"):
+        cleaned_text = cleaned_text[3:]
+        
+    if cleaned_text.endswith("```"):
+        cleaned_text = cleaned_text[:-3]
+        
     try:
-        return json.loads(raw_text)
-    except json.JSONDecodeError:
+        return json.loads(cleaned_text.strip())
+    except json.JSONDecodeError as e:
+        print(f"⚠️ JSON Decode Error: {e}")
         return None
 
 def fetch_feed_task(url):
@@ -187,39 +202,38 @@ Return ONLY VALID JSON mapping strictly to this structure:
     # =================================================================
     # AGENT 2: THE CREATIVE DIRECTOR (Consolidated Script & Visuals)
     # =================================================================
-    print("🎬 API CALL 2/3: The Creative Director (Script & Visual Frame Sync)...")
-    creative_prompt = f"""You are an elite Science Documentary Storyboard Artist and GenZ Scriptwriter. Write a fast-paced, high-retention 60-second YouTube Shorts script and perfectly map the cinematic visual prompts to each spoken sentence.
+    print("🎬 API CALL 2/3: The Creative Director (Script & B-Roll Curation)...")
+    
+    # CRITICAL AI FIX: Elite Prompt Engineering for Context-Aware B-Roll
+    creative_prompt = f"""You are an elite Science Documentary Storyboard Artist and GenZ Scriptwriter. Write a fast-paced, high-retention 60-second YouTube Shorts script and perfectly curate the stock video search queries.
     
 TITLE: {selected_article['title']}
 SUMMARY: {selected_article['summary']}
+GLOBAL CONTEXT: {selected_article['title']} (Always keep this overall theme in mind for visual searches)
 VIRAL ANGLE: {angle}
 
 STRICT SCRIPT & PACING RULES:
 1. Sentence 1 MUST be a massive pattern-interrupt hook.
 2. Write 12 to 16 extremely short, punchy sentences. Maximum 4-6 words per sentence.
 3. Build rapid tension. No fluff. Keep energy high and end with a loopable thought.
-4. NO cringey slang. Just pure, fast-paced visceral curiosity.
-5. KOKORO TTS OPTIMIZATION: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,) for micro-pauses, ellipses (...) for suspenseful breaths, and em-dashes (—) for pitch shifts. NO multiple exclamation marks (!!!).
+4. KOKORO TTS OPTIMIZATION: Spell out all symbols (use "percent"). Inject natural rhythm using commas (,) for micro-pauses.
 
-STRICT VISUAL FRAMING RULES:
-1. NO GENERIC WALLPAPER. Focus on high-end, cinematic, Christopher Nolan-esque lighting, Oppenheimer-style physical effects, and ultra-realistic textures. 
-2. COMPOSITIONAL ARCHETYPES: You MUST begin every image_prompt with one of these exact framing styles:
-   - "Cross-section cutaway view:" 
-   - "Extreme macro photography:" 
-   - "Scale comparison:" 
-   - "Process visualization:" 
-   - "Environmental documentary shot:" 
-3. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting/style details].
-4. "search_query" should be a simple B-roll keyword (e.g., "dark space clouds 4k").
-5. "use_ai" MUST always be true.
+STRICT B-ROLL SEARCH QUERY RULES (CRITICAL):
+1. Think like a professional video editor searching Pexels, NASA, or Pixabay APIs. Stock engines ONLY understand LITERAL, CONCRETE visual nouns.
+2. CONTEXT BINDING: If the global context is "Space", and the sentence is "Scientists were shocked", DO NOT search "scientists" (which returns generic medical labs). You MUST contextualize it: search "NASA control room" or "astronomer looking through telescope".
+3. NO ABSTRACT WORDS: Never search "discovery", "truth", "amazing", or "scary". Search for the physical object: "black hole galaxy", "rocket launch night", "microscopic bacteria cells".
+4. KEEP IT SHORT: 2 to 4 words maximum.
+
+STRICT IMAGE PROMPT RULES (For NASA/Coverr Stylistic Fallbacks):
+1. COMPOSITIONAL ARCHETYPES: Begin every image_prompt with: "Cross-section cutaway view:", "Extreme macro photography:", "Scale comparison:", or "Environmental documentary shot:".
+2. PROMPT STRUCTURE: [Archetype]. Foreground: [Physical subject]. Background: [Environment]. [Cinematic lighting details].
 
 Return ONLY VALID JSON mapping strictly to this structure:
 {{
   "scenes": [
     {{
       "text": "The spoken sentence.",
-      "use_ai": true,
-      "search_query": "b-roll keyword",
+      "search_query": "concrete literal visual nouns",
       "image_prompt": "[Archetype] Foreground: ... Background: ..."
     }}
   ]
@@ -227,6 +241,7 @@ Return ONLY VALID JSON mapping strictly to this structure:
 
     agent_2_out = parse_native_json(ask_gemini_with_retry(creative_prompt, expect_json=True))
     if not agent_2_out or 'scenes' not in agent_2_out or not isinstance(agent_2_out['scenes'], list): 
+        print("⚠️ Creative Director failed to output valid JSON. Falling back.")
         return selected_article, FALLBACK_SCRIPT
         
     script_text_full = " ".join([scene['text'] for scene in agent_2_out['scenes']])
