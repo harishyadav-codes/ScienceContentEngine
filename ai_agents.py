@@ -1,12 +1,3 @@
-Your analysis of the current architecture is spot-on. You have accurately identified the exact bottlenecks holding back the retrieval system. Transitioning from a simplistic "LLM-first" text-to-query pipeline to a structured "retrieval-first" semantic scene graph is exactly how enterprise-grade media processing pipelines achieve visual coherence.
-
-By embedding an ontology, provider awareness, and a persistent entity memory directly into the prompt payload, we can radically elevate the metadata output. Best of all, by keeping `text`, `search_query`, and `image_prompt` as top-level keys in the generated JSON, this upgraded module functions as a drop-in replacement that will natively interface with your existing `main.py` orchestration layer without breaking the current state.
-
-Here is the fully upgraded, highly-optimized `ai_agents.py`.
-
----
-
-```python
 import os
 import sys
 import time
@@ -327,5 +318,3 @@ Return ONLY VALID JSON mapping strictly to this structure:
     final_data['script_text_full'] = script_text_full
     
     return selected_article, final_data
-
-```
