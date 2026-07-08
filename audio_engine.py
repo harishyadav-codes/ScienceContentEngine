@@ -33,30 +33,43 @@ async def generate_perfect_sync_audio(text):
         audio_chunks = []
         for i, (gs, ps, audio) in enumerate(generator):
             if audio is not None:
-                audio_chunks.append(audio)
+                # SOUND ENGINEER FIX: Flatten array to prevent multi-channel memory interleaving
+                audio_chunks.append(audio.flatten())
                 
         if not audio_chunks:
             raise ValueError("Kokoro TTS generated no audio data.")
             
-        # Aggregate the raw chunks and save as a high-quality WAV
+        # Aggregate the raw chunks
         final_audio = np.concatenate(audio_chunks)
+        
+        # SOUND ENGINEER FIX: Pad with 100ms of silence to prevent clipping transients at t=0
+        silence_pad = np.zeros(int(24000 * 0.1), dtype=np.float32)
+        final_audio = np.concatenate([silence_pad, final_audio, silence_pad])
+        
         sf.write("voice_raw.wav", final_audio, 24000)
             
         print("⚡ Processing Pristine Audio Dynamics via FFmpeg...")
         
-        # The viral mastering chain: EQ for smartphones -> Brickwall compress -> Limit
-        # (atempo and silenceremove stripped as Kokoro handles pacing natively)
+        # SOUND ENGINEER FIXES:
+        # 1. aresample=48000 & aformat=...stereo : Forces audio to broadcast standard. 
+        #    Mismatched sample rates in sidechaincompress cause the "continuous beep" buffer bug.
+        # 2. makeup=2 : FFmpeg's makeup is a linear multiplier. The original 8 was +18dB, 
+        #    causing catastrophic square-wave distortion.
         audio_filter_chain = (
+            "aresample=48000,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
             "highpass=f=80,"
-            "equalizer=f=150:width_type=o:width=1.5:g=4,"
-            "equalizer=f=4000:width_type=o:width=2:g=5,"
-            "equalizer=f=8000:width_type=o:width=2:g=3,"
-            "acompressor=threshold=-24dB:ratio=8:attack=5:release=40:makeup=8,"
-            "alimiter=limit=-1dB"
+            "equalizer=f=150:width_type=o:width=1.5:g=3,"
+            "equalizer=f=4000:width_type=o:width=2:g=4,"
+            "equalizer=f=8000:width_type=o:width=2:g=2,"
+            "acompressor=threshold=0.0625:ratio=4:attack=5:release=40:makeup=2,"
+            "alimiter=limit=0.95"
         )
         
+        # Explicitly declare -ar and -ac to override any MP3 encoder defaults
         subprocess.run([
             "ffmpeg", "-y", "-i", "voice_raw.wav", 
+            "-ar", "48000", "-ac", "2",
             "-filter:a", audio_filter_chain, 
             "voice.mp3"
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -178,7 +191,6 @@ def create_ass_subtitles(word_timestamps, filename="subs.ass"):
                         line_parts.append(word_str)
 
                 full_text = " ".join(line_parts)
-                print(f"DEBUG: Frame >>> [Start: {start} | End: {end}] | Render: {full_text}")
                 
                 # Coordinates remain structurally centered
                 f.write(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{{\\pos(540,1400)}}{full_text}\n")
