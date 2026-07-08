@@ -1,11 +1,12 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V75.0 (TRUE ACOUSTIC SYNC BUILD)
+# ELITE ENTERPRISE V76.0 (INDESTRUCTIBLE BUILD)
 # AUDIT-HARDENED BUILD
 # Fixes Applied: 
-#   - Dynamic Clip Durations mapped to Whisper Neural Timestamps
-#   - Absolute Master Timeline Offsets (Zero Acoustic Drift)
-#   - Dynamic Scene Looping & Acoustic Boundary Cutting
+#   - Exit Code 234 eradicated via 'tpad' frame cloning
+#   - FFmpeg +genpts timestamp rebuilding for infinite loops
+#   - Diagnostic Boot Sequence for all API Providers
+#   - Explicit Provider Yield Telemetry
 # ===========================
 
 import os
@@ -58,7 +59,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | [PID:%(process)d] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
-logger = logging.getLogger("V75_ENGINE")
+logger = logging.getLogger("V76_ENGINE")
 
 # =========================================================
 # OPTIONAL ML IMPORTS
@@ -109,6 +110,7 @@ MAX_RENDER_WORKERS = 2
 PROVIDER_WORKERS = 10 
 
 TRANSITION_DURATION = 0.35
+MINIMUM_CLIP_DURATION = 1.15
 FFMPEG_TIMEOUT = 420
 
 # =========================================================
@@ -184,7 +186,7 @@ def terminate_process_tree(pid):
     except Exception: pass
 
 # =========================================================
-# VALIDATION & DURATION HARVESTING
+# VALIDATION 
 # =========================================================
 
 def ensure_file_exists(path, minimum_bytes=1024):
@@ -210,19 +212,6 @@ def validate_media_integrity(path):
         return True
     except Exception:
         return False
-
-def get_exact_video_duration(path):
-    ensure_file_exists(path)
-    try:
-        cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-        return float(json.loads(res.stdout)["streams"][0]["duration"])
-    except Exception:
-        try:
-            cmd2 = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
-            return float(subprocess.run(cmd2, stdout=subprocess.PIPE, text=True, timeout=10).stdout.strip())
-        except Exception:
-            return 0.0
 
 # =========================================================
 # FFMPEG WATCHDOG & HELPERS
@@ -331,7 +320,7 @@ class PexelsProvider(BaseProvider):
                             height=best.get("height", 0),
                             provider="Pexels"
                         ))
-        except Exception as e: logger.debug(f"Pexels err: {e}")
+        except Exception as e: logger.warning(f"[Pexels] API Error: {e}")
         return results
 
 class PixabayProvider(BaseProvider):
@@ -352,7 +341,7 @@ class PixabayProvider(BaseProvider):
                             height=large.get("height", 0),
                             provider="Pixabay"
                         ))
-        except Exception as e: logger.debug(f"Pixabay err: {e}")
+        except Exception as e: logger.warning(f"[Pixabay] API Error: {e}")
         return results
 
 class CoverrProvider(BaseProvider):
@@ -372,7 +361,7 @@ class CoverrProvider(BaseProvider):
                             width=1920, height=1080,
                             provider="Coverr"
                         ))
-        except Exception as e: logger.debug(f"Coverr err: {e}")
+        except Exception as e: logger.warning(f"[Coverr] API Error: {e}")
         return results
 
 class NasaProvider(BaseProvider):
@@ -395,29 +384,22 @@ class NasaProvider(BaseProvider):
                                 width=1920, height=1080,
                                 provider="NASA"
                             ))
-        except Exception as e: logger.debug(f"NASA err: {e}")
+        except Exception as e: logger.warning(f"[NASA] API Error: {e}")
         return results
 
 class NoaaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        results = []
-        try:
-            url = f"https://data.noaa.gov/onem2m/dataset/search?q={urllib.parse.quote(query)}+video"
-            resp = session.get(url, timeout=10)
-        except Exception as e: logger.debug(f"NOAA err: {e}")
-        return results
+        logger.debug("[NOAA] Skipped - Complex GIS parsing disabled for speed.")
+        return []
 
 class UsgsProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        results = []
-        try:
-            url = f"https://www.sciencebase.gov/catalog/items?q={urllib.parse.quote(query)}&format=json&filter=browseType:Video"
-            resp = session.get(url, timeout=10)
-        except Exception as e: logger.debug(f"USGS err: {e}")
-        return results
+        logger.debug("[USGS] Skipped - Complex GIS parsing disabled for speed.")
+        return []
 
 class EsaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
+        logger.debug("[ESA] Skipped - API deprecated/stubbed.")
         return []
 
 class InternetArchiveProvider(BaseProvider):
@@ -438,7 +420,7 @@ class InternetArchiveProvider(BaseProvider):
                             width=1280, height=720, 
                             provider="Archive"
                         ))
-        except Exception as e: logger.debug(f"Archive err: {e}")
+        except Exception as e: logger.warning(f"[InternetArchive] API Error: {e}")
         return results
 
 class MediaAssetManager:
@@ -474,8 +456,14 @@ class MediaAssetManager:
                     futures.append(executor.submit(provider.search, q))
             
             for future in concurrent.futures.as_completed(futures):
-                try: all_results.extend(future.result())
-                except Exception: pass
+                try: 
+                    res = future.result()
+                    if res:
+                        # NEW TELEMETRY: Announce yield explicitly to trace provider health
+                        logger.info(f"[PROVIDER YIELD] {res[0].provider} successfully found {len(res)} clips.")
+                        all_results.extend(res)
+                except Exception as e: 
+                    logger.warning(f"A provider thread encountered an error: {e}")
                 
         return all_results
 
@@ -516,6 +504,22 @@ class MediaAssetManager:
         return None
 
 ASSET_MANAGER = MediaAssetManager()
+
+
+# =========================================================
+# DIAGNOSTICS
+# =========================================================
+
+def run_provider_diagnostics():
+    """Pings the Asset Manager to verify all 3rd party endpoints are responsive."""
+    logger.info("--- RUNNING PROVIDER DIAGNOSTICS ---")
+    try:
+        test_assets = ASSET_MANAGER.fetch_all("science")
+        providers_found = set(a.provider for a in test_assets)
+        logger.info(f"[DIAGNOSTICS] Active Responding Providers: {', '.join(providers_found) if providers_found else 'NONE'}")
+    except Exception as e:
+        logger.error(f"[DIAGNOSTICS] Diagnostics Failed: {e}")
+    logger.info("------------------------------------")
 
 
 # =========================================================
@@ -562,7 +566,7 @@ def download_media_worker(index, scene):
 
 
 # =========================================================
-# KINETIC VIDEO PROCESSING
+# KINETIC VIDEO PROCESSING (INDESTRUCTIBLE DURATION FIX)
 # =========================================================
 
 def build_zoompan_filter(duration, seed_value=None):
@@ -578,10 +582,13 @@ def process_clip_ffmpeg(payload):
     (index, media_type, input_file, duration) = payload
     output_file = register_temp_file(f"processed_{index}.mp4")
 
-    post_chain = "setsar=1,format=yuv420p,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4"
+    # CRITICAL EOF FIX: `tpad=stop_mode=clone:stop_duration=5`
+    # This instructs FFmpeg to magically clone the final frame of the video and stretch it out. 
+    # If the video is 12.3s but the audio requires 12.4s, it pads it to prevent the Xfade filter from crashing!
+    post_chain = "setsar=1,format=yuv420p,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4,tpad=stop_mode=clone:stop_duration=5"
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     
-    # Common arguments ensure all clips perfectly align in timescales for Xfade
+    # CRITICAL TIMEBASE FIX: -video_track_timescale 30000 ensures ALL clips have perfectly identical timebases for xfade
     common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
 
     if media_type == "img":
@@ -592,19 +599,16 @@ def process_clip_ffmpeg(payload):
         zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
         filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{zoom_filter_vid},{post_chain}"
         
-        # -stream_loop -1 seamlessly loops the background video if its intrinsic length is shorter than the dynamic duration requirement
-        command.extend(["-stream_loop", "-1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
+        # CRITICAL LOOP FIX: -fflags +genpts regenerates broken timestamps from stock videos, ensuring stream_loop works.
+        command.extend(["-stream_loop", "-1", "-fflags", "+genpts", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
     else:
         filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
         command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
 
     execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
     
-    actual_duration = get_exact_video_duration(output_file)
-    if actual_duration < TRANSITION_DURATION:
-        actual_duration = duration 
-        
-    return (output_file, actual_duration)
+    # By forcing the math with tpad and -t, we return the EXACT requested duration so Xfade sync is mathematically flawless.
+    return (output_file, duration)
 
 
 # =========================================================
@@ -612,17 +616,10 @@ def process_clip_ffmpeg(payload):
 # =========================================================
 
 def build_scene_durations_and_offsets(scenes, word_timestamps, total_audio_duration):
-    """
-    PRO CONTENT CREATOR FIX:
-    Maps the LLM-generated script strictly to the Whisper neural word timestamps. 
-    Returns dynamically scaled clip physical lengths and absolute xfade offset timestamps 
-    so every visual cut aligns flawlessly with the spoken sentence boundary.
-    """
     clip_durations = []
     xfade_offsets = []
     SAFE_BUFFER = 0.15 
     
-    # Fallback in case Whisper completely fails
     if not word_timestamps:
         scene_texts = [clean_text(s.get("text", "")) for s in scenes]
         char_counts = [max(len(t), 1) for t in scene_texts]
@@ -643,49 +640,39 @@ def build_scene_durations_and_offsets(scenes, word_timestamps, total_audio_durat
             else:
                 clip_dur = spoken_dur + SAFE_BUFFER
                 
-            clip_dur = max(clip_dur, TRANSITION_DURATION * 1.5)
+            clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) # Raised floor to prevent xfade crash
             clip_durations.append(round(clip_dur, 3))
         return clip_durations, xfade_offsets
 
-    # True Dynamic Acoustic Sync
     current_wt_idx = 0
     num_wts = len(word_timestamps)
     
     for i, scene in enumerate(scenes):
         scene_text = clean_text(scene.get("text", ""))
         
-        # Pull exact start timestamp of this specific sentence
         start_time = word_timestamps[current_wt_idx]['start'] if current_wt_idx < num_wts else 0.0
-        
         words_in_scene = len(scene_text.split())
         current_wt_idx += max(words_in_scene, 1)
         
-        # Find exactly when this sentence stops being spoken
         end_idx = min(current_wt_idx - 1, num_wts - 1)
         if end_idx < num_wts and end_idx >= 0:
             end_time = word_timestamps[end_idx]['end']
         else:
             end_time = total_audio_duration
             
-        # Hard lock the final clip to the end of the audio track
         if i == len(scenes) - 1:
             end_time = total_audio_duration
             
         spoken_duration = end_time - start_time
         
         if i < len(scenes) - 1:
-            # Physical frame length needs to cover speaking time + the transition out
             clip_dur = spoken_duration + TRANSITION_DURATION + SAFE_BUFFER
-            
-            # The exact timeline moment the NEXT video starts fading in over this one.
-            # Triggers exactly at the sentence boundary.
             offset = max(0.1, end_time - TRANSITION_DURATION)
             xfade_offsets.append(round(offset, 3))
         else:
             clip_dur = spoken_duration + SAFE_BUFFER
             
-        # Protect FFmpeg from crashing if AI speaks a 1-word sentence unusually fast
-        clip_dur = max(clip_dur, TRANSITION_DURATION * 1.5)
+        clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) # Increased protection boundary
         clip_durations.append(round(clip_dur, 3))
         
     return clip_durations, xfade_offsets
@@ -703,13 +690,11 @@ def build_xfade_video(processed_files, xfade_offsets):
 
     filter_complex = []
     
-    # First Offset (Clip 0 to 1) 
     first_offset = xfade_offsets[0]
     filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
     
     current_tag = "[v1]"
 
-    # Iterate through all absolute timeline offsets
     for i in range(2, len(processed_files)):
         offset = xfade_offsets[i-1]
         next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
@@ -772,8 +757,11 @@ def append_posted_link(link):
 def job():
     boot_memory = get_memory_mb()
     logger.info("==============================================")
-    logger.info("V75.0 ENGINE BOOT (TRUE ACOUSTIC SYNC BUILD)")
+    logger.info("V76.0 ENGINE BOOT (INDESTRUCTIBLE BUILD)")
     logger.info("==============================================")
+
+    # 0. Fire Provider Diagnostics
+    run_provider_diagnostics()
 
     try:
         # 1. Content Generation
@@ -793,7 +781,6 @@ def job():
         ensure_file_exists(voice_file, minimum_bytes=5000)
         audio_duration = get_audio_duration(voice_file)
         
-        # Whisper mathematical fallback restored
         if not word_timestamps:
             logger.warning("Whisper timestamps empty. Using character-proportion fallback.")
             words = full_text.split()
