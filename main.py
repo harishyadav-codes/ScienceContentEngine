@@ -681,7 +681,7 @@ def build_final_master(video_file, voice_file, subtitle_file):
             f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,ass='{subtitle_path}'[v];"
             "[1:a]highpass=f=120,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3,alimiter=limit=-1.2dB[voice_proc];"
             "[voice_proc]asplit=2[voice_sc][voice_mix];"
-            "[2:a]volume=0.13[music];"
+            "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.13[music];"
             "[music][voice_sc]sidechaincompress=threshold=0.015:ratio=10:attack=20:release=300[ducked];"
             "[voice_mix][ducked]amix=inputs=2:duration=first:dropout_transition=2,loudnorm[a]"
         )
