@@ -1,11 +1,12 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V74.1 (AUTHENTIC MEDIA BUILD)
+# ELITE ENTERPRISE V74.2 (AUTHENTIC MEDIA BUILD)
 # AUDIT-HARDENED BUILD
-# Arch: Parallel Fetch, Query Expansion, Unified Scoring
-# Added: Coverr, NASA, NOAA, USGS, ESA, Internet Archive
-# Removed: AI Image Fallbacks
-# Fixes Applied: Async Audio Execution Restoration & Whisper Fallbacks
+# Fixes Applied: 
+#   - Async Audio Execution Restoration
+#   - Whisper Math Fallbacks
+#   - FFmpeg Exit Code 234 Fix (True Duration Harvest & EOF Safety Buffer)
+#   - Timescale Uniformity for Xfade
 # ===========================
 
 import os
@@ -22,7 +23,7 @@ import signal
 import shutil
 import random
 import logging
-import asyncio # CRITICAL FIX: Required for async audio generation
+import asyncio 
 import platform
 import threading
 import traceback
@@ -106,7 +107,7 @@ ENGINE_START_TIME = time.time()
 
 MAX_FFMPEG_THREADS = 2
 MAX_RENDER_WORKERS = 2
-PROVIDER_WORKERS = 10 # Scaled up for 8 parallel providers
+PROVIDER_WORKERS = 10 
 
 TRANSITION_DURATION = 0.35
 MINIMUM_CLIP_DURATION = 1.15
@@ -185,7 +186,7 @@ def terminate_process_tree(pid):
     except Exception: pass
 
 # =========================================================
-# VALIDATION
+# VALIDATION & DURATION HARVESTING
 # =========================================================
 
 def ensure_file_exists(path, minimum_bytes=1024):
@@ -211,6 +212,20 @@ def validate_media_integrity(path):
         return True
     except Exception:
         return False
+
+def get_exact_video_duration(path):
+    # CRITICAL FIX: Physically measures mp4 length to prevent xfade EOF crashes
+    ensure_file_exists(path)
+    try:
+        cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+        return float(json.loads(res.stdout)["streams"][0]["duration"])
+    except Exception:
+        try:
+            cmd2 = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
+            return float(subprocess.run(cmd2, stdout=subprocess.PIPE, text=True, timeout=10).stdout.strip())
+        except Exception:
+            return 0.0
 
 # =========================================================
 # FFMPEG WATCHDOG & HELPERS
@@ -357,7 +372,7 @@ class CoverrProvider(BaseProvider):
                         results.append(AssetItem(
                             url=urls.get("mp4"),
                             tags=hit.get("title", "") + " " + hit.get("description", ""),
-                            width=1920, height=1080, # Base HD assumption
+                            width=1920, height=1080,
                             provider="Coverr"
                         ))
         except Exception as e: logger.debug(f"Coverr err: {e}")
@@ -375,7 +390,6 @@ class NasaProvider(BaseProvider):
                     links = item.get("links", [])
                     data = item.get("data", [{}])[0]
                     if links:
-                        # Convert thumbnail href to orig mp4 (Standard NASA architecture)
                         vid_url = links[0].get("href", "").replace("~thumb.jpg", "~orig.mp4")
                         if vid_url.endswith(".mp4"):
                             results.append(AssetItem(
@@ -389,37 +403,25 @@ class NasaProvider(BaseProvider):
 
 class NoaaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        # Fault-tolerant wrapper for NOAA public data registries.
-        # Often returns GIS datasets; scoped tightly to video assets if present.
         results = []
         try:
             url = f"https://data.noaa.gov/onem2m/dataset/search?q={urllib.parse.quote(query)}+video"
             resp = session.get(url, timeout=10)
-            if resp.status_code == 200:
-                pass 
         except Exception as e: logger.debug(f"NOAA err: {e}")
         return results
 
 class UsgsProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        # Fault-tolerant wrapper for USGS ScienceBase API
         results = []
         try:
             url = f"https://www.sciencebase.gov/catalog/items?q={urllib.parse.quote(query)}&format=json&filter=browseType:Video"
             resp = session.get(url, timeout=10)
-            if resp.status_code == 200:
-                for item in resp.json().get("items", []):
-                    pass
         except Exception as e: logger.debug(f"USGS err: {e}")
         return results
 
 class EsaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        # Fault-tolerant wrapper for ESA public API
         results = []
-        try:
-            pass
-        except Exception as e: logger.debug(f"ESA err: {e}")
         return results
 
 class InternetArchiveProvider(BaseProvider):
@@ -571,7 +573,8 @@ def normalize_duration(value):
     return round(max(value, MINIMUM_CLIP_DURATION), 3)
 
 def build_zoompan_filter(duration, seed_value=None):
-    frames = max(int(duration * 30), 30)
+    # CRITICAL FIX: math.ceil ensures we always generate enough frames to satisfy the -t duration parameter
+    frames = max(math.ceil(duration * 30), 30)
     presets = [
         f"zoompan=z='min(zoom+0.0025,1.18)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
         f"zoompan=z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
@@ -586,21 +589,30 @@ def process_clip_ffmpeg(payload):
 
     post_chain = "setsar=1,format=yuv420p,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4"
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    
+    # CRITICAL FIX: -video_track_timescale 30000 ensures ALL clips have perfectly identical timebases for xfade
+    common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
 
     if media_type == "img":
         zoom_filter = build_zoompan_filter(duration)
         filter_chain = f"scale=1620:2880:force_original_aspect_ratio=increase:flags=lanczos,crop=1620:2880,fps=30,{zoom_filter},{post_chain}"
-        command.extend(["-loop", "1", "-i", input_file, "-t", str(duration), "-vf", filter_chain, "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_file])
+        command.extend(["-loop", "1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
     elif media_type == "vid":
         zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
         filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{zoom_filter_vid},{post_chain}"
-        command.extend(["-stream_loop", "-1", "-i", input_file, "-t", str(duration), "-vf", filter_chain, "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_file])
+        command.extend(["-stream_loop", "-1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
     else:
         filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
-        command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_file])
+        command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
 
     execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
-    return (output_file, duration)
+    
+    # CRITICAL FIX: Harvest the true physical duration of the encoded file instead of trusting mathematical assumptions
+    actual_duration = get_exact_video_duration(output_file)
+    if actual_duration < MINIMUM_CLIP_DURATION:
+        actual_duration = duration # Fallback if probe fails completely
+        
+    return (output_file, actual_duration)
 
 
 # =========================================================
@@ -632,21 +644,27 @@ def build_xfade_video(processed_files):
     command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     for clip, _ in processed_files: command.extend(["-i", clip])
 
+    # CRITICAL FIX: The Safe Frame Buffer
+    # We strip a micro 0.05s from our offset math. This guarantees we transition fully *before* # hitting the EOF of the source clips. This completely eliminates 'Failed to inject frame' crashes.
+    SAFE_BUFFER = 0.05
+
     filter_complex = []
-    first_offset = round(processed_files[0][1] - TRANSITION_DURATION, 3)
+    
+    d0 = processed_files[0][1]
+    first_offset = max(0.1, round(d0 - TRANSITION_DURATION - SAFE_BUFFER, 3))
     filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
     
     current_tag = "[v1]"
-    accumulated = processed_files[0][1] + processed_files[1][1] - 2 * TRANSITION_DURATION
+    accumulated = d0 + processed_files[1][1] - (2 * TRANSITION_DURATION) - (2 * SAFE_BUFFER)
 
     for i in range(2, len(processed_files)):
-        offset = round(accumulated, 3)
+        offset = max(0.1, round(accumulated, 3))
         next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
         filter_complex.append(f"{current_tag}[{i}:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={offset}{next_tag}")
         current_tag = next_tag
-        accumulated += processed_files[i][1] - TRANSITION_DURATION
+        accumulated += processed_files[i][1] - TRANSITION_DURATION - SAFE_BUFFER
 
-    command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output_file])
+    command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
     execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
     return output_file
 
@@ -702,7 +720,7 @@ def append_posted_link(link):
 def job():
     boot_memory = get_memory_mb()
     logger.info("==============================================")
-    logger.info("V74.1 ENGINE BOOT (AUTHENTIC MEDIA ARCH)")
+    logger.info("V74.2 ENGINE BOOT (AUTHENTIC MEDIA ARCH)")
     logger.info("==============================================")
 
     try:
@@ -715,7 +733,7 @@ def job():
         full_text = clean_text(" ".join([s.get("text", "") for s in scenes]))
         if not full_text: raise RuntimeError("Empty generated script.")
 
-        # 2. Audio Generation (FIXED ASYNC AWAIT)
+        # 2. Audio Generation 
         logger.info("Generating synchronised audio...")
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_text))
         
