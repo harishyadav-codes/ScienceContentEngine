@@ -433,13 +433,12 @@ class SearchQueryGenerationEngine:
 
     @staticmethod
     def _is_institutional(domain: str) -> bool:
-        """Determines if the primary target database is institutional (rejects negatives/colloquialisms)."""
+        """Determines if the primary target database is institutional."""
         return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
 
     @staticmethod
     def _normalize_and_validate(query: str) -> str:
         """Applies length limits, punctuation stripping, uniqueness, and abstract pruning."""
-        # Clean abstracts and punctuation
         sanitized = ValidationEngine.sanitize_abstract_words(query)
         words = [w for w in sanitized.split() if w.strip()]
         
@@ -450,7 +449,29 @@ class SearchQueryGenerationEngine:
         return " ".join(unique_words[:5])
 
     @staticmethod
-    def compile_best_query(s3_node: Optional[LexicalFacet], s2_node: SceneMemory, global_domain: str, global_subject: str) -> str:
+    def _format_dialect(query: str, target_provider: str) -> str:
+        """Translates the raw query string into provider-specific API dialects."""
+        if not query:
+            return ""
+            
+        if target_provider.lower() == "archive":
+            # Lucene Boolean Formatting
+            words = query.split()
+            if not words:
+                return ""
+            # Wrap the primary noun (first word or two) in subject quotes
+            subject = " ".join(words[:2])
+            modifiers = " ".join(words[2:])
+            lucene_query = f'subject:"{subject}"'
+            if modifiers:
+                lucene_query += f' AND ({modifiers})'
+            return f"{lucene_query} AND mediatype:movies"
+            
+        # REST Folksonomies and Standard Institutional APIs handle raw strings (URL encoded later by requests)
+        return query
+
+    @staticmethod
+    def compile_best_query(s3_node: Optional[LexicalFacet], s2_node: SceneMemory, global_domain: str, global_subject: str, target_provider: str = "Pexels", confidence: float = 1.0) -> str:
         """
         Public Interface for Legacy Egress: Returns exactly one statistically optimal search string.
         """
@@ -469,7 +490,7 @@ class SearchQueryGenerationEngine:
         # 2. Combinatorial Generator Helper
         def add_candidate(template_str: str, base_score: float, required_fields: List[str]):
             # Missing Variable Penalty
-            missing_count = sum(1 for field in required_fields if not field.strip())
+            missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
             score = base_score - (0.25 * missing_count)
             
             # Normalization
@@ -485,33 +506,39 @@ class SearchQueryGenerationEngine:
             # Provider Dialect Rule: Institutional APIs reject Layman structures
             if is_inst and layman and layman in norm_q and sci:
                 score -= 0.20 # Heavily penalize colloquial terms if we have science terms
+                
+            # Archival Rule: Internet Archive favors historical/layman terms over complex science taxonomy
+            if target_provider.lower() == "archive" and sci and sci in norm_q:
+                 score -= 0.15
 
             candidates.append({"query": norm_q, "score": score})
 
         # 3. Generating the Matrix (From Specific Precision to Broad Recall)
-        # Group A: High Precision
-        add_candidate(f"{sci} {env} {action}", 0.90, [sci, env, action])
-        add_candidate(f"{layman} {env} {action}", 0.85, [layman, env, action])
         
-        # Group B: Base Identity
-        add_candidate(f"{sci}", 0.75, [sci])
-        add_candidate(f"{layman}", 0.70, [layman])
-        
-        # Group C: Kinetic Isolation
-        add_candidate(f"{layman} {action}", 0.80, [layman, action])
-        add_candidate(f"{sci} {action}", 0.80, [sci, action])
-        
-        # Group D: Environmental Isolation & Rescue
-        add_candidate(f"{layman} {env}", 0.75, [layman, env])
-        add_candidate(f"{env} {action}", 0.60, [env, action])
+        if is_inst:
+            # Institutional Precision: Prioritize base taxonomy over over-constrained combinations
+            add_candidate(f"{sci}", 0.95, [sci])
+            add_candidate(f"{sci} {env}", 0.85, [sci, env])
+            add_candidate(f"{sci} {action}", 0.70, [sci, action]) # Action is risky on institutional
+        else:
+            # Commercial Precision
+            add_candidate(f"{layman} {env} {action}", 0.90, [layman, env, action])
+            add_candidate(f"{layman} {action}", 0.85, [layman, action])
+            add_candidate(f"{layman} {env}", 0.80, [layman, env])
+            add_candidate(f"{layman}", 0.70, [layman])
 
-        # Group E: Cinematographic Expansions
+        # Group C: Environmental Isolation & Rescue (High Recall)
+        add_candidate(f"{env} {action}", 0.65, [env, action])
+        
+        # Group D: Cinematographic Expansions
         if camera in ["macro", "close_up"]:
-            add_candidate(f"{layman if layman else sci} macro", 0.75, [layman or sci])
+            target_noun = sci if is_inst and sci else layman
+            if target_noun:
+                add_candidate(f"{target_noun} macro", 0.75, [target_noun])
         elif camera in ["wide", "orbital"]:
             add_candidate(f"{env} landscape", 0.75, [env])
             
-        # Group F: Domain Affinity Injections
+        # Group E: Domain Affinity Injections
         if global_domain in ["biology", "microbiology"]:
             add_candidate(f"{layman} wildlife {env}", 0.85, [layman])
             add_candidate(f"{layman} microscope", 0.80, [layman])
@@ -521,35 +548,56 @@ class SearchQueryGenerationEngine:
         elif global_domain in ["geology", "earth", "weather"]:
             add_candidate(f"{env} storm", 0.80, [env])
 
-        # Group G: Ultimate Safety Nets
+        # Group F: Ultimate Safety Nets
         add_candidate(f"{env} {camera}", 0.40, [env])
         add_candidate(f"{global_subject} {val_subj}", 0.35, [global_subject])
         add_candidate(f"{global_subject} background", 0.30, [global_subject])
+        add_candidate("science background", 0.10, []) # Absolute un-crashable fallback
 
-        # 4. Sorting & Redundancy Stripping
+        # 4. Sorting, Filtering, and Deduplication
         seen_queries = set()
         unique_candidates = []
         
         # Sort by mathematical score descending
-        for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
+        sorted_cands = sorted(candidates, key=lambda x: x["score"], reverse=True)
+        
+        for c in sorted_cands:
             q = c["query"]
             if q not in seen_queries:
                 seen_queries.add(q)
                 unique_candidates.append(c)
 
-        # 5. Final Selection & Egress
-        if not unique_candidates:
-            # Absolute failsafe if the matrix somehow collapses entirely
-            best_query = ValidationEngine.sanitize_abstract_words(global_subject)
-        else:
-            # Pop the highest statistically probable search vector
-            best_query = unique_candidates[0]["query"]
+        # 5. Final Selection Logic (Confidence & Recall Adjustment)
+        best_query = "science background" # Safe default
+        
+        if unique_candidates:
+            if confidence < 0.40:
+                # High Rarity: Skip the highest precision queries and find the first broad/contextual query
+                # Look for a query that scores decently but relies on environment or broad terms (score < 0.75)
+                fallback_found = False
+                for c in unique_candidates:
+                    if 0.30 <= c["score"] <= 0.75:
+                        best_query = c["query"]
+                        fallback_found = True
+                        break
+                if not fallback_found:
+                    best_query = unique_candidates[-1]["query"] # Take the safest net
+            else:
+                # Normal Execution: Pop the highest statistically probable search vector
+                best_query = unique_candidates[0]["query"]
 
-        # 6. Negative Keyword Injection (Dialect aware)
-        # Institutional databases do not support minus-operators.
+        # 6. Dialect Formatting
+        best_query = SearchQueryGenerationEngine._format_dialect(best_query, target_provider)
+
+        # 7. Negative Keyword Injection (Dialect aware)
+        # Institutional databases and Archive do not support minus-operators in the same way commercial ones do.
         negatives = ""
-        if not is_inst:
-            negatives = " -3d -animation -illustration -abstract -render"
+        if target_provider.lower() not in ["nasa", "esa", "noaa", "usgs", "archive"]:
+            # Apply only if domain requires it
+            if global_domain in ["space", "biology", "geology"]:
+                 negatives = " -3d -animation -illustration -abstract -render"
+            else:
+                 negatives = " -3d -animation"
 
         return f"{best_query}{negatives}".strip()
 
