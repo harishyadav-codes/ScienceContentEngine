@@ -424,70 +424,134 @@ class ProviderPlanningEngine:
             
         return ProviderPlan(scene_id, t1, t2)
 
+
 class SearchQueryGenerationEngine:
-    """Compiles combinatorial lexical facets into execution-ready n-grams."""
-    
+    """
+    Deterministically compiles, expands, scores, and validates a combinatorial matrix
+    of search queries based purely on extracted lexical facets, eliminating LLM hallucination.
+    """
+
     @staticmethod
-    def get_negative_constraints(domain: str) -> str:
-        if domain in ["space", "biology", "geology"]:
-            return "-3d -animation -illustration -abstract -render"
-        return "-3d -animation"
+    def _is_institutional(domain: str) -> bool:
+        """Determines if the primary target database is institutional (rejects negatives/colloquialisms)."""
+        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
+
+    @staticmethod
+    def _normalize_and_validate(query: str) -> str:
+        """Applies length limits, punctuation stripping, uniqueness, and abstract pruning."""
+        # Clean abstracts and punctuation
+        sanitized = ValidationEngine.sanitize_abstract_words(query)
+        words = [w for w in sanitized.split() if w.strip()]
+        
+        # Enforce unique tokens while preserving relative order
+        unique_words = list(dict.fromkeys(words))
+        
+        # Hard limit to 5 words (stock API degradation threshold)
+        return " ".join(unique_words[:5])
 
     @staticmethod
     def compile_best_query(s3_node: Optional[LexicalFacet], s2_node: SceneMemory, global_domain: str, global_subject: str) -> str:
         """
-        Since main.py only accepts a single search_query string, we must algorithmically 
-        collapse the 20-Query matrix into the statistically safest single string, 
-        prioritizing High Recall (to avoid 0-result pipeline crashes) over strict Precision.
+        Public Interface for Legacy Egress: Returns exactly one statistically optimal search string.
         """
-        # Fallback if Agent 3 failed
-        if not s3_node:
-            query = ValidationEngine.sanitize_abstract_words(s2_node.validated_subject)
-            env = ValidationEngine.sanitize_abstract_words(s2_node.visual_scale)
-            return f"{query} {env} {SearchQueryGenerationEngine.get_negative_constraints(global_domain)}".strip()
-
-        # Sanitize LLM facets
-        sci = ValidationEngine.sanitize_abstract_words(s3_node.scientific_taxonomy)
-        layman = ValidationEngine.sanitize_abstract_words(s3_node.layman_term)
-        action = ValidationEngine.sanitize_abstract_words(s3_node.kinetic_action)
-        env = ValidationEngine.sanitize_abstract_words(s3_node.environment)
-        camera = ValidationEngine.sanitize_abstract_words(s2_node.visual_scale)
-
-        # Provider/Domain dialect logic (Rule-Based Matrix Execution)
-        if global_domain in ["space", "astrophysics", "physics"]:
-            # Institutional priority. Combine Sci + Env (e.g. "coronal mass ejection space")
-            # If sci is empty, fallback to Layman
-            base = sci if sci else layman
-            query = f"{base} {env} {camera}".strip()
-            
-        elif global_domain in ["biology", "microbiology"]:
-            # Biology relies on macro action
-            base = layman if layman else sci
-            action = action if action else "moving"
-            query = f"{base} {action} microscope macro".strip()
-            
-        elif global_domain in ["geology", "earth"]:
-            base = sci if sci else layman
-            query = f"{base} {action} {env}".strip()
-            
-        else: # Technology, General
-            # Commercial priority. Combine Layman + Action
-            base = layman if layman else global_subject
-            query = f"{base} {action} {env}".strip()
-
-        # Failsafe limit to 4 words to avoid over-constraining stock APIs
-        words = [w for w in query.split() if w.strip()]
-        if len(words) > 4:
-            words = words[:4]
-            
-        final_query = " ".join(words)
+        # 1. Input Extraction & Safe Fallbacks
+        sci = s3_node.scientific_taxonomy if s3_node else ""
+        layman = s3_node.layman_term if s3_node else ""
+        action = s3_node.kinetic_action if s3_node else ""
+        env = s3_node.environment if s3_node else ""
         
-        # Absolute safety net
-        if not final_query:
-            final_query = f"{global_subject} background"
+        camera = s2_node.visual_scale
+        val_subj = s2_node.validated_subject
+
+        candidates: List[Dict[str, Any]] = []
+        is_inst = SearchQueryGenerationEngine._is_institutional(global_domain)
+
+        # 2. Combinatorial Generator Helper
+        def add_candidate(template_str: str, base_score: float, required_fields: List[str]):
+            # Missing Variable Penalty
+            missing_count = sum(1 for field in required_fields if not field.strip())
+            score = base_score - (0.25 * missing_count)
             
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(global_domain)
-        return f"{final_query} {negatives}".strip()
+            # Normalization
+            norm_q = SearchQueryGenerationEngine._normalize_and_validate(template_str)
+            if not norm_q:
+                return
+
+            # Length Penalty
+            word_count = len(norm_q.split())
+            if word_count > 4:
+                score -= 0.10 * (word_count - 4)
+
+            # Provider Dialect Rule: Institutional APIs reject Layman structures
+            if is_inst and layman and layman in norm_q and sci:
+                score -= 0.20 # Heavily penalize colloquial terms if we have science terms
+
+            candidates.append({"query": norm_q, "score": score})
+
+        # 3. Generating the Matrix (From Specific Precision to Broad Recall)
+        # Group A: High Precision
+        add_candidate(f"{sci} {env} {action}", 0.90, [sci, env, action])
+        add_candidate(f"{layman} {env} {action}", 0.85, [layman, env, action])
+        
+        # Group B: Base Identity
+        add_candidate(f"{sci}", 0.75, [sci])
+        add_candidate(f"{layman}", 0.70, [layman])
+        
+        # Group C: Kinetic Isolation
+        add_candidate(f"{layman} {action}", 0.80, [layman, action])
+        add_candidate(f"{sci} {action}", 0.80, [sci, action])
+        
+        # Group D: Environmental Isolation & Rescue
+        add_candidate(f"{layman} {env}", 0.75, [layman, env])
+        add_candidate(f"{env} {action}", 0.60, [env, action])
+
+        # Group E: Cinematographic Expansions
+        if camera in ["macro", "close_up"]:
+            add_candidate(f"{layman if layman else sci} macro", 0.75, [layman or sci])
+        elif camera in ["wide", "orbital"]:
+            add_candidate(f"{env} landscape", 0.75, [env])
+            
+        # Group F: Domain Affinity Injections
+        if global_domain in ["biology", "microbiology"]:
+            add_candidate(f"{layman} wildlife {env}", 0.85, [layman])
+            add_candidate(f"{layman} microscope", 0.80, [layman])
+        elif global_domain in ["space", "astrophysics", "physics"]:
+            add_candidate(f"{sci} cosmos", 0.85, [sci])
+            add_candidate(f"{sci} deep space", 0.85, [sci])
+        elif global_domain in ["geology", "earth", "weather"]:
+            add_candidate(f"{env} storm", 0.80, [env])
+
+        # Group G: Ultimate Safety Nets
+        add_candidate(f"{env} {camera}", 0.40, [env])
+        add_candidate(f"{global_subject} {val_subj}", 0.35, [global_subject])
+        add_candidate(f"{global_subject} background", 0.30, [global_subject])
+
+        # 4. Sorting & Redundancy Stripping
+        seen_queries = set()
+        unique_candidates = []
+        
+        # Sort by mathematical score descending
+        for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
+            q = c["query"]
+            if q not in seen_queries:
+                seen_queries.add(q)
+                unique_candidates.append(c)
+
+        # 5. Final Selection & Egress
+        if not unique_candidates:
+            # Absolute failsafe if the matrix somehow collapses entirely
+            best_query = ValidationEngine.sanitize_abstract_words(global_subject)
+        else:
+            # Pop the highest statistically probable search vector
+            best_query = unique_candidates[0]["query"]
+
+        # 6. Negative Keyword Injection (Dialect aware)
+        # Institutional databases do not support minus-operators.
+        negatives = ""
+        if not is_inst:
+            negatives = " -3d -animation -illustration -abstract -render"
+
+        return f"{best_query}{negatives}".strip()
 
 # ==============================================================================
 # MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
