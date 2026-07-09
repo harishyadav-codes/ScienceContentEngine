@@ -1,9 +1,10 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V78.0 - GRAPH-RETRIEVAL BUILD
+# ELITE ENTERPRISE V82.0 - PURE RETRIEVAL OPTIMIZATION (ZERO GENERATIVE FALLBACK)
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
+# Focus: Maximizing precision and recall against stock databases.
 # ==============================================================================
 
 import os
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import concurrent.futures
 import logging
+import urllib.parse
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
@@ -41,7 +43,9 @@ except ImportError:
     SCIENCE_FEEDS = [
         "http://export.arxiv.org/rss/astro-ph", 
         "https://www.sciencedaily.com/rss/space_time.xml",
-        "https://www.sciencedaily.com/rss/matter_energy.xml"
+        "https://www.sciencedaily.com/rss/matter_energy.xml",
+        "https://www.sciencedaily.com/rss/plants_animals.xml",
+        "https://www.sciencedaily.com/rss/earth_climate.xml"
     ]
 
 # ==============================================================================
@@ -79,6 +83,14 @@ class SceneMemory:
     validated_subject: str = ""
 
 @dataclass(frozen=True)
+class LexicalFacet:
+    scene_id: int
+    scientific_taxonomy: str
+    layman_term: str
+    kinetic_action: str
+    environment: str
+
+@dataclass(frozen=True)
 class ProviderCapabilityMatrix:
     provider_name: str
     supported_domains: List[str] = field(default_factory=list)
@@ -93,13 +105,6 @@ class ProviderPlan:
     tier_2_fallback: List[str] = field(default_factory=list)
 
 @dataclass(frozen=True)
-class QueryCandidate:
-    scene_id: int
-    scientific_taxonomy_query: str
-    layman_query: str
-    fallback_image_prompt: str
-
-@dataclass(frozen=True)
 class RetrievalMetadata:
     youtube_title: str
     caption: str
@@ -110,7 +115,9 @@ class RetrievalMetadata:
         clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
         object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
         if not self.youtube_tags:
-            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts"])
+            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts", "learning", "facts"])
+        if len(self.youtube_tags) < 3:
+             object.__setattr__(self, 'youtube_tags', self.youtube_tags + ["science", "shorts", "education"][:(3-len(self.youtube_tags))])
 
 # ==============================================================================
 # MODULE 2: STATE MANAGEMENT (Infrastructure Layer)
@@ -235,7 +242,12 @@ class NetworkClient:
         UsageTracker.check_daily_limit()
         UsageTracker.wait_for_rate_limit()
         
-        # Primary: Azure GitHub Models
+        # Protective prompt length capping
+        if len(prompt_text) > 25000:
+            prompt_text = prompt_text[:25000] + "\n[CONTENT TRUNCATED]"
+            logger.warning("Prompt truncated to protect context window limit.")
+
+        # Primary: Azure GitHub Models (GPT-4o)
         if GITHUB_TOKEN:
             github_url = "https://models.inference.ai.azure.com/chat/completions"
             headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
@@ -325,6 +337,16 @@ class ValidationEngine:
                 logger.error(f"FATAL JSON Parse Error: {e}")
                 return None
 
+    @staticmethod
+    def sanitize_abstract_words(text: str) -> str:
+        """Removes non-physical, abstract adjectives from queries to improve exact matching."""
+        banned = [
+            "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
+            "mysterious", "secret", "incredible", "fascinating", "shocking"
+        ]
+        words = text.lower().split()
+        return " ".join([w for w in words if w not in banned])
+
 # ==============================================================================
 # MODULE 5: DETERMINISTIC ENGINES (Application Layer)
 # ==============================================================================
@@ -347,38 +369,125 @@ class ContinuityEngine:
 class ProviderPlanningEngine:
     """Determines API routing logic and constructs execution DAGs."""
     
+    _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
+    
+    def __init__(self) -> None:
+        self._matrix = (
+            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle"], "REST_LITERAL", 0.95),
+            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
+            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
+            ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
+        )
+
+    def calculate_confidence(self, domain: str, target_entity: str) -> Tuple[float, bool]:
+        domain = domain.lower()
+        word_count = len(target_entity.split())
+        length_penalty = max(0.0, (word_count - 2) * 0.15)
+        
+        domain_baselines = {"space": 0.85, "geology": 0.75, "biology": 0.60, "technology": 0.90, "general": 0.95}
+        raw_score = domain_baselines.get(domain, 0.50) - length_penalty
+        aggregate_score = max(0.0, min(1.0, float(raw_score)))
+        
+        requires_parallel = aggregate_score < 0.75
+        return aggregate_score, requires_parallel
+
+    def generate_provider_plan(self, scene_id: int, domain: str, target_entity: str) -> ProviderPlan:
+        score, requires_parallel = self.calculate_confidence(domain, target_entity)
+        
+        scored = []
+        for p in self._matrix:
+            if domain in p.supported_domains and not any(bt in target_entity.lower() for bt in p.banned_terms):
+                bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
+                scored.append((p.provider_name, p.base_reliability_score + bonus))
+                
+        ranked = sorted(scored, key=lambda x: x[1], reverse=True)
+        
+        if requires_parallel and len(ranked) >= 2:
+            t1 = [ranked[0][0], ranked[1][0]]
+            t2 = [p[0] for p in ranked[2:]]
+        elif ranked:
+            t1 = [ranked[0][0]]
+            t2 = [p[0] for p in ranked[1:]]
+        else:
+            t1 = []
+            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)
+            
+        if not t2:
+            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)
+        if not t1:
+            t1 = t2[:1]
+            t2 = t2[1:] if len(t2) > 1 else list(self._UNIVERSAL_FALLBACK_PROVIDERS)
+            
+        return ProviderPlan(scene_id, t1, t2)
+
+class SearchQueryGenerationEngine:
+    """Compiles combinatorial lexical facets into execution-ready n-grams."""
+    
     @staticmethod
     def get_negative_constraints(domain: str) -> str:
         if domain in ["space", "biology", "geology"]:
-            return "-3d -animation -illustration -abstract"
+            return "-3d -animation -illustration -abstract -render"
         return "-3d -animation"
 
-class SearchQueryGenerationEngine:
-    """Compiles lexical facets into legacy execution n-grams."""
-    
     @staticmethod
-    def compile_legacy_query(s3_node: Optional[QueryCandidate], s2_node: SceneMemory, global_domain: str) -> str:
-        # Graceful fallback if S3 hallucinated or truncated
+    def compile_best_query(s3_node: Optional[LexicalFacet], s2_node: SceneMemory, global_domain: str, global_subject: str) -> str:
+        """
+        Since main.py only accepts a single search_query string, we must algorithmically 
+        collapse the 20-Query matrix into the statistically safest single string, 
+        prioritizing High Recall (to avoid 0-result pipeline crashes) over strict Precision.
+        """
+        # Fallback if Agent 3 failed
         if not s3_node:
-            base_query = s2_node.validated_subject
-        else:
-            primary = s3_node.scientific_taxonomy_query or ""
-            layman = s3_node.layman_query or ""
-            base_query = f"{primary} {layman}".strip()
-            if not base_query:
-                base_query = s2_node.validated_subject
+            query = ValidationEngine.sanitize_abstract_words(s2_node.validated_subject)
+            env = ValidationEngine.sanitize_abstract_words(s2_node.visual_scale)
+            return f"{query} {env} {SearchQueryGenerationEngine.get_negative_constraints(global_domain)}".strip()
+
+        # Sanitize LLM facets
+        sci = ValidationEngine.sanitize_abstract_words(s3_node.scientific_taxonomy)
+        layman = ValidationEngine.sanitize_abstract_words(s3_node.layman_term)
+        action = ValidationEngine.sanitize_abstract_words(s3_node.kinetic_action)
+        env = ValidationEngine.sanitize_abstract_words(s3_node.environment)
+        camera = ValidationEngine.sanitize_abstract_words(s2_node.visual_scale)
+
+        # Provider/Domain dialect logic (Rule-Based Matrix Execution)
+        if global_domain in ["space", "astrophysics", "physics"]:
+            # Institutional priority. Combine Sci + Env (e.g. "coronal mass ejection space")
+            # If sci is empty, fallback to Layman
+            base = sci if sci else layman
+            query = f"{base} {env} {camera}".strip()
             
-        words = base_query.split()[:3] 
-        assembled = " ".join(words) + f" {s2_node.visual_scale}"
-        
-        negatives = ProviderPlanningEngine.get_negative_constraints(global_domain)
-        
-        if global_domain in ["space", "astrophysics"]:
-            assembled += " space galaxy"
         elif global_domain in ["biology", "microbiology"]:
-            assembled += " microscope macro"
+            # Biology relies on macro action
+            base = layman if layman else sci
+            action = action if action else "moving"
+            query = f"{base} {action} microscope macro".strip()
             
-        return f"{assembled} {negatives}".strip()
+        elif global_domain in ["geology", "earth"]:
+            base = sci if sci else layman
+            query = f"{base} {action} {env}".strip()
+            
+        else: # Technology, General
+            # Commercial priority. Combine Layman + Action
+            base = layman if layman else global_subject
+            query = f"{base} {action} {env}".strip()
+
+        # Failsafe limit to 4 words to avoid over-constraining stock APIs
+        words = [w for w in query.split() if w.strip()]
+        if len(words) > 4:
+            words = words[:4]
+            
+        final_query = " ".join(words)
+        
+        # Absolute safety net
+        if not final_query:
+            final_query = f"{global_subject} background"
+            
+        negatives = SearchQueryGenerationEngine.get_negative_constraints(global_domain)
+        return f"{final_query} {negatives}".strip()
 
 # ==============================================================================
 # MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
@@ -390,28 +499,31 @@ class AgentWorkflows:
     def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
         logger.info("[STAGE 1] Agent 1: Establishing Ontology & Entity Graph...")
         
-        # Protect Context Window
         formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
-        prompt = f"""You are an elite AI Architect and Lead Producer for a high-retention science channel. 
+        prompt = f"""You are the Principal Content Strategist for a high-retention science documentary channel.
 
-<CONTEXT_DATA>
+<CONTEXT>
 Viral Analytics: {analytics}
 Candidates:
 {formatted_cands}
-</CONTEXT_DATA>
+</CONTEXT>
 
 <RULES>
 1. Select the topic with the most visceral, awe-inspiring angle.
-2. Assign a 'scientific_domain' (space, biology, geology, technology, physics, general).
-3. Extract literal, physical core nouns (entities) only. No abstract words.
+2. Determine the 'scientific_domain' (Choose ONLY from: space, biology, geology, technology, physics, general).
+3. Extract the 'global_subject'. This must be the absolute core noun of the article (e.g., "Black Hole", "Tardigrade").
+4. Define the 'global_visual_ontology'. Strictly visual instruction for lighting, scale, and composition (e.g., "Macro lens, shallow depth of field, dark background").
+5. Extract 'core_scientific_entities' mentioned in the text. These MUST be literal, physical nouns only. No abstract concepts.
 </RULES>
 
 <OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
 {{
-  "reasoning_scratchpad": "Brief justification",
+  "reasoning_scratchpad": "Brief justification of virality",
   "selected_index": 0,
   "scientific_domain": "space",
+  "global_subject": "core noun",
   "viral_angle": "The core hook",
   "global_visual_ontology": "Strict rules for lighting, scale, composition.",
   "core_scientific_entities": ["Literal Noun 1", "Literal Noun 2"]
@@ -422,33 +534,36 @@ Candidates:
         if not raw_json or 'selected_index' not in raw_json: return None
         
         return EntityGraph(
-            global_subject=raw_json.get('core_scientific_entities', ['Science'])[0],
-            scientific_domain=raw_json.get('scientific_domain', 'general').lower(),
-            viral_angle=raw_json.get('viral_angle', 'Fascinating science.'),
-            global_visual_ontology=raw_json.get('global_visual_ontology', 'Cinematic realism.'),
+            global_subject=str(raw_json.get('global_subject', 'Science object')),
+            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
+            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
+            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.')),
             entities=raw_json.get('core_scientific_entities', ['Science'])
         )
 
     @staticmethod
     def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
         logger.info("[STAGE 2] Agent 2: Building Stateful Multimodal Memory Graph (SMMG)...")
-        prompt = f"""You are a Science Documentary Storyboard Artist constructing a directed Scene Graph.
+        prompt = f"""You are a Science Documentary Storyboard Artist. Construct a directed Scene Graph for a 60-second video.
 
-<CONTEXT_DATA>
+<CONTEXT>
 Title: {article['title']}
 Summary: {article['summary']}
 Viral Angle: {graph.viral_angle}
 Global Visual Ontology: {graph.global_visual_ontology}
-Core Entities: {json.dumps(graph.entities)}
-</CONTEXT_DATA>
+Available Entities: {json.dumps(graph.entities)}
+</CONTEXT>
 
 <RULES>
-1. Generate exactly 6 to 14 scenes. 
-2. Keep spoken sentences punchy (4-8 words).
-3. 'primary_visual_subject' MUST be a concrete, physical noun.
+1. Generate exactly 6 to 14 scenes.
+2. Keep 'script_text' punchy (4-8 words max). Sentence 1 MUST be a pattern-interrupt hook.
+3. Explicitly declare the 'previous_subject'. If Scene 1, write "none".
+4. 'primary_visual_subject' MUST be a concrete, physical noun. It cannot be abstract.
+5. Chain of Thought: Write the 'continuity_reasoning' to justify why jumping from the 'previous_subject' to the 'primary_visual_subject' makes visual sense.
 </RULES>
 
 <OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
 {{
   "narrative_arc_plan": "Hook, Build-up, Climax",
   "scenes": [
@@ -458,7 +573,7 @@ Core Entities: {json.dumps(graph.entities)}
       "previous_subject": "Subject of prior scene, or 'none'",
       "continuity_reasoning": "Why this cut makes visual sense.",
       "primary_visual_subject": "Literal physical noun",
-      "visual_scale": "macro | medium | wide"
+      "visual_scale": "macro | close_up | medium | wide | orbital | abstract"
     }}
   ]
 }}
@@ -482,29 +597,37 @@ Core Entities: {json.dumps(graph.entities)}
         return scenes
 
     @staticmethod
-    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str) -> List[QueryCandidate]:
-        logger.info("[STAGE 3] Agent 3: Generating SQGE Expansions & Lexical Facets...")
+    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str) -> List[LexicalFacet]:
+        logger.info("[STAGE 3] Agent 3: Generating SQGE Lexical Facets...")
         minified = json.dumps([{"id": s.scene_id, "subject": s.validated_subject} for s in scenes])
         
-        prompt = f"""You are a Retrieval Engineer executing lexical expansion.
+        prompt = f"""You are a Retrieval Engineer executing deep lexical expansion for a video timeline.
 
-<CONTEXT_DATA>
+<CONTEXT>
 Global Ontology: {ontology}
 Scene Subjects: {minified}
-</CONTEXT_DATA>
+</CONTEXT>
 
 <RULES>
-Translate subjects into strict scientific taxonomy nouns AND colloquial layman nouns. Maintain exact array sequence.
+For every scene subject provided, expand it across four axes:
+1. 'scientific_taxonomy': The strict Latin/mission name. Leave empty if none exists.
+2. 'layman_term': The colloquial, aesthetic translation (e.g., "polar bear").
+3. 'kinetic_action': A single verb describing expected motion (e.g., "swimming"). No static adjectives.
+4. 'environment': A 1-2 word literal background setting (e.g., "pack ice").
+
+Maintain the exact array sequence provided. Do NOT output final search queries.
 </RULES>
 
 <OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
 {{
   "scene_retrieval_graph": [
     {{
       "scene_id": 1,
-      "scientific_taxonomy_query": "ursus maritimus",
-      "layman_query": "polar bear",
-      "fallback_image_prompt": "Composition archetype. Foreground subject. Environment. Lighting style."
+      "scientific_taxonomy": "ursus maritimus",
+      "layman_term": "polar bear",
+      "kinetic_action": "swimming",
+      "environment": "pack ice"
     }}
   ]
 }}
@@ -513,28 +636,39 @@ Translate subjects into strict scientific taxonomy nouns AND colloquial layman n
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt))
         if not raw_json or 'scene_retrieval_graph' not in raw_json: return []
         
-        candidates = []
+        facets = []
         for node in raw_json['scene_retrieval_graph']:
-            candidates.append(QueryCandidate(
+            facets.append(LexicalFacet(
                 scene_id=int(node.get("scene_id", 0)),
-                scientific_taxonomy_query=str(node.get("scientific_taxonomy_query", "")),
-                layman_query=str(node.get("layman_query", "")),
-                fallback_image_prompt=str(node.get("fallback_image_prompt", ""))
+                scientific_taxonomy=str(node.get("scientific_taxonomy", "") or ""),
+                layman_term=str(node.get("layman_term", "") or ""),
+                kinetic_action=str(node.get("kinetic_action", "") or ""),
+                environment=str(node.get("environment", "") or "")
             ))
-        return candidates
+        return facets
 
     @staticmethod
     def run_metadata_agent(title: str, script_full: str) -> RetrievalMetadata:
         logger.info("[STAGE 4] Agent 4: Generating Viral SEO Metadata...")
-        prompt = f"""Generate highly viral metadata for this video script.
+        prompt = f"""You are an SEO Specialist generating highly viral metadata for a YouTube Shorts video script.
+
+<CONTEXT>
 Title Context: {title}
-Script: {script_full}
+Full Script: {script_full}
+</CONTEXT>
+
+<RULES>
+1. 'youtube_title' MUST be visceral, curiosity-inducing, and under 80 characters.
+2. 'youtube_tags' MUST contain EXACTLY 5 high-volume, relevant keywords.
+3. 'caption' MUST be an engaging 1-2 sentence summary ending with #shorts.
+</RULES>
 
 <OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
 {{
-  "youtube_title": "Visceral Title Here! #shorts",
+  "youtube_title": "Visceral Title Here!",
   "caption": "Engaging hook and brief summary 🤯 #shorts",
-  "youtube_tags": ["tag1", "tag2"]
+  "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5"]
 }}
 </OUTPUT_SCHEMA>"""
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt))
@@ -557,28 +691,24 @@ class LegacyCompatibilityAdapter:
     @staticmethod
     def map_to_legacy_dict(
         scenes: List[SceneMemory], 
-        retrieval_data: List[QueryCandidate], 
+        retrieval_data: List[LexicalFacet], 
         metadata: RetrievalMetadata,
         domain: str,
+        global_subject: str,
         script_full: str,
-        ontology: str
     ) -> Dict[str, Any]:
         
         legacy_scenes = []
         for i, s2_node in enumerate(scenes):
-            # Deterministic alignment: If Agent 3 truncated, fallback to None which SQGE handles safely.
+            # Deterministic alignment: If Agent 3 truncated, fallback safely.
             s3_node = retrieval_data[i] if i < len(retrieval_data) else None
             
-            final_query = SearchQueryGenerationEngine.compile_legacy_query(s3_node, s2_node, domain)
+            final_query = SearchQueryGenerationEngine.compile_best_query(s3_node, s2_node, domain, global_subject)
             
-            fallback_img = s3_node.fallback_image_prompt if s3_node and s3_node.fallback_image_prompt else ""
-            if not fallback_img:
-                fallback_img = f"Documentary style shot of {s2_node.validated_subject}. {ontology}"
-                
             legacy_scenes.append({
                 "text": s2_node.script_text,
                 "search_query": final_query,
-                "image_prompt": fallback_img
+                "image_prompt": "" # DEPRECATED: Explicitly nullified per spec.
             })
 
         return {
@@ -595,19 +725,19 @@ class LegacyCompatibilityAdapter:
 
 FALLBACK_ARTICLE = {"title": "Black Holes Explained", "link": "https://fallback.science/black-holes"}
 FALLBACK_SCRIPT = {
-    "caption": "Mind-blowing universe facts! 🤯 #science", 
+    "caption": "Mind-blowing universe facts! 🤯 #science #shorts", 
     "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science", "astrophysics", "space"], 
+    "youtube_tags": ["science", "astrophysics", "space", "education", "shorts"], 
     "scenes": [
         {
             "text": "What happens in a black hole?", 
             "search_query": "supermassive black hole event horizon -3d -animation space galaxy", 
-            "image_prompt": "Extreme macro photography: supermassive black hole consuming a star. Deep space. Cinematic lighting."
+            "image_prompt": ""
         }, 
         {
             "text": "Time slows down.", 
             "search_query": "galaxy stars rotating space timelapse -3d space galaxy", 
-            "image_prompt": "Wide documentary shot: surreal visualization of time bending. Deep space glowing."
+            "image_prompt": ""
         }
     ],
     "script_text_full": "What happens in a black hole? Time slows down."
@@ -660,8 +790,8 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             
         script_full = " ".join([s.script_text for s in scenes])
         
-        # [STAGE 3] Retrieval Planner
-        retrieval_data = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology)
+        # [STAGE 3] Lexical Expander
+        retrieval_facets = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology)
         
         # [STAGE 4] Metadata Generator
         metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
@@ -670,11 +800,11 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         logger.info("⚙️ [STAGE 5] Assembling Deterministic SQGE/PPE DAG into Legacy Interface...")
         final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
             scenes=scenes,
-            retrieval_data=retrieval_data,
+            retrieval_data=retrieval_facets,
             metadata=metadata,
             domain=entity_graph.scientific_domain,
-            script_full=script_full,
-            ontology=entity_graph.global_visual_ontology
+            global_subject=entity_graph.global_subject,
+            script_full=script_full
         )
         logger.info("✅ Pipeline Complete. Handing off to Render Engine.")
         return selected_article, final_payload
@@ -682,13 +812,3 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     except Exception as e:
         logger.critical(f"Pipeline crashed unexpectedly: {e}. Triggering Global Fallback.")
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
-
-# ==============================================================================
-# FINAL SELF-REVIEW SUMMARY
-# ==============================================================================
-# 1. Logic Bugs/State Mutation: Mitigated via default_factory in dataclasses.
-# 2. Arch Violations: DDD fully established via __post_init__ validation intercepts.
-# 3. Thread Safety: Local stack variables, immutable data transfers, atomic tempfiles.
-# 4. Fallback Viability: Return tuple perfectly matches (Dict, Dict) required by main.py.
-# 5. Determinism: Scene bridging (jump-cut healing) and array alignment fully Python-driven.
-# ==============================================================================
