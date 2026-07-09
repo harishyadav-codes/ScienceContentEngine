@@ -272,7 +272,27 @@ class NetworkClient:
             logger.warning("GitHub Models failed. Cascading to Gemini...")
 
         # Secondary: Gemini Cascade
-        models_to_try = ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-2.5-flash"]
+        # ------------------------------------------------------------------
+        # Secondary Provider Cascade (Gemini)
+        #
+        # Priority:
+        # 1. Gemini 3.5 Flash          (fastest + highest quality)
+        # 2. Gemini 3.1 Flash Lite     (very cheap fallback)
+        # 3. Gemini 2.5 Flash
+        # 4. Gemini 1.5 Flash
+        # 5. Gemini 1.5 Pro            (last resort)
+        #
+        # The engine automatically skips unavailable models without failing
+        # the pipeline.
+        # ------------------------------------------------------------------
+        
+        models_to_try = [
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro",
+        ]
         gem_payload = {
             "contents": [{"parts": [{"text": prompt_text}]}],
             "safetySettings": [
@@ -285,19 +305,95 @@ class NetworkClient:
         if expect_json:
             gem_payload["generationConfig"] = {"responseMimeType": "application/json"}
         
-        for _ in range(2):
-            for m_name in models_to_try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
+        for attempt in range(2):
+
+            for model_name in models_to_try:
+        
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model_name}:generateContent?key={GEMINI_KEY}"
+                )
+        
                 try:
-                    res = session.post(url, json=gem_payload, timeout=45).json()
-                    if 'error' in res and res['error'].get('code') == 429: 
-                        time.sleep(10)
-                        continue 
-                    if 'candidates' in res and 'content' in res['candidates'][0]:
-                        return res['candidates'][0]['content']['parts'][0]['text'].strip()
-                except Exception: 
-                    pass
+        
+                    response = session.post(
+                        url,
+                        json=gem_payload,
+                        timeout=45,
+                    )
+        
+                    if response.status_code == 404:
+                        logger.warning(
+                            f"{model_name} not available. Trying next model..."
+                        )
+                        continue
+        
+                    if response.status_code == 429:
+                        logger.warning(
+                            f"{model_name} quota exhausted. Trying next model..."
+                        )
+                        continue
+        
+                    if response.status_code >= 500:
+                        logger.warning(
+                            f"{model_name} server error ({response.status_code})."
+                        )
+                        continue
+        
+                    response.raise_for_status()
+        
+                    data = response.json()
+        
+                    candidates = data.get("candidates", [])
+        
+                    if not candidates:
+                        logger.warning(
+                            f"{model_name} returned no candidates."
+                        )
+                        continue
+        
+                    content = (
+                        candidates[0]
+                        .get("content", {})
+                        .get("parts", [{}])[0]
+                        .get("text", "")
+                        .strip()
+                    )
+        
+                    if content:
+                        logger.info(f"LLM Success → {model_name}")
+                        return content
+        
+                    logger.warning(
+                        f"{model_name} returned empty content."
+                    )
+        
+                except requests.Timeout:
+                    logger.warning(f"{model_name} timed out.")
+                    continue
+        
+                except requests.RequestException as exc:
+                    logger.warning(
+                        f"{model_name} request failed: {exc}"
+                    )
+                    continue
+        
+                except Exception as exc:
+                    logger.exception(
+                        f"Unexpected error from {model_name}: {exc}"
+                    )
+                    continue
+        
+            logger.warning(
+                f"Gemini cascade retry {attempt + 1}/2..."
+            )
+        
             time.sleep(5)
+        
+        logger.error(
+            "All Gemini models failed."
+        )
+        
         return None
 
 # ==============================================================================
