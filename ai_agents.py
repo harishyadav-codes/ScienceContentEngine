@@ -41,12 +41,13 @@ except ImportError:
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    SCIENCE_FEEDS = [
-        "http://export.arxiv.org/rss/astro-ph", 
-        "https://www.sciencedaily.com/rss/space_time.xml",
-        "https://www.sciencedaily.com/rss/matter_energy.xml",
-        "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml"
+    # UPDATED: Extracted perfectly from main.py
+    SCIENCE_FEEDS =[
+        "https://www.quantamagazine.org/feed/",
+        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+        "https://phys.org/rss-feed/",
+        "https://bigthink.com/feed/",
+        "https://www.sciencealert.com/feed"
     ]
 
 # Initialize modern GenAI client
@@ -620,6 +621,16 @@ class SearchQueryGenerationEngine:
         add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
         add_candidate("science background", 0.10, [], "Safety Net")
 
+        # UPDATED: Feature integration for low quality / 4K fallback as requested
+        low_quality_candidates = []
+        for c in candidates:
+            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd"]):
+                lq_q = re.sub(r'\b(4k|8k|hd|uhd)\b', '', c["query"], flags=re.IGNORECASE)
+                lq_q = " ".join(lq_q.split())
+                if lq_q:
+                    low_quality_candidates.append({"query": lq_q, "score": c["score"] - 0.05, "intent": c["intent"] + " (LQ Fallback)"})
+        candidates.extend(low_quality_candidates)
+
         # Semantic Deduplication via Set Hashing
         seen_sets = set()
         unique_candidates = []
@@ -712,52 +723,54 @@ Respond ONLY in valid JSON matching this structure:
 
     @staticmethod
     def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        prompt = f"""You are a Master Science Documentary Storyboard Artist. Construct a directed visual timeline where the imagery dictates the script, not the other way around.
-
-<CONTEXT>
-Title: {article['title']}
-Summary: {article['summary']}
-Global Subject: {graph.global_subject}
-</CONTEXT>
-
-<RULES>
-1. Visuals First: Generate exactly 6 to 14 scenes. Think in cuts. You are looking at a monitor, not reading a book.
-2. The Guiding Question: Always think: "What exact footage would a human search for?"
-3. Physical Subjects Only: The 'primary_visual_subject' MUST be a concrete, literal, physical noun. It cannot be abstract. If you cannot touch it or see it with a camera, it is invalid.
-4. Literal Scripting: The 'script_text' (4-8 words max) must directly narrate the physical object on screen. No abstract voiceovers. Sentence 1 MUST be a pattern-interrupt hook.
-5. Spatial Continuity: Explicitly declare the 'previous_subject' (write "none" for Scene 1). Write a 'continuity_reasoning' to justify why cutting from the previous physical object to the new physical object makes visual sense.
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "narrative_arc_plan": "Hook, Build-up, Climax",
-  "scenes": [
-    {{
-      "scene_id": 1,
-      "script_text": "Spoken sentence here.",
-      "previous_subject": "Literal noun of prior scene, or 'none'",
-      "continuity_reasoning": "Why this physical cut works.",
-      "primary_visual_subject": "Literal physical noun",
-      "visual_scale": "macro | close_up | medium | wide | orbital"
-    }}
-  ]
-}}
-</OUTPUT_SCHEMA>"""
+        # UPDATED: Using exact script prompt extracted from main.py as requested.
+        prompt = f"""
+        Article: '{article['title']}' | Info: '{article['summary']}'
+        Task: Create a fast-paced 60s viral script (~140 words).
+        Rules: 
+        1. Start with a hook: 'Have you ever wondered...' or 'What if I told you...'
+        2. Break the script into EXACTLY 8 RAPID SCENES. Do not skip any.
+        3. 'kw' must be a simple physical noun (e.g., 'galaxy', 'scientist', 'laser').
+        Return ONLY JSON:
+        {{
+          "header": "3-word title",
+          "scenes":[
+            {{"text": "Hook sentence.", "kw": "literal noun"}},
+            {{"text": "Fast detail.", "kw": "literal noun"}},
+            {{"text": "More detail.", "kw": "literal noun"}},
+            {{"text": "More detail.", "kw": "literal noun"}},
+            {{"text": "More detail.", "kw": "literal noun"}},
+            {{"text": "More detail.", "kw": "literal noun"}},
+            {{"text": "More detail.", "kw": "literal noun"}},
+            {{"text": "Conclusion.", "kw": "literal noun"}}
+          ],
+          "caption": "Viral caption #shorts #science"
+        }}
+        """
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
             return []
             
         scenes = []
-        for s in raw_json['scenes']:
+        for i, s in enumerate(raw_json['scenes']):
+            # Adapt the main.py schema ('kw' and 'text') cleanly to domain models
+            text_val = str(s.get("text", s.get("script_text", "Furthermore.")))
+            kw_val = str(s.get("kw", s.get("primary_visual_subject", "science object")))
+            
+            # Formulate spatial continuity logic from original main.py payload
+            prev_kw = str(raw_json['scenes'][i-1].get("kw", "none")) if i > 0 else "none"
+            
+            s["previous_subject"] = prev_kw
+            s["primary_visual_subject"] = kw_val
+            
             validated = ContinuityEngine.evaluate_spatial_delta(s, graph.global_subject)
             scenes.append(SceneMemory(
-                scene_id=int(s.get("scene_id", 0)),
-                script_text=str(s.get("script_text", "Furthermore.")),
-                primary_visual_subject=str(s.get("primary_visual_subject", "science object")),
-                visual_scale=str(s.get("visual_scale", "medium")),
-                previous_subject=str(s.get("previous_subject", "none")),
+                scene_id=i + 1,
+                script_text=text_val,
+                primary_visual_subject=kw_val,
+                visual_scale="medium",
+                previous_subject=prev_kw,
                 validated_subject=validated
             ))
         return scenes
