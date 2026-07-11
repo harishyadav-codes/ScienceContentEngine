@@ -1,1024 +1,859 @@
-# ==============================================================================
-# PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V83.0 - PURE RETRIEVAL OPTIMIZATION (VAG ARCHITECTURE)
-# ==============================================================================
-# Paradigm: Clean Architecture, Domain-Driven Design (DDD)
-# Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
-# Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# ==============================================================================
+# ===========================
+# PRO CONTENT CREATOR ENGINE
+# ELITE ENTERPRISE V77.0 (INDESTRUCTIBLE XFADE BUILD)
+# AUDIT-HARDENED BUILD
+# Fixes Applied: 
+#   - Dynamic Physical Offsets (Eradicates Error 234 EOF crashes)
+#   - 'settb' Filtergraph Standardization for frame injection
+#   - Explicit Future Mapping for all API Diagnostics
+#   - Robust LLM Markdown-JSON defense
+# ===========================
 
 import os
 import re
+import gc
 import sys
-import time
 import json
+import time
+import math
+import glob
+import queue
+import psutil
+import signal
+import shutil
 import random
-import tempfile
-import threading
-import concurrent.futures
 import logging
+import asyncio 
+import platform
+import threading
+import traceback
+import subprocess
+import concurrent.futures
+import urllib.parse
+from dataclasses import dataclass
+from typing import List, Optional
+
+from pathlib import Path
 from datetime import datetime
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple, Any
+from contextlib import contextmanager
 
 import requests
 import feedparser
+
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-from google import genai
-from google.genai import types
 
-# Attempt to import config safely
+# TLS Verification Fallback
 try:
-    from config import (
-        GITHUB_TOKEN, GEMINI_KEY, MAX_DAILY_CALLS, USAGE_FILE, SCIENCE_FEEDS
-    )
+    import certifi
+    _SSL_VERIFY = certifi.where()
 except ImportError:
-    GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-    GEMINI_KEY = os.getenv("GEMINI_KEY", "")
-    MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
-    USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    # UPDATED: Extracted perfectly from main.py
-    SCIENCE_FEEDS =[
-        "https://www.quantamagazine.org/feed/",
-        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-        "https://phys.org/rss-feed/",
-        "https://bigthink.com/feed/",
-        "https://www.sciencealert.com/feed"
-    ]
+    _SSL_VERIFY = True
 
-# Initialize modern GenAI client
-if GEMINI_KEY:
-    client = genai.Client(api_key=GEMINI_KEY)
-else:
-    client = None
+# =========================================================
+# STRUCTURED TELEMETRY
+# =========================================================
 
-# ==============================================================================
-# MODULE 0: TELEMETRY & LOGGING (PRODUCTION DIAGNOSTICS)
-# ==============================================================================
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | [PID:%(process)d] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+logger = logging.getLogger("V77_ENGINE")
 
-logger = logging.getLogger("ai_agents")
-if not logger.handlers:
-    handler = logging.StreamHandler(sys.stdout)
-    formatter = logging.Formatter('%(asctime)s | %(levelname)s | [AI_AGENTS] %(message)s')
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
+# =========================================================
+# OPTIONAL ML IMPORTS
+# =========================================================
 
-# ==============================================================================
-# MODULE 1: DOMAIN MODELS (Data Layer)
-# ==============================================================================
+SEMANTIC_MODEL = None
+SEMANTIC_FALLBACK = None
 
-@dataclass(frozen=True)
-class EntityGraph:
-    selected_index: int
-    global_subject: str
-    scientific_domain: str
-    viral_angle: str
-    global_visual_ontology: str
-    entities: List[str] = field(default_factory=list)
+try:
+    from sentence_transformers import SentenceTransformer, util
+    logger.info("Loading semantic transformer model...")
+    SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+except Exception as e:
+    logger.warning(f"Semantic model unavailable: {e}")
+    import difflib
+    SEMANTIC_FALLBACK = difflib.SequenceMatcher
 
-@dataclass(frozen=True)
-class SceneMemory:
-    scene_id: int
-    script_text: str
-    primary_visual_subject: str
-    visual_scale: str
-    previous_subject: str
-    validated_subject: str = ""
+# =========================================================
+# LOCAL IMPORTS (Microservices)
+# =========================================================
 
-@dataclass(frozen=True)
-class VisualAssetGraphNode:
-    scene_id: int
-    primary_entity: str
-    secondary_entities: List[str]
-    visible_actions: List[str]
-    relationships: str
-    environment: str
-    camera_intent: str
-    shot_type: str
-    search_tags: List[str]
-    scientific_tags: List[str]
-    commercial_tags: List[str]
-    provider_hints: List[str]
-    priority: int
-    confidence: float
+from config import *
+from uploaders import upload_to_youtube, upload_to_instagram
+from ai_agents import generate_unified_content
+from audio_engine import (
+    generate_perfect_sync_audio,
+    get_audio_duration,
+    create_ass_subtitles
+)
 
-@dataclass(frozen=True)
-class ProviderCapabilityMatrix:
-    provider_name: str
-    supported_domains: List[str] = field(default_factory=list)
-    banned_terms: List[str] = field(default_factory=list)
-    syntax_dialect: str = "REST_LITERAL"
-    base_reliability_score: float = 0.80
+# =========================================================
+# GLOBALS & LOCKS
+# =========================================================
 
-@dataclass(frozen=True)
-class ProviderPlan:
-    scene_id: int
-    tier_1_parallel: List[str] = field(default_factory=list)
-    tier_2_fallback: List[str] = field(default_factory=list)
+MEDIA_LOCK = threading.Lock()
+POST_LOCK = threading.Lock()
+TEMP_LOCK = threading.Lock()
+CACHE_LOCK = threading.Lock()
 
-@dataclass(frozen=True)
-class RetrievalMetadata:
-    youtube_title: str
-    caption: str
-    youtube_tags: List[str] = field(default_factory=list)
+USED_MEDIA_URLS = set()
+TEMP_FILES = set()
+LOCAL_MEDIA_CACHE = {} 
 
-    def __post_init__(self):
-        clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
-        object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
-        if not self.youtube_tags:
-            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts", "learning", "facts"])
-        if len(self.youtube_tags) < 3:
-             object.__setattr__(self, 'youtube_tags', self.youtube_tags + ["science", "shorts", "education"][:(3-len(self.youtube_tags))])
+ENGINE_START_TIME = time.time()
 
-# ==============================================================================
-# MODULE 2: STATE MANAGEMENT (Infrastructure Layer)
-# ==============================================================================
+MAX_FFMPEG_THREADS = 2
+MAX_RENDER_WORKERS = 2
+PROVIDER_WORKERS = 10 
 
-USAGE_LOCK = threading.Lock()
-API_ROUTER_LOCK = threading.Lock()
-LAST_CALL_TIME = 0.0
+TRANSITION_DURATION = 0.35
+MINIMUM_CLIP_DURATION = 1.15
+FFMPEG_TIMEOUT = 420
 
-class UsageTracker:
-    """Handles atomic, thread-safe rate limiting to prevent API bans."""
-    @staticmethod
-    def check_daily_limit() -> None:
-        today = datetime.now().strftime("%Y-%m-%d")
-        with USAGE_LOCK:
-            usage = {"date": today, "calls": 0}
-            if os.path.exists(USAGE_FILE):
-                try:
-                    with open(USAGE_FILE, "r", encoding="utf-8") as f:
-                        saved = json.load(f)
-                        if saved.get("date") == today: 
-                            usage = saved
-                except Exception:
-                    pass 
-                    
-            if usage["calls"] >= MAX_DAILY_CALLS:
-                logger.critical(f"Daily API limit reached ({MAX_DAILY_CALLS}). Hard exiting.")
-                sys.exit(0)
-                
-            usage["calls"] += 1
-            
-            # Safe atomic file write bridging across threads with FD leak prevention
-            temp_path = None
-            try:
-                fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
-                with os.fdopen(fd, 'w', encoding="utf-8") as f:
-                    json.dump(usage, f)
-                os.replace(temp_path, USAGE_FILE)
-            except Exception as e:
-                logger.error(f"Usage tracker atomic write failed: {e}")
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.remove(temp_path)
-                    except OSError:
-                        pass
+# =========================================================
+# HTTP ADAPTER
+# =========================================================
 
-    @staticmethod
-    def wait_for_rate_limit() -> None:
-        global LAST_CALL_TIME
-        with API_ROUTER_LOCK:
-            now = time.time()
-            elapsed = now - LAST_CALL_TIME
-            if elapsed < 6.5: 
-                time.sleep(6.5 - elapsed)
-            LAST_CALL_TIME = time.time()
+class TimeoutHTTPAdapter(HTTPAdapter):
+    _CONNECT_TIMEOUT = 10   
+    _READ_TIMEOUT    = 45   
 
-# ==============================================================================
-# MODULE 3: NETWORK CLIENT & TELEMETRY (Infrastructure Layer)
-# ==============================================================================
+    def send(self, *args, **kwargs):
+        kwargs.setdefault("timeout", (self._CONNECT_TIMEOUT, self._READ_TIMEOUT))
+        return super().send(*args, **kwargs)
 
 session = requests.Session()
-_retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
-session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=_retries))
+session.verify = _SSL_VERIFY
 
-try:
-    from bs4 import BeautifulSoup
-    def clean_html_summary(raw_html: str) -> str:
-        if not raw_html: return ""
-        text = BeautifulSoup(raw_html, "html.parser").get_text(separator=" ", strip=True)
-        return re.sub(r'\s+', ' ', text).strip()
-except ImportError:
-    def clean_html_summary(raw_html: str) -> str:
-        if not raw_html: return ""
-        text = re.sub(r'<[^>]+>', ' ', raw_html)
-        return re.sub(r'\s+', ' ', text).strip()
+retry_strategy = Retry(
+    total=4,
+    backoff_factor=1.5,
+    status_forcelist=[429, 500, 502, 503, 504],
+    allowed_methods=["GET", "POST"]
+)
+adapter = TimeoutHTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retry_strategy)
+session.mount("https://", adapter)
+session.mount("http://", adapter)
 
-class NetworkClient:
-    """Manages external I/O, LLM routing, and AI Inference Telemetry."""
-    
-    @staticmethod
-    def fetch_feed_task(url: str) -> List[Dict[str, str]]:
-        try: 
-            xml_data = session.get(url, timeout=10).content
-            entries = feedparser.parse(xml_data).entries[:5]
-            valid_entries = []
-            for e in entries:
-                clean_summary = clean_html_summary(e.get('summary', ''))
-                if len(clean_summary) > 100:
-                    valid_entries.append({
-                        "title": e.title,
-                        "link": e.link,
-                        "summary": clean_summary[:800] 
-                    })
-            return valid_entries
-        except Exception as ex:
-            logger.error(f"RSS Fetch Error for {url}: {ex}")
-            return []
+# =========================================================
+# MEMORY & PROCESS UTILS
+# =========================================================
 
-    @staticmethod
-    def get_youtube_growth_analytics() -> str:
-        if not os.path.exists("youtube_token.json"): return ""
+def get_memory_mb():
+    process = psutil.Process(os.getpid())
+    return round(process.memory_info().rss / 1024 / 1024, 2)
+
+def log_memory_delta(stage_name, before_mb):
+    after_mb = get_memory_mb()
+    logger.info(f"[MEMORY] {stage_name} | Delta={round(after_mb - before_mb, 2)}MB")
+
+def register_temp_file(path):
+    if not path: return path
+    with TEMP_LOCK: TEMP_FILES.add(path)
+    return path
+
+def safe_delete(path):
+    try:
+        if path and os.path.exists(path): os.remove(path)
+    except Exception: pass
+
+def cleanup_temp_files():
+    with TEMP_LOCK:
+        for f in list(TEMP_FILES): safe_delete(f)
+        TEMP_FILES.clear()
+
+def aggressive_gc(stage_name=""):
+    try: gc.collect()
+    except Exception: pass
+
+def terminate_process_tree(pid):
+    try:
+        parent = psutil.Process(pid)
+        children = parent.children(recursive=True)
+        for child in children:
+            try: child.kill()
+            except Exception: pass
+        for child in children:
+            try: child.wait(timeout=3)
+            except Exception: pass
+        try: parent.kill()
+        except Exception: pass
+        try: parent.wait(timeout=5)
+        except Exception: pass
+    except Exception: pass
+
+# =========================================================
+# VALIDATION 
+# =========================================================
+
+def ensure_file_exists(path, minimum_bytes=1024):
+    if not path or not os.path.exists(path): raise FileNotFoundError(path)
+    size = os.path.getsize(path)
+    if size < minimum_bytes: raise ValueError(f"File too small/corrupt: {path}")
+    return True
+
+def validate_media_integrity(path):
+    ensure_file_exists(path)
+    try:
+        cmd = [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,duration",
+            "-of", "json", path
+        ]
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        if result.returncode != 0: return False
+        info = json.loads(result.stdout)
+        streams = info.get("streams", [])
+        if not streams: return False
+        if float(streams[0].get("duration", 0)) <= 0: return False
+        return True
+    except Exception:
+        return False
+
+def get_exact_video_duration(path):
+    ensure_file_exists(path)
+    try:
+        cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+        return float(json.loads(res.stdout)["streams"][0]["duration"])
+    except Exception:
         try:
-            creds = Credentials.from_authorized_user_file('youtube_token.json')
-            if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-                with open('youtube_token.json', 'w') as tf: 
-                    tf.write(creds.to_json())
-                    
-            youtube = build('youtube', 'v3', credentials=creds)
-            res = youtube.channels().list(mine=True, part='contentDetails').execute()
-            pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-            pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=30).execute()
-            
-            video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
-            if not video_ids: return ""
-            
-            vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-            topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
-            
-            if topics:
-                return f"CRITICAL GROWTH DATA - Past viral topics: [{', '.join(topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
-        except Exception: 
-            pass
-        return ""
+            cmd2 = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
+            return float(subprocess.run(cmd2, stdout=subprocess.PIPE, text=True, timeout=10).stdout.strip())
+        except Exception:
+            return 0.0
 
-    @staticmethod
-    def ask_llm_with_retry(prompt_text: str, agent_name: str, expect_json: bool = True) -> Optional[str]:
-        UsageTracker.check_daily_limit()
-        UsageTracker.wait_for_rate_limit()
+# =========================================================
+# FFMPEG WATCHDOG & HELPERS
+# =========================================================
+
+class FFmpegExecutionError(Exception): pass
+class FFmpegTimeoutError(Exception): pass
+
+def stream_reader(pipe, q):
+    try:
+        for line in iter(pipe.readline, ''): q.put(line)
+    finally: pipe.close()
+
+def execute_ffmpeg(command, timeout=FFMPEG_TIMEOUT, validate_output=None, stage_name="ffmpeg"):
+    start_time = time.time()
+    process = subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1, universal_newlines=True
+    )
+    stderr_queue = queue.Queue()
+    threading.Thread(target=stream_reader, args=(process.stderr, stderr_queue), daemon=True).start()
+    
+    line_counter = 0
+    critical = ["error", "invalid", "failed", "corrupt", "cannot", "broken pipe"]
+    try:
+        while True:
+            if process.poll() is not None: break
+            try:
+                line = stderr_queue.get(timeout=0.2)
+                line_counter += 1
+                if not (line.startswith("frame=") or line.startswith("size=")) or line_counter % 100 == 0:
+                    if any(p in line.lower() for p in critical): logger.warning(line.strip())
+            except queue.Empty: pass
+            if time.time() - start_time > timeout:
+                terminate_process_tree(process.pid)
+                raise FFmpegTimeoutError(f"Timeout at '{stage_name}'")
+        if process.wait() != 0: raise FFmpegExecutionError(f"Exit code {process.returncode} at '{stage_name}'")
+        if validate_output and not validate_media_integrity(validate_output):
+            raise Exception("Integrity check failed")
+        return True
+    finally:
+        try: process.stderr.close()
+        except Exception: pass
+
+def clean_text(text):
+    if not text: return ""
+    text = re.sub(r"\(.*?\)", "", text)
+    text = re.sub(r"\[.*?\]", "", text)
+    text = re.sub(r"[^a-zA-Z0-9\.\,\!\?\:\;\'\"\-\ ]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+def calculate_semantic_similarity(script_text, media_tags):
+    if not script_text or not media_tags: return 0.0
+    try:
+        if SEMANTIC_MODEL:
+            emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
+            emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
+            score = util.cos_sim(emb1, emb2).item()
+            del emb1, emb2
+            return float(score)
+        else:
+            return SEMANTIC_FALLBACK(None, script_text.lower(), media_tags.lower()).ratio()
+    except Exception: return 0.0
+
+def escape_ass_path(path):
+    abs_path = os.path.abspath(path)
+    if platform.system() == "Windows":
+        abs_path = abs_path.replace("\\", "/")
+        if len(abs_path) >= 2 and abs_path[1] == ":":
+            abs_path = abs_path[0] + "\\:" + abs_path[2:]
+    else: abs_path = abs_path.replace("\\", "\\\\")
+    return abs_path.replace(":", "\\:").replace("'", "\\'").replace(" ", "\\ ")
+
+# =========================================================
+# ASSET MANAGER ARCHITECTURE (MULTI-PROVIDER)
+# =========================================================
+
+@dataclass
+class AssetItem:
+    url: str
+    tags: str
+    width: int
+    height: int
+    provider: str
+    score: float = 0.0
+
+class BaseProvider:
+    def search(self, query: str) -> List[AssetItem]:
+        raise NotImplementedError
+
+class PexelsProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("PEXELS_KEY"): return []
+        results = []
+        try:
+            url = f"https://api.pexels.com/videos/search?query={urllib.parse.quote(query)}&per_page=10&orientation=portrait"
+            resp = session.get(url, headers={"Authorization": PEXELS_KEY}, timeout=10)
+            if resp.status_code == 200:
+                for vid in resp.json().get("videos", []):
+                    valid_files = [f for f in vid.get("video_files", []) if f.get("width", 0) >= 720]
+                    if valid_files:
+                        best = sorted(valid_files, key=lambda x: x.get("width", 0), reverse=True)[0]
+                        results.append(AssetItem(
+                            url=best.get("link"),
+                            tags=vid.get("url", "").replace("-", " "),
+                            width=best.get("width", 0),
+                            height=best.get("height", 0),
+                            provider="Pexels"
+                        ))
+        except Exception as e: logger.debug(f"Pexels err: {e}")
+        return results
+
+class PixabayProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("PIXABAY_KEY"): return []
+        results = []
+        try:
+            url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=10"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                for hit in resp.json().get("hits", []):
+                    large = hit.get("videos", {}).get("large", {})
+                    if min(large.get("width", 0), large.get("height", 0)) >= 720:
+                        results.append(AssetItem(
+                            url=large.get("url"),
+                            tags=hit.get("tags", ""),
+                            width=large.get("width", 0),
+                            height=large.get("height", 0),
+                            provider="Pixabay"
+                        ))
+        except Exception as e: logger.debug(f"Pixabay err: {e}")
+        return results
+
+class CoverrProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("COVERR_KEY"): return []
+        results = []
+        try:
+            url = f"https://api.coverr.co/videos?query={urllib.parse.quote(query)}"
+            resp = session.get(url, headers={"Authorization": f"Bearer {COVERR_KEY}"}, timeout=10)
+            if resp.status_code == 200:
+                for hit in resp.json().get("hits", []):
+                    urls = hit.get("urls", {})
+                    if urls.get("mp4"):
+                        results.append(AssetItem(
+                            url=urls.get("mp4"),
+                            tags=hit.get("title", "") + " " + hit.get("description", ""),
+                            width=1920, height=1080,
+                            provider="Coverr"
+                        ))
+        except Exception as e: logger.debug(f"Coverr err: {e}")
+        return results
+
+class NasaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        results = []
+        try:
+            url = f"https://images-api.nasa.gov/search?q={urllib.parse.quote(query)}&media_type=video"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                items = resp.json().get("collection", {}).get("items", [])
+                for item in items[:5]:
+                    links = item.get("links", [])
+                    data = item.get("data", [{}])[0]
+                    if links:
+                        vid_url = links[0].get("href", "").replace("~thumb.jpg", "~orig.mp4")
+                        if vid_url.endswith(".mp4"):
+                            results.append(AssetItem(
+                                url=vid_url,
+                                tags=data.get("title", "") + " " + data.get("description", ""),
+                                width=1920, height=1080,
+                                provider="NASA"
+                            ))
+        except Exception as e: logger.debug(f"NASA err: {e}")
+        return results
+
+class NoaaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        logger.debug("[NOAA] Stubbed - Requires deep GIS metadata parsing")
+        return []
+
+class UsgsProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        logger.debug("[USGS] Stubbed - Requires deep GIS metadata parsing")
+        return []
+
+class EsaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        logger.debug("[ESA] Stubbed - ESA API endpoints currently deprecated")
+        return []
+
+class InternetArchiveProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        results = []
+        try:
+            safe_query = urllib.parse.quote(query)
+            url = f"https://archive.org/advancedsearch.php?q={safe_query}+AND+mediatype:movies&output=json&rows=5"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                for doc in resp.json().get("response", {}).get("docs", []):
+                    identifier = doc.get("identifier")
+                    if identifier:
+                        vid_url = f"https://archive.org/download/{identifier}/format=h.264"
+                        results.append(AssetItem(
+                            url=vid_url,
+                            tags=doc.get("title", "") + " " + doc.get("description", ""),
+                            width=1280, height=720, 
+                            provider="Archive"
+                        ))
+        except Exception as e: logger.debug(f"Archive err: {e}")
+        return results
+
+class MediaAssetManager:
+    def __init__(self):
+        self.providers = [
+            PexelsProvider(), 
+            PixabayProvider(),
+            CoverrProvider(),
+            NasaProvider(),
+            NoaaProvider(),
+            UsgsProvider(),
+            EsaProvider(),
+            InternetArchiveProvider()
+        ]
         
-        prompt_size = len(prompt_text)
-        if prompt_size > 25000:
-            prompt_text = prompt_text[:25000] + "\n[CONTENT TRUNCATED]"
+    def expand_queries(self, base_query: str) -> List[str]:
+        return [
+            base_query,
+            f"{base_query} documentary",
+            f"{base_query} macro",
+            f"{base_query} space science",
+            "nature landscape" 
+        ]
+
+    def fetch_all(self, query: str) -> List[AssetItem]:
+        all_results = []
+        queries = self.expand_queries(query)
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=PROVIDER_WORKERS) as executor:
+            future_to_provider = {}
+            for provider in self.providers:
+                for q in queries:
+                    future = executor.submit(provider.search, q)
+                    future_to_provider[future] = (provider.__class__.__name__, q)
             
-        start_time = time.time()
-        retries = 0
-
-        def log_telemetry(provider: str, model: str, completion_size: int, status: str) -> None:
-            latency_ms = int((time.time() - start_time) * 1000)
-            token_estimate = (prompt_size + completion_size) // 4
-            telemetry = {
-                "event": "AI_Inference_Telemetry",
-                "agent": agent_name,
-                "provider": provider,
-                "model": model,
-                "latency_ms": latency_ms,
-                "retries": retries,
-                "token_estimate": token_estimate,
-                "prompt_size": prompt_size,
-                "completion_size": completion_size,
-                "status": status
-            }
-            logger.info(json.dumps(telemetry))
-
-        # Primary: Azure GitHub Models (GPT-4o)
-        if GITHUB_TOKEN:
-            github_url = "https://models.inference.ai.azure.com/chat/completions"
-            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
-            payload = {
-                "model": "gpt-4o",
-                "messages": [{"role": "user", "content": prompt_text}],
-                "temperature": 0.7
-            }
-            if expect_json:
-                payload["response_format"] = {"type": "json_object"}
+            for future in concurrent.futures.as_completed(future_to_provider):
+                provider_name, q = future_to_provider[future]
+                try: 
+                    res = future.result()
+                    if res:
+                        # V77 EXPLICIT LOGGING: Proves API is alive and catching clips
+                        logger.info(f"[PROVIDER YIELD] ✅ {provider_name} successfully found {len(res)} clips for '{q}'.")
+                        all_results.extend(res)
+                except Exception as e: 
+                    logger.warning(f"[PROVIDER ERROR] ❌ {provider_name} encountered an error: {e}")
                 
-            for _ in range(2):
-                try:
-                    res = session.post(github_url, headers=headers, json=payload, timeout=45)
-                    if res.status_code == 200:
-                        data = res.json()
-                        if 'choices' in data and data['choices']:
-                            content = data['choices'][0]['message']['content'].strip()
-                            log_telemetry("Azure GitHub", "gpt-4o", len(content), "200 OK")
-                            return content
-                    elif res.status_code == 429:
-                        retries += 1
-                        time.sleep(5)
-                    else:
-                        retries += 1
-                        time.sleep(3)
-                except Exception:
-                    retries += 1
-                    time.sleep(3)
+        return all_results
 
-        # Secondary: Gemini Cascade
-        if client:
-            model_name = "gemini-2.5-flash"
-            config = types.GenerateContentConfig(
-                temperature=0.7,
-                response_mime_type="application/json" if expect_json else "text/plain"
-            )
+    def score_and_sort(self, assets: List[AssetItem], scene_text: str) -> List[AssetItem]:
+        for asset in assets:
+            semantic = calculate_semantic_similarity(scene_text, asset.tags)
+            res_score = min(asset.height, 2160) / 2160.0
             
-            for _ in range(2):
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt_text,
-                        config=config
-                    )
-                    if response and response.text:
-                        content = response.text.strip()
-                        log_telemetry("Google", model_name, len(content), "200 OK")
-                        return content
-                except Exception as e:
-                    retries += 1
-                    if "429" in str(e):
-                        time.sleep(5)
-                        model_name = "gemini-1.5-pro"
+            provider_bonus = 0.0
+            if asset.provider in ["NASA", "NOAA", "USGS", "ESA"]:
+                provider_bonus = 0.2 
+            elif asset.provider == "Archive":
+                provider_bonus = 0.1
+                
+            asset.score = (semantic * 0.6) + (res_score * 0.2) + provider_bonus
+            
+        unique = {}
+        for a in assets:
+            if a.url not in unique or a.score > unique[a.url].score:
+                unique[a.url] = a
+                
+        ranked = list(unique.values())
+        ranked.sort(key=lambda x: x.score, reverse=True)
+        return ranked
+
+    def get_best_video(self, scene_text: str, search_query: str) -> Optional[str]:
+        logger.info(f"AssetManager parallel search across 8 providers for: {search_query}")
+        raw_assets = self.fetch_all(search_query)
+        ranked = self.score_and_sort(raw_assets, scene_text)
         
-        log_telemetry("All", "Cascade", 0, "Failed")
+        with MEDIA_LOCK:
+            for asset in ranked:
+                if asset.score >= globals().get("MIN_SEMANTIC_SCORE", 0.15):
+                    if asset.url not in USED_MEDIA_URLS:
+                        USED_MEDIA_URLS.add(asset.url)
+                        logger.info(f"Asset selected: {asset.provider} (Score: {asset.score:.2f})")
+                        return asset.url
         return None
 
-# ==============================================================================
-# MODULE 4: VALIDATION ENGINE (Application Layer)
-# ==============================================================================
+ASSET_MANAGER = MediaAssetManager()
 
-class ValidationEngine:
-    """Defensive deterministic firewall enforcing data integrity."""
-    
-    @staticmethod
-    def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Heuristic string-healing algorithms for malformed JSON."""
-        if not raw_text: return None
-        cleaned = raw_text.strip()
-        
-        match = re.search(r'```json\s*(.*?)\s*```', cleaned, re.DOTALL | re.IGNORECASE)
-        if match:
-            cleaned = match.group(1).strip()
-        else:
-            match = re.search(r'```\s*(.*?)\s*```', cleaned, re.DOTALL)
-            if match: 
-                cleaned = match.group(1).strip()
-                
-        if not cleaned.startswith("{") and "{" in cleaned:
-            cleaned = cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]
-            
+
+# =========================================================
+# DIAGNOSTICS
+# =========================================================
+
+def run_provider_diagnostics():
+    """Pings the Asset Manager to verify all 3rd party endpoints are responsive."""
+    logger.info("--- RUNNING V77 PROVIDER DIAGNOSTICS ---")
+    query = "space"
+    for provider in ASSET_MANAGER.providers:
         try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            if cleaned.count("[") > cleaned.count("]"): cleaned += "]"
-            if cleaned.count("{") > cleaned.count("}"): cleaned += "}"
-            try:
-                return json.loads(cleaned)
-            except json.JSONDecodeError:
-                return None
-
-    @staticmethod
-    def sanitize_abstract_words(text: str) -> str:
-        """Strips punctuation and abstract adjectives that break exact-match indexers."""
-        if not text: return ""
-        # Aggressively strip non-alphanumeric punctuation (except hyphens and spaces)
-        text = re.sub(r'[^\w\s-]', '', str(text))
-        
-        banned = {
-            "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
-            "mysterious", "secret", "incredible", "fascinating", "shocking", 
-            "concept", "theory"
-        }
-        words = text.lower().split()
-        return " ".join([w for w in words if w not in banned])
-
-    @staticmethod
-    def validate_vag_node(node: Dict[str, Any], global_subject: str) -> Dict[str, Any]:
-        """Validates cognitive output, prevents NoneType crashes, and injects fallbacks."""
-        if not isinstance(node, dict):
-            return {"primary_entity": global_subject, "visible_actions": ["moving"]}
-            
-        if not node.get("primary_entity") or str(node["primary_entity"]).strip() == "":
-            node["primary_entity"] = global_subject
-            
-        # Prevent TypeError Iteration Crashes by enforcing valid list types
-        for list_key in ["secondary_entities", "visible_actions", "search_tags", "scientific_tags", "commercial_tags", "provider_hints"]:
-            if not isinstance(node.get(list_key), list):
-                node[list_key] = []
-                
-        if not node.get("visible_actions"):
-            node["visible_actions"] = ["moving"]
-            
-        return node
-
-class ContinuityEngine:
-    """Stateful Multimodal Memory Graph (SMMG) validation."""
-    @staticmethod
-    def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
-        prev = str(scene.get("previous_subject", "")).lower()
-        curr = str(scene.get("primary_visual_subject", "")).lower()
-        
-        if prev and prev != "none" and curr and curr != "none":
-            if not any(word in curr for word in prev.split()):
-                return f"{global_subject} {curr}"
-        return curr if curr else global_subject
-
-# ==============================================================================
-# MODULE 5: DETERMINISTIC ENGINES (Application Layer)
-# ==============================================================================
-
-class ProviderPlanningEngine:
-    """Determines API routing logic based on domain affinity and VAG attributes."""
-    _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
-    
-    def __init__(self) -> None:
-        matrix_list = [
-            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
-            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
-            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
-            ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
-        ]
-        self._matrix = matrix_list
-        self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
-
-    def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
-        return self._provider_map.get(provider_name.lower())
-
-    def generate_provider_plan(self, scene_id: int, domain: str, target_entity: str) -> ProviderPlan:
-        domain = domain.lower()
-        word_count = len(target_entity.split())
-        length_penalty = max(0.0, (word_count - 2) * 0.15)
-        
-        domain_baselines = {"space": 0.85, "geology": 0.75, "biology": 0.60, "technology": 0.90, "general": 0.95}
-        aggregate_score = max(0.0, min(1.0, float(domain_baselines.get(domain, 0.50) - length_penalty)))
-        requires_parallel = aggregate_score < 0.75
-        
-        scored = []
-        for p in self._matrix:
-            if domain in p.supported_domains and not any(bt in target_entity.lower() for bt in p.banned_terms):
-                bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
-                scored.append((p.provider_name, p.base_reliability_score + bonus))
-                
-        ranked = sorted(scored, key=lambda x: x[1], reverse=True)
-        
-        if requires_parallel and len(ranked) >= 2:
-            t1 = [ranked[0][0], ranked[1][0]]
-            t2 = [p[0] for p in ranked[2:]]
-        elif ranked:
-            t1 = [ranked[0][0]]
-            t2 = [p[0] for p in ranked[1:]]
-        else:
-            t1 = []
-            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)
-            
-        if not t1:
-            t1 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[:1]
-            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[1:]
-            
-        return ProviderPlan(scene_id, t1, t2)
-
-class SearchQueryGenerationEngine:
-    """
-    Combinatorial Candidate Generation & Mathematical Triage.
-    Produces optimal execution strings via Fragmented Retrieval Logic.
-    """
-
-    @staticmethod
-    def _is_institutional(domain: str) -> bool:
-        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
-
-    @staticmethod
-    def _clamp_length(query: str) -> str:
-        words = [w for w in query.split() if w.strip()]
-        unique_words = list(dict.fromkeys(words))
-        return " ".join(unique_words[:5])
-
-    @staticmethod
-    def _format_dialect(query: str, dialect: str) -> str:
-        if not query: return ""
-        if dialect == "BOOLEAN_LUCENE":
-            words = query.split()
-            if not words: return ""
-            subject = " ".join(words[:2])
-            modifiers = " ".join(words[2:])
-            lucene_query = f'subject:"{subject}"'
-            if modifiers: lucene_query += f' AND ({modifiers})'
-            return f"{lucene_query} AND mediatype:movies"
-        return query
-
-    @staticmethod
-    def get_negative_constraints(provider_name: str, domain: str) -> str:
-        """Centralized mapping preventing DRY violations for stock limitations."""
-        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
-            return ""
-        if domain.lower() in ["space", "biology", "geology"]:
-             return " -3d -animation -illustration -abstract -render"
-        return " -3d -animation"
-
-    @staticmethod
-    def compile_best_query(
-        vag: VisualAssetGraphNode, 
-        s2_node: SceneMemory, 
-        global_domain: str, 
-        global_subject: str, 
-        provider_matrix: ProviderCapabilityMatrix,
-        ppe_plan: ProviderPlan
-    ) -> str:
-        
-        # Defensive typing and aggressive punctuation stripping
-        primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
-        secondary_entities = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
-        actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
-        interactions = ValidationEngine.sanitize_abstract_words(vag.relationships)
-        camera = ValidationEngine.sanitize_abstract_words(vag.camera_intent)
-        env = ValidationEngine.sanitize_abstract_words(vag.environment)
-        shot_type = ValidationEngine.sanitize_abstract_words(vag.shot_type)
-        
-        sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
-        com_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.commercial_tags if t]
-        search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
-        
-        provider_hints = [str(h).lower() for h in vag.provider_hints if h]
-        
-        priority_mult = max(0.1, min(1.0, vag.priority / 100.0))
-        confidence = vag.confidence
-        sci = sci_tags[0] if sci_tags else ""
-
-        candidates: List[Dict[str, Any]] = []
-        is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
-
-        def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str) -> None:
-            missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
-            raw_score = base_score - (0.25 * missing_count)
-            
-            # Apply Priority Weighted Scoring
-            score = raw_score * priority_mult
-            
-            sanitized = ValidationEngine.sanitize_abstract_words(template_str)
-            norm_q = SearchQueryGenerationEngine._clamp_length(sanitized)
-            if not norm_q: return
-
-            # Length Penalty
-            word_count = len(norm_q.split())
-            if word_count > 3: 
-                score -= 0.15 * (word_count - 3)
-
-            # Provider Alignment & Banned Term Penalties
-            if any(bt in norm_q.lower() for bt in provider_matrix.banned_terms):
-                score -= 1.0 
-            elif is_inst and any(tag in norm_q for tag in com_tags):
-                score -= 0.40 
-            elif is_inst and any(tag in norm_q for tag in sci_tags):
-                score += 0.20 
-
-            # Provider Hint Alignment Bonus
-            if provider_matrix.provider_name.lower() in provider_hints:
-                score += 0.10
-
-            candidates.append({"query": norm_q, "score": score, "intent": intent})
-
-        # Preemptive Invalidation based on Confidence
-        if confidence >= 0.40:
-            # Interaction Queries (Cohesive) iterating over all secondary entities
-            for sec in secondary_entities:
-                if is_inst:
-                    add_candidate(f"{sci} {sec}", 0.95, [sci, sec], "Interaction (Sci)")
-                elif interactions:
-                    int_word = interactions.split()[0]
-                    add_candidate(f"{primary_entity} {int_word} {sec}", 0.95, [primary_entity, int_word, sec], "Interaction")
-            
-            # Action Queries iterating over all actions
-            for action in actions:
-                if is_inst:
-                    add_candidate(f"{sci} {action}", 0.85, [sci, action], "Action (Sci)")
-                else:
-                    base_action = f"{primary_entity} {action}"
-                    # Folksonomy Tag Integration
-                    if not is_inst and search_tags:
-                        base_action += f" {search_tags[0]}"
-                    add_candidate(f"{base_action} {env}", 0.85, [primary_entity, action, env], "Action + Env")
-                    add_candidate(base_action, 0.80, [primary_entity, action], "Action")
-
-        # Environment Queries (Thematic Rescue)
-        add_candidate(f"{primary_entity} {env}", 0.75, [primary_entity, env], "Environment")
-        add_candidate(f"{env} {actions[0] if actions else ''}", 0.65, [env], "Environment + Action")
-        
-        # Inject shot_type for commercial folksonomies
-        cam_string = f"{env} {camera}"
-        if not is_inst and shot_type:
-            cam_string += f" {shot_type}"
-        add_candidate(cam_string, 0.60, [env], "Environment + Camera")
-        
-        # Absolute Safety Nets
-        add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
-        add_candidate("science background", 0.10, [], "Safety Net")
-
-        # UPDATED: Feature integration for low quality / 4K fallback as requested
-        low_quality_candidates = []
-        for c in candidates:
-            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd"]):
-                lq_q = re.sub(r'\b(4k|8k|hd|uhd)\b', '', c["query"], flags=re.IGNORECASE)
-                lq_q = " ".join(lq_q.split())
-                if lq_q:
-                    low_quality_candidates.append({"query": lq_q, "score": c["score"] - 0.05, "intent": c["intent"] + " (LQ Fallback)"})
-        candidates.extend(low_quality_candidates)
-
-        # Semantic Deduplication via Set Hashing
-        seen_sets = set()
-        unique_candidates = []
-        for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
-            q_set = frozenset(c["query"].split())
-            if q_set not in seen_sets:
-                seen_sets.add(q_set)
-                unique_candidates.append(c)
-
-        # Final Selection
-        best_cand = unique_candidates[0] if unique_candidates else {"query": "science background", "score": 0.0}
-        raw_best_query = best_cand["query"]
-        
-        best_query = SearchQueryGenerationEngine._format_dialect(raw_best_query, provider_matrix.syntax_dialect)
-
-        # Negative Constraint Injection
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
-        final_string = f"{best_query}{negatives}".strip()
-
-        # Event 2: Scene Retrieval Telemetry
-        telemetry = {
-            "event": "Scene_Retrieval_Telemetry",
-            "sentence": s2_node.script_text,
-            "visual_asset_graph": {
-                "primary": vag.primary_entity,
-                "actions": vag.visible_actions,
-                "relationships": vag.relationships,
-                "environment": vag.environment
-            },
-            "provider_plan": ppe_plan.tier_1_parallel,
-            "candidate_queries": [{"q": c["query"], "score": round(c["score"], 2)} for c in unique_candidates[:3]],
-            "winning_query": final_string,
-            "provider": provider_matrix.provider_name,
-            "expected_confidence": confidence,
-            "download_success": None, 
-            "download_failure_reason": None 
-        }
-        logger.info(json.dumps(telemetry))
-
-        return final_string
-
-# ==============================================================================
-# MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
-# ==============================================================================
-
-class AgentWorkflows:
-    @staticmethod
-    def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
-        formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
-        
-        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
-Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
-
-<CONTEXT>
-Viral Analytics: {analytics}
-Candidates:
-{formatted_cands}
-</CONTEXT>
-
-<RULES>
-1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
-2. Visual Exclusivity: You only care about literal, physical B-roll.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
-4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
-5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "visual_justification": "Why this article has abundant physical b-roll.",
-  "selected_index": 0,
-  "scientific_domain": "space | biology | geology | technology | general",
-  "global_subject": "core physical noun",
-  "viral_angle": "The core hook, phrased visually",
-  "global_visual_ontology": "Strict rules for lighting, scale, and composition."
-}}
-</OUTPUT_SCHEMA>"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
-        if not raw_json or 'selected_index' not in raw_json: return None
-        
-        return EntityGraph(
-            selected_index=int(raw_json.get('selected_index', 0)),
-            global_subject=str(raw_json.get('global_subject', 'Science object')),
-            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
-            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
-            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
-        )
-
-    @staticmethod
-    def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        # UPDATED: Using exact script prompt extracted from main.py as requested.
-        prompt = f"""
-        Article: '{article['title']}' | Info: '{article['summary']}'
-        Task: Create a fast-paced 60s viral script (~140 words).
-        Rules: 
-        1. Start with a hook: 'Have you ever wondered...' or 'What if I told you...'
-        2. Break the script into EXACTLY 8 RAPID SCENES. Do not skip any.
-        3. 'kw' must be a simple physical noun (e.g., 'galaxy', 'scientist', 'laser').
-        Return ONLY JSON:
-        {{
-          "header": "3-word title",
-          "scenes":[
-            {{"text": "Hook sentence.", "kw": "literal noun"}},
-            {{"text": "Fast detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "Conclusion.", "kw": "literal noun"}}
-          ],
-          "caption": "Viral caption #shorts #science"
-        }}
-        """
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
-        if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
-            return []
-            
-        scenes = []
-        for i, s in enumerate(raw_json['scenes']):
-            # Adapt the main.py schema ('kw' and 'text') cleanly to domain models
-            text_val = str(s.get("text", s.get("script_text", "Furthermore.")))
-            kw_val = str(s.get("kw", s.get("primary_visual_subject", "science object")))
-            
-            # Formulate spatial continuity logic from original main.py payload
-            prev_kw = str(raw_json['scenes'][i-1].get("kw", "none")) if i > 0 else "none"
-            
-            s["previous_subject"] = prev_kw
-            s["primary_visual_subject"] = kw_val
-            
-            validated = ContinuityEngine.evaluate_spatial_delta(s, graph.global_subject)
-            scenes.append(SceneMemory(
-                scene_id=i + 1,
-                script_text=text_val,
-                primary_visual_subject=kw_val,
-                visual_scale="medium",
-                previous_subject=prev_kw,
-                validated_subject=validated
-            ))
-        return scenes
-
-    @staticmethod
-    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str, global_subj: str) -> List[VisualAssetGraphNode]:
-        minified = json.dumps([{"id": s.scene_id, "text": s.script_text} for s in scenes])
-        
-        prompt = f"""You are a Professional Stock-Video Editor & Semantic Video Retrieval Parser.
-Translate a narrative scene into a highly granular, multi-dimensional Visual Asset Graph (VAG). Do NOT generate search queries. Extract isolated variables.
-
-<CONTEXT>
-Global Ontology: {ontology}
-Scenes: {minified}
-</CONTEXT>
-
-<RULES>
-1. Zero Abstraction: NEVER describe concepts, theories, or invisible phenomena. Extract ONLY what is physically visible.
-2. The Guiding Question: Always think: "What exact footage would a human search for in a stock database?"
-3. Exhaustive Entity Extraction: Extract EVERY visible entity separately into 'secondary_entities'. NEVER merge them (e.g., separate "Lion" and "Zebra").
-4. Exhaustive Action Extraction: Extract EVERY possible literal, kinetic verb into the 'visible_actions' array. Do not use abstract verbs.
-5. Strict Tagging: Separate 'scientific_tags' (Latin names, NASA missions) from 'commercial_tags' (aesthetic modifiers).
-6. Priority & Confidence: Assign a 'priority' score (0-100) based on narrative visual dominance. Assign a 'confidence' score (0.0-1.0) estimating the likelihood of this footage existing in public stock databases.
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "visual_asset_graph": [
-    {{
-      "scene_id": 1,
-      "primary_entity": "literal noun",
-      "secondary_entities": ["noun 1", "noun 2"],
-      "visible_actions": ["verb 1", "verb 2"],
-      "relationships": "physical interaction",
-      "environment": "geographic setting",
-      "camera_intent": "camera movement",
-      "shot_type": "framing scale",
-      "search_tags": ["broad tag 1", "broad tag 2"],
-      "scientific_tags": ["taxonomy 1"],
-      "commercial_tags": ["aesthetic 1"],
-      "provider_hints": ["commercial_folksonomy", "institutional_taxonomy", "archival_index"],
-      "priority": 100,
-      "confidence": 0.95
-    }}
-  ]
-}}
-</OUTPUT_SCHEMA>"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Retrieval Agent"))
-        if not raw_json or 'visual_asset_graph' not in raw_json:
-            return []
-        
-        facets = []
-        for node in raw_json.get('visual_asset_graph', []):
-            validated_node = ValidationEngine.validate_vag_node(node, global_subj)
-            facets.append(VisualAssetGraphNode(
-                scene_id=int(validated_node.get("scene_id", 0)),
-                primary_entity=str(validated_node.get("primary_entity", "")),
-                secondary_entities=validated_node.get("secondary_entities", []),
-                visible_actions=validated_node.get("visible_actions", []),
-                relationships=str(validated_node.get("relationships", "")),
-                environment=str(validated_node.get("environment", "")),
-                camera_intent=str(validated_node.get("camera_intent", "")),
-                shot_type=str(validated_node.get("shot_type", "")),
-                search_tags=validated_node.get("search_tags", []),
-                scientific_tags=validated_node.get("scientific_tags", []),
-                commercial_tags=validated_node.get("commercial_tags", []),
-                provider_hints=validated_node.get("provider_hints", []),
-                priority=int(validated_node.get("priority", 50)),
-                confidence=float(validated_node.get("confidence", 0.5))
-            ))
-        return facets
-
-    @staticmethod
-    def run_metadata_agent(title: str, script_full: str) -> RetrievalMetadata:
-        prompt = f"""You are a Post-Production Coordinator publishing a short-form documentary.
-Produce final retrieval metadata, SEO tags, and viewer captions based ONLY on the literal visual reality of the generated timeline.
-
-<CONTEXT>
-Title Context: {title}
-Full Script: {script_full}
-</CONTEXT>
-
-<RULES>
-1. Visual Alignment: Never describe theories, abstract news events, or complex equations in the metadata.
-2. Literal Tagging: Ensure the tags reflect the literal visual footage shown.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" Your metadata must match human search behavior for visual content.
-4. Formatting: Generate a visceral, curiosity-inducing YouTube title (under 80 characters) and exactly 5 high-volume, visually relevant tags.
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "youtube_title": "Visceral Title Here! #shorts",
-  "caption": "Engaging hook and brief summary mapping to the visuals. #science #shorts",
-  "youtube_tags": ["visual_tag1", "visual_tag2", "visual_tag3", "visual_tag4", "visual_tag5"]
-}}
-</OUTPUT_SCHEMA>"""
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Metadata Agent"))
-        if not raw_json:
-            return RetrievalMetadata("Fascinating Science", "Mind blowing facts!", ["science"])
-            
-        return RetrievalMetadata(
-            youtube_title=str(raw_json.get("youtube_title", "Science #shorts")),
-            caption=str(raw_json.get("caption", "#science #shorts")),
-            youtube_tags=raw_json.get("youtube_tags", ["science", "facts"])
-        )
-
-# ==============================================================================
-# MODULE 7: EGRESS ADAPTER (Interface Layer)
-# ==============================================================================
-
-class LegacyCompatibilityAdapter:
-    """Collapses the complex fragmented VAG architecture back into legacy schemas."""
-    
-    @staticmethod
-    def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
-        """Helper to ensure silent fallbacks correctly apply DRY negative constraints."""
-        query = f"{global_subject} background"
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
-        return f"{query}{negatives}".strip()
-
-    @staticmethod
-    def map_to_legacy_dict(
-        scenes: List[SceneMemory], 
-        retrieval_data: List[VisualAssetGraphNode], 
-        metadata: RetrievalMetadata,
-        domain: str,
-        global_subject: str,
-        script_full: str,
-    ) -> Dict[str, Any]:
-        
-        legacy_scenes = []
-        ppe = ProviderPlanningEngine()
-        
-        for i, s2_node in enumerate(scenes):
-            vag = retrieval_data[i] if i < len(retrieval_data) else None
-            
-            if vag:
-                plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
-                primary_provider = plan.tier_1_parallel[0] if plan.tier_1_parallel else "Pexels"
-                pcm = ppe.get_provider_capability(primary_provider)
-                
-                if pcm:
-                    final_query = SearchQueryGenerationEngine.compile_best_query(
-                        vag, s2_node, domain, global_subject, pcm, plan
-                    )
-                else:
-                    final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
+            res = provider.search(query)
+            if res:
+                logger.info(f"[DIAGNOSTICS] ✅ {provider.__class__.__name__}: OK ({len(res)} results)")
             else:
-                final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
-            
-            legacy_scenes.append({
-                "text": s2_node.script_text,
-                "search_query": final_query,
-                "image_prompt": "" # Strictly enforcing Zero Generative policy
-            })
+                logger.info(f"[DIAGNOSTICS] ⚠️ {provider.__class__.__name__}: 0 results (or API Key missing/stubbed)")
+        except Exception as e:
+            logger.error(f"[DIAGNOSTICS] ❌ {provider.__class__.__name__}: FAILED ({e})")
+    logger.info("----------------------------------------")
 
-        return {
-            "caption": metadata.caption,
-            "youtube_title": metadata.youtube_title,
-            "youtube_tags": metadata.youtube_tags,
-            "scenes": legacy_scenes,
-            "script_text_full": script_full
-        }
 
-# ==============================================================================
-# MODULE 8: MAIN ORCHESTRATOR (Entry Point Layer)
-# ==============================================================================
+# =========================================================
+# DOWNLOAD MEDIA CACHE PIPELINE
+# =========================================================
 
-FALLBACK_ARTICLE = {"title": "Black Holes Explained", "link": "https://fallback.science/black-holes"}
-FALLBACK_SCRIPT = {
-    "caption": "Mind-blowing universe facts! 🤯 #science #shorts", 
-    "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science", "astrophysics", "space", "education", "shorts"], 
-    "scenes": [
-        {
-            "text": "What happens in a black hole?", 
-            "search_query": "supermassive black hole event horizon -3d -animation", 
-            "image_prompt": ""
-        }, 
-        {
-            "text": "Time slows down.", 
-            "search_query": "space timelapse background -3d -animation", 
-            "image_prompt": ""
-        }
-    ],
-    "script_text_full": "What happens in a black hole? Time slows down."
-}
-
-def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
-    """
-    Public entry point maintaining strict legacy compatibility with main.py.
-    Orchestrates the entire Pure Retrieval Pipeline DAG.
-    """
-    posted_set = set(posted_links)
-    candidates = []
+def download_media_worker(index, scene):
+    scene_text = clean_text(scene.get("text", ""))
+    search_query = clean_text(scene.get("search_query", "science"))
     
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(NetworkClient.fetch_feed_task, SCIENCE_FEEDS)
-        for entries in results:
-            for e in entries:
-                if e['link'] not in posted_set:
-                    candidates.append(e)
-                    
-    if not candidates: 
-        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
+    mp4_path = register_temp_file(f"media_{index}.mp4")
+
+    video_url = ASSET_MANAGER.get_best_video(scene_text, search_query)
+
+    if video_url:
+        try:
+            cached_path = None
+            with CACHE_LOCK:
+                if video_url in LOCAL_MEDIA_CACHE:
+                    cached_path = LOCAL_MEDIA_CACHE[video_url]
+            
+            if cached_path and os.path.exists(cached_path):
+                logger.info(f"Cache HIT for scene {index}")
+                shutil.copy(cached_path, mp4_path)
+            else:
+                logger.info(f"Cache MISS for scene {index}. Downloading source...")
+                with session.get(video_url, stream=True, timeout=60) as response:
+                    response.raise_for_status()
+                    with open(mp4_path, "wb") as f:
+                        for chunk in response.iter_content(chunk_size=1024 * 128):
+                            if chunk: f.write(chunk)
+                
+                with CACHE_LOCK:
+                    LOCAL_MEDIA_CACHE[video_url] = mp4_path  
+
+            if validate_media_integrity(mp4_path):
+                return ("vid", mp4_path)
+        except Exception as e:
+            logger.warning(f"Video download failed: {e}")
+            safe_delete(mp4_path)
+
+    logger.warning(f"No usable stock media found for scene {index}. Using stylistic fallback.")
+    return ("color", None)
+
+
+# =========================================================
+# KINETIC VIDEO PROCESSING (INDESTRUCTIBLE DURATION FIX)
+# =========================================================
+
+def build_zoompan_filter(duration, seed_value=None):
+    frames = max(math.ceil(duration * 30), 30)
+    presets = [
+        f"zoompan=z='min(zoom+0.0025,1.18)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+        f"zoompan=z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+        f"zoompan=z='1.15':x='iw/2-(iw/zoom)/2':y='(ih-ih/zoom)*(on/{frames})':d={frames}:s=1080x1920:fps=30"
+    ]
+    return (random.Random(seed_value) if seed_value is not None else random).choice(presets)
+
+def process_clip_ffmpeg(payload):
+    (index, media_type, input_file, duration) = payload
+    output_file = register_temp_file(f"processed_{index}.mp4")
+
+    # CRITICAL EOF FIX 1: `tpad=stop_mode=clone:stop_duration=2`
+    # CRITICAL TIMEBASE FIX 2: `settb=1/30000` enforces absolute structural uniformity across all clips!
+    post_chain = "setsar=1,format=yuv420p,settb=1/30000,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4,tpad=stop_mode=clone:stop_duration=2"
+    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    
+    # OUTPUT TIMEBASE FIX: `-video_track_timescale 30000` and `-r 30` 
+    common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
+
+    if media_type == "img":
+        zoom_filter = build_zoompan_filter(duration)
+        filter_chain = f"scale=1620:2880:force_original_aspect_ratio=increase:flags=lanczos,crop=1620:2880,fps=30,{zoom_filter},{post_chain}"
+        command.extend(["-loop", "1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
+    elif media_type == "vid":
+        zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
+        filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{zoom_filter_vid},{post_chain}"
         
-    random.shuffle(candidates)
-    candidates = candidates[:12]
+        command.extend(["-stream_loop", "-1", "-fflags", "+genpts", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
+    else:
+        filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
+        command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
+
+    execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
     
-    analytics = NetworkClient.get_youtube_growth_analytics()
+    # Harvest the true physical duration of the encoded file 
+    actual_duration = get_exact_video_duration(output_file)
+    if actual_duration < TRANSITION_DURATION * 2:
+        actual_duration = duration 
+        
+    return (output_file, actual_duration)
+
+
+# =========================================================
+# TIMELINE & MASTERING
+# =========================================================
+
+def build_scene_durations(scenes, word_timestamps, total_audio_duration):
+    """Calculates ideal lengths, separating audio timestamps from Xfade offsets"""
+    clip_durations = []
+    SAFE_BUFFER = 0.15 
     
-    try:
-        # Cognitive Phase
-        entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
-        if not entity_graph:
-            return candidates[0], FALLBACK_SCRIPT
+    if not word_timestamps:
+        scene_texts = [clean_text(s.get("text", "")) for s in scenes]
+        char_counts = [max(len(t), 1) for t in scene_texts]
+        total_chars = sum(char_counts)
+        cumulative = 0
+        
+        for i, char_count in enumerate(char_counts):
+            start_time = (cumulative / total_chars) * total_audio_duration
+            cumulative += char_count
+            end_time = (cumulative / total_chars) * total_audio_duration
+            if i == len(scenes) - 1: end_time = total_audio_duration
             
-        # Secure boundary check mapping LLM selection to real candidate
-        sel_idx = entity_graph.selected_index
-        if 0 <= sel_idx < len(candidates):
-            selected_article = candidates[sel_idx]
+            spoken_dur = end_time - start_time
+            if i < len(scenes) - 1:
+                clip_dur = spoken_dur + TRANSITION_DURATION + SAFE_BUFFER
+            else:
+                clip_dur = spoken_dur + SAFE_BUFFER
+                
+            clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) 
+            clip_durations.append(round(clip_dur, 3))
+        return clip_durations
+
+    current_wt_idx = 0
+    num_wts = len(word_timestamps)
+    
+    for i, scene in enumerate(scenes):
+        scene_text = clean_text(scene.get("text", ""))
+        
+        start_time = word_timestamps[current_wt_idx]['start'] if current_wt_idx < num_wts else 0.0
+        words_in_scene = len(scene_text.split())
+        current_wt_idx += max(words_in_scene, 1)
+        
+        end_idx = min(current_wt_idx - 1, num_wts - 1)
+        if end_idx < num_wts and end_idx >= 0:
+            end_time = word_timestamps[end_idx]['end']
         else:
-            selected_article = candidates[0]
-        
-        scenes = AgentWorkflows.run_scenegraph_agent(selected_article, entity_graph)
-        if not scenes:
-            return selected_article, FALLBACK_SCRIPT
+            end_time = total_audio_duration
             
-        script_full = " ".join([s.script_text for s in scenes])
+        if i == len(scenes) - 1:
+            end_time = total_audio_duration
+            
+        spoken_duration = end_time - start_time
         
-        retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
-        metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
+        if i < len(scenes) - 1:
+            clip_dur = spoken_duration + TRANSITION_DURATION + SAFE_BUFFER
+        else:
+            clip_dur = spoken_duration + SAFE_BUFFER
+            
+        clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) 
+        clip_durations.append(round(clip_dur, 3))
         
-        # Deterministic Execution Phase (Egress Compilation)
-        final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
-            scenes=scenes,
-            retrieval_data=retrieval_vags,
-            metadata=metadata,
-            domain=entity_graph.scientific_domain,
-            global_subject=entity_graph.global_subject,
-            script_full=script_full
+    return clip_durations
+
+
+def build_xfade_video(processed_files):
+    output_file = register_temp_file("timeline_master.mp4")
+    if len(processed_files) == 1:
+        shutil.copy(processed_files[0][0], output_file)
+        return output_file
+
+    transitions = ["fade", "smoothleft", "smoothright", "slideup", "slideright"]
+    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    for clip, _ in processed_files: command.extend(["-i", clip])
+
+    filter_complex = []
+    
+    # CRITICAL V77 FIX: We now generate dynamic offsets derived purely from the actual 
+    # physical output files. This mathematically guarantees we NEVER exceed the EOF of the video.
+    accumulated_duration = processed_files[0][1]
+    
+    first_offset = max(0.1, accumulated_duration - TRANSITION_DURATION)
+    filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
+    
+    accumulated_duration += processed_files[1][1] - TRANSITION_DURATION
+    current_tag = "[v1]"
+
+    for i in range(2, len(processed_files)):
+        offset = max(0.1, accumulated_duration - TRANSITION_DURATION)
+        next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
+        filter_complex.append(f"{current_tag}[{i}:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={offset}{next_tag}")
+        current_tag = next_tag
+        accumulated_duration += processed_files[i][1] - TRANSITION_DURATION
+
+    command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
+    execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
+    return output_file
+
+def build_final_master(video_file, voice_file, subtitle_file):
+    output_file = register_temp_file("final.mp4")
+    music_files = [os.path.join("music", x) for x in os.listdir("music") if x.endswith(".mp3")] if os.path.exists("music") else []
+
+    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS), "-i", video_file, "-i", voice_file]
+    subtitle_path = escape_ass_path(subtitle_file)
+
+    if music_files:
+        command.extend(["-stream_loop", "-1", "-i", random.choice(music_files)])
+        filter_complex = (
+            f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,ass='{subtitle_path}'[v];"
+            "[1:a]highpass=f=120,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3,alimiter=limit=-1.2dB[voice_proc];"
+            "[voice_proc]asplit=2[voice_sc][voice_mix];"
+            "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.13[music];"
+            "[music][voice_sc]sidechaincompress=threshold=0.015:ratio=10:attack=20:release=300[ducked];"
+            "[voice_mix][ducked]amix=inputs=2:duration=first:dropout_transition=2,loudnorm[a]"
         )
+    else:
+        filter_complex = (
+            f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,ass='{subtitle_path}'[v];"
+            "[1:a]highpass=f=120,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3,alimiter=limit=-1.2dB,loudnorm[a]"
+        )
+
+    command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_file])
+    execute_ffmpeg(command, validate_output=output_file, stage_name="final_master")
+    return output_file
+
+def extract_cover(video_file):
+    cover = register_temp_file("cover.jpg")
+    execute_ffmpeg(["ffmpeg", "-y", "-ss", "00:00:01.500", "-i", video_file, "-frames:v", "1", "-q:v", "2", cover], validate_output=cover, stage_name="cover_extract")
+    return cover
+
+# =========================================================
+# STATE LOGGING
+# =========================================================
+
+def load_posted_links():
+    path = "posted.txt"
+    return [x.strip() for x in open(path, "r", encoding="utf-8").readlines() if x.strip()] if os.path.exists(path) else []
+
+def append_posted_link(link):
+    if link:
+        with POST_LOCK:
+            open("posted.txt", "a", encoding="utf-8").write(link + "\n")
+
+# =========================================================
+# MAIN JOB
+# =========================================================
+
+def job():
+    boot_memory = get_memory_mb()
+    logger.info("==============================================")
+    logger.info("V77.0 ENGINE BOOT (INDESTRUCTIBLE XFADE BUILD)")
+    logger.info("==============================================")
+
+    # 0. Fire Provider Diagnostics
+    run_provider_diagnostics()
+
+    try:
+        # 1. Content Generation
+        posted_links = load_posted_links()
+        result = generate_unified_content(posted_links)
+        article, data = result if isinstance(result, tuple) and len(result) == 2 else (None, result)
         
-        return selected_article, final_payload
+        scenes = data.get("scenes", [])
+        full_text = clean_text(" ".join([s.get("text", "") for s in scenes]))
+        if not full_text: raise RuntimeError("Empty generated script.")
+
+        # 2. Audio Generation 
+        logger.info("Generating synchronised audio...")
+        word_timestamps = asyncio.run(generate_perfect_sync_audio(full_text))
         
+        voice_file = register_temp_file("voice.mp3")
+        ensure_file_exists(voice_file, minimum_bytes=5000)
+        audio_duration = get_audio_duration(voice_file)
+        
+        if not word_timestamps:
+            logger.warning("Whisper timestamps empty. Using character-proportion fallback.")
+            words = full_text.split()
+            total_chars = sum(len(w) for w in words)
+            current = 0.0
+            word_timestamps = []
+            for word in words:
+                duration = (len(word) / total_chars) * audio_duration
+                word_timestamps.append({"word": word, "start": current, "end": current + duration})
+                current += duration
+
+        # 3. Media Acquisition
+        media_results = [None] * len(scenes)
+        for i, scene in enumerate(scenes):
+            try: media_results[i] = download_media_worker(i, scene)
+            except Exception as e: media_results[i] = ("color", None)
+
+        # 4. Dynamic Timeline Architecture
+        durations = build_scene_durations(scenes, word_timestamps, audio_duration)
+        clip_payloads = [(i, m[0], m[1], durations[i]) if m else (i, "color", None, durations[i]) for i, m in enumerate(media_results)]
+
+        # 5. Parallel FFmpeg Renders
+        processed_files = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_RENDER_WORKERS) as executor:
+            for result in executor.map(process_clip_ffmpeg, clip_payloads):
+                processed_files.append(result)
+
+        # 6. Assembly & Finishing
+        timeline_video = build_xfade_video(processed_files)
+        subtitle_file = register_temp_file("subs.ass")
+        create_ass_subtitles(word_timestamps, subtitle_file)
+        
+        final_video = build_final_master(timeline_video, voice_file, subtitle_file)
+        cover_file = extract_cover(final_video)
+
+        # 7. Upload
+        upload_to_youtube(final_video, data)
+        upload_to_instagram(final_video, data.get("caption", ""), cover_image=cover_file)
+        
+        if article and isinstance(article, dict) and article.get("link"):
+            append_posted_link(article["link"])
+
+        logger.info(f"PIPELINE SUCCESS | Runtime={round(time.time() - ENGINE_START_TIME, 2)}s")
+
     except Exception as e:
-        logger.critical(f"Global Pipeline Crash: {e}", exc_info=True)
-        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
+        logger.error(f"FATAL PIPELINE FAILURE: {e}")
+        logger.error(traceback.format_exc())
+    finally:
+        cleanup_temp_files()
+        aggressive_gc("shutdown")
+
+if __name__ == "__main__":
+    job()
