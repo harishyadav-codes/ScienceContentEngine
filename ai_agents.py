@@ -1,10 +1,10 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V82.0 - PURE RETRIEVAL OPTIMIZATION (ZERO GENERATIVE FALLBACK)
+# ELITE ENTERPRISE V83.0 - PURE RETRIEVAL OPTIMIZATION (VAG ARCHITECTURE)
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
-# Focus: Maximizing precision and recall against stock databases.
+# Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
 # ==============================================================================
 
 import os
@@ -17,7 +17,6 @@ import tempfile
 import threading
 import concurrent.futures
 import logging
-import urllib.parse
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
@@ -29,6 +28,8 @@ from urllib3.util.retry import Retry
 from googleapiclient.discovery import build
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
+from google import genai
+from google.genai import types
 
 # Attempt to import config safely
 try:
@@ -47,6 +48,12 @@ except ImportError:
         "https://www.sciencedaily.com/rss/plants_animals.xml",
         "https://www.sciencedaily.com/rss/earth_climate.xml"
     ]
+
+# Initialize modern GenAI client
+if GEMINI_KEY:
+    client = genai.Client(api_key=GEMINI_KEY)
+else:
+    client = None
 
 # ==============================================================================
 # MODULE 0: TELEMETRY & LOGGING
@@ -84,9 +91,13 @@ class SceneMemory:
 
 @dataclass(frozen=True)
 class LexicalFacet:
+    """
+    Overloaded class: Originally 4 lexical axes, now the data carrier for the 
+    rich Visual Asset Graph (VAG) to maintain signature compatibility.
+    """
     scene_id: int
     scientific_taxonomy: str
-    layman_term: str
+    layman_term: str # Used to transport the VAG JSON string
     kinetic_action: str
     environment: str
 
@@ -111,7 +122,6 @@ class RetrievalMetadata:
     youtube_tags: List[str] = field(default_factory=list)
 
     def __post_init__(self):
-        # DDD Validation: YouTube title hard cap & formatting
         clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
         object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
         if not self.youtube_tags:
@@ -128,8 +138,6 @@ API_ROUTER_LOCK = threading.Lock()
 LAST_CALL_TIME = 0.0
 
 class UsageTracker:
-    """Handles atomic, thread-safe rate limiting to prevent API bans."""
-    
     @staticmethod
     def check_daily_limit() -> None:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -189,8 +197,6 @@ except ImportError:
         return re.sub(r'\s+', ' ', text).strip()
 
 class NetworkClient:
-    """Handles external I/O: RSS fetching, Analytics, and LLM routing."""
-    
     @staticmethod
     def fetch_feed_task(url: str) -> List[Dict[str, str]]:
         try: 
@@ -242,12 +248,40 @@ class NetworkClient:
         UsageTracker.check_daily_limit()
         UsageTracker.wait_for_rate_limit()
         
-        # Protective prompt length capping
         if len(prompt_text) > 25000:
             prompt_text = prompt_text[:25000] + "\n[CONTENT TRUNCATED]"
             logger.warning("Prompt truncated to protect context window limit.")
 
-        # Primary: Azure GitHub Models (GPT-4o)
+        # Attempt Gemini using modern SDK
+        if client:
+            try:
+                # Use gemini-2.5-flash as default, fallback to 1.5-pro
+                model_name = "gemini-2.5-flash"
+                config = types.GenerateContentConfig(
+                    temperature=0.7,
+                    response_mime_type="application/json" if expect_json else "text/plain"
+                )
+                
+                # Retry loop
+                for _ in range(2):
+                    try:
+                        response = client.models.generate_content(
+                            model=model_name,
+                            contents=prompt_text,
+                            config=config
+                        )
+                        if response and response.text:
+                            return response.text.strip()
+                    except Exception as e:
+                        # Fallback if 2.5 is unavailable or hits rate limits
+                        if "429" in str(e):
+                            time.sleep(5)
+                            model_name = "gemini-1.5-pro"
+                
+            except Exception as e:
+                logger.warning(f"Modern Gemini SDK failed: {e}. Cascading...")
+
+        # Fallback to Azure GitHub Models if Gemini fails or is unconfigured
         if GITHUB_TOKEN:
             github_url = "https://models.inference.ai.azure.com/chat/completions"
             headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
@@ -269,35 +303,7 @@ class NetworkClient:
                 except Exception:
                     pass
                 time.sleep(3)
-            logger.warning("GitHub Models failed. Cascading to Gemini...")
 
-        # Secondary: Gemini Cascade
-        models_to_try = ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-2.5-flash"]
-        gem_payload = {
-            "contents": [{"parts": [{"text": prompt_text}]}],
-            "safetySettings": [
-                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"}
-            ]
-        }
-        if expect_json:
-            gem_payload["generationConfig"] = {"responseMimeType": "application/json"}
-        
-        for _ in range(2):
-            for m_name in models_to_try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
-                try:
-                    res = session.post(url, json=gem_payload, timeout=45).json()
-                    if 'error' in res and res['error'].get('code') == 429: 
-                        time.sleep(10)
-                        continue 
-                    if 'candidates' in res and 'content' in res['candidates'][0]:
-                        return res['candidates'][0]['content']['parts'][0]['text'].strip()
-                except Exception: 
-                    pass
-            time.sleep(5)
         return None
 
 # ==============================================================================
@@ -305,8 +311,6 @@ class NetworkClient:
 # ==============================================================================
 
 class ValidationEngine:
-    """Defensive programming intercepts to sanitize LLM outputs before they hit Domain Models."""
-    
     @staticmethod
     def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
         if not raw_text: return None
@@ -326,11 +330,8 @@ class ValidationEngine:
         try:
             return json.loads(cleaned)
         except json.JSONDecodeError as e:
-            # Healing Strategy: Bracket matching auto-close
-            if cleaned.count("[") > cleaned.count("]"):
-                cleaned += "]"
-            if cleaned.count("{") > cleaned.count("}"):
-                cleaned += "}"
+            if cleaned.count("[") > cleaned.count("]"): cleaned += "]"
+            if cleaned.count("{") > cleaned.count("}"): cleaned += "}"
             try:
                 return json.loads(cleaned)
             except json.JSONDecodeError:
@@ -339,7 +340,6 @@ class ValidationEngine:
 
     @staticmethod
     def sanitize_abstract_words(text: str) -> str:
-        """Removes non-physical, abstract adjectives from queries to improve exact matching."""
         banned = [
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking"
@@ -352,14 +352,10 @@ class ValidationEngine:
 # ==============================================================================
 
 class ContinuityEngine:
-    """Stateful Multimodal Memory Graph (SMMG) Logic Engine."""
-    
     @staticmethod
     def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
         prev = str(scene.get("previous_subject", "")).lower()
         curr = str(scene.get("primary_visual_subject", "science object")).lower()
-        
-        # Bridging Protocol: Inject global anchor if complete context wipe
         if prev and prev != "none" and curr and curr != "none":
             if not any(word in curr for word in prev.split()):
                 logger.info(f"SMMG Bridging Protocol Activated: [{prev}] -> [{curr}]")
@@ -367,8 +363,6 @@ class ContinuityEngine:
         return curr
 
 class ProviderPlanningEngine:
-    """Determines API routing logic and constructs execution DAGs."""
-    
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
     def __init__(self) -> None:
@@ -424,132 +418,151 @@ class ProviderPlanningEngine:
             
         return ProviderPlan(scene_id, t1, t2)
 
-
 class SearchQueryGenerationEngine:
     """
     Deterministically compiles, expands, scores, and validates a combinatorial matrix
-    of search queries based purely on extracted lexical facets, eliminating LLM hallucination.
+    of search queries based on the rich Visual Asset Graph (VAG).
     """
 
     @staticmethod
     def _is_institutional(domain: str) -> bool:
-        """Determines if the primary target database is institutional (rejects negatives/colloquialisms)."""
         return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
 
     @staticmethod
     def _normalize_and_validate(query: str) -> str:
-        """Applies length limits, punctuation stripping, uniqueness, and abstract pruning."""
-        # Clean abstracts and punctuation
         sanitized = ValidationEngine.sanitize_abstract_words(query)
         words = [w for w in sanitized.split() if w.strip()]
-        
-        # Enforce unique tokens while preserving relative order
         unique_words = list(dict.fromkeys(words))
-        
-        # Hard limit to 5 words (stock API degradation threshold)
         return " ".join(unique_words[:5])
 
     @staticmethod
-    def compile_best_query(s3_node: Optional[LexicalFacet], s2_node: SceneMemory, global_domain: str, global_subject: str) -> str:
+    def _format_dialect(query: str, target_provider: str) -> str:
+        if not query: return ""
+        if target_provider.lower() == "archive":
+            words = query.split()
+            if not words: return ""
+            subject = " ".join(words[:2])
+            modifiers = " ".join(words[2:])
+            lucene_query = f'subject:"{subject}"'
+            if modifiers: lucene_query += f' AND ({modifiers})'
+            return f"{lucene_query} AND mediatype:movies"
+        return query
+
+    @staticmethod
+    def compile_best_query(s3_node: Optional['LexicalFacet'], s2_node: 'SceneMemory', global_domain: str, global_subject: str, target_provider: str = "Pexels", confidence: float = 1.0) -> str:
         """
-        Public Interface for Legacy Egress: Returns exactly one statistically optimal search string.
+        Synthesizes the single most powerful query possible from the VAG.
         """
-        # 1. Input Extraction & Safe Fallbacks
-        sci = s3_node.scientific_taxonomy if s3_node else ""
-        layman = s3_node.layman_term if s3_node else ""
-        action = s3_node.kinetic_action if s3_node else ""
-        env = s3_node.environment if s3_node else ""
+        vag_data = {}
+        if s3_node and s3_node.layman_term:
+            try:
+                vag_data = json.loads(s3_node.layman_term)
+            except Exception as e:
+                logger.error(f"Failed to parse VAG from LexicalFacet: {e}")
+
+        primary_entity = vag_data.get("primary_entity", "")
+        secondary_entities = vag_data.get("secondary_entities", [])
+        actions = vag_data.get("actions", [])
+        interactions = vag_data.get("interactions", "")
+        camera = vag_data.get("camera_intent", s2_node.visual_scale)
+        commercial_tags = vag_data.get("commercial_tags", [])
+        vag_confidence = vag_data.get("confidence", 0.5)
         
-        camera = s2_node.visual_scale
+        sci = s3_node.scientific_taxonomy if s3_node else ""
+        env = s3_node.environment if s3_node else ""
+        action = " ".join(actions) if actions else (s3_node.kinetic_action if s3_node else "")
         val_subj = s2_node.validated_subject
 
         candidates: List[Dict[str, Any]] = []
         is_inst = SearchQueryGenerationEngine._is_institutional(global_domain)
+        effective_confidence = vag_confidence if vag_data else confidence
 
-        # 2. Combinatorial Generator Helper
-        def add_candidate(template_str: str, base_score: float, required_fields: List[str]):
-            # Missing Variable Penalty
-            missing_count = sum(1 for field in required_fields if not field.strip())
+        def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str = "general"):
+            missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
             score = base_score - (0.25 * missing_count)
-            
-            # Normalization
             norm_q = SearchQueryGenerationEngine._normalize_and_validate(template_str)
-            if not norm_q:
-                return
+            if not norm_q: return
 
-            # Length Penalty
             word_count = len(norm_q.split())
-            if word_count > 4:
-                score -= 0.10 * (word_count - 4)
+            if word_count > 4: score -= 0.10 * (word_count - 4)
 
-            # Provider Dialect Rule: Institutional APIs reject Layman structures
-            if is_inst and layman and layman in norm_q and sci:
-                score -= 0.20 # Heavily penalize colloquial terms if we have science terms
-
-            candidates.append({"query": norm_q, "score": score})
-
-        # 3. Generating the Matrix (From Specific Precision to Broad Recall)
-        # Group A: High Precision
-        add_candidate(f"{sci} {env} {action}", 0.90, [sci, env, action])
-        add_candidate(f"{layman} {env} {action}", 0.85, [layman, env, action])
-        
-        # Group B: Base Identity
-        add_candidate(f"{sci}", 0.75, [sci])
-        add_candidate(f"{layman}", 0.70, [layman])
-        
-        # Group C: Kinetic Isolation
-        add_candidate(f"{layman} {action}", 0.80, [layman, action])
-        add_candidate(f"{sci} {action}", 0.80, [sci, action])
-        
-        # Group D: Environmental Isolation & Rescue
-        add_candidate(f"{layman} {env}", 0.75, [layman, env])
-        add_candidate(f"{env} {action}", 0.60, [env, action])
-
-        # Group E: Cinematographic Expansions
-        if camera in ["macro", "close_up"]:
-            add_candidate(f"{layman if layman else sci} macro", 0.75, [layman or sci])
-        elif camera in ["wide", "orbital"]:
-            add_candidate(f"{env} landscape", 0.75, [env])
+            if is_inst and any(tag in norm_q for tag in commercial_tags):
+                score -= 0.20
             
-        # Group F: Domain Affinity Injections
-        if global_domain in ["biology", "microbiology"]:
-            add_candidate(f"{layman} wildlife {env}", 0.85, [layman])
-            add_candidate(f"{layman} microscope", 0.80, [layman])
-        elif global_domain in ["space", "astrophysics", "physics"]:
-            add_candidate(f"{sci} cosmos", 0.85, [sci])
-            add_candidate(f"{sci} deep space", 0.85, [sci])
-        elif global_domain in ["geology", "earth", "weather"]:
-            add_candidate(f"{env} storm", 0.80, [env])
+            if target_provider.lower() == "archive" and sci and sci in norm_q:
+                 score -= 0.15
 
-        # Group G: Ultimate Safety Nets
-        add_candidate(f"{env} {camera}", 0.40, [env])
-        add_candidate(f"{global_subject} {val_subj}", 0.35, [global_subject])
-        add_candidate(f"{global_subject} background", 0.30, [global_subject])
+            candidates.append({"query": norm_q, "score": score, "intent": intent})
 
-        # 4. Sorting & Redundancy Stripping
+        # Plan A: Cohesive Retrieval
+        if primary_entity and secondary_entities:
+            first_sec = secondary_entities[0]
+            if is_inst:
+                add_candidate(f"{sci} {first_sec}", 0.80, [sci, first_sec], "cohesive_science")
+            else:
+                if interactions:
+                    interaction_word = interactions.split()[0]
+                    add_candidate(f"{primary_entity} {interaction_word} {first_sec}", 0.85, [primary_entity, interaction_word, first_sec], "cohesive_action")
+                add_candidate(f"{primary_entity} {first_sec} {env}", 0.80, [primary_entity, first_sec, env], "cohesive_env")
+
+        # Plan B: Fragmented Primary Priority
+        if is_inst:
+            add_candidate(f"{sci}", 0.95, [sci], "primary_science")
+            add_candidate(f"{sci} {env}", 0.85, [sci, env], "primary_science_env")
+        else:
+            if actions:
+                first_action = actions[0]
+                add_candidate(f"{primary_entity} {env} {first_action}", 0.90, [primary_entity, env, first_action], "primary_action_env")
+                add_candidate(f"{primary_entity} {first_action}", 0.85, [primary_entity, first_action], "primary_action")
+            add_candidate(f"{primary_entity} {env}", 0.80, [primary_entity, env], "primary_env")
+            add_candidate(f"{primary_entity}", 0.70, [primary_entity], "primary_only")
+
+        # Plan C: Environmental Isolation
+        add_candidate(f"{env} {action}", 0.65, [env, action], "env_action")
+        if camera in ["macro", "close_up"]:
+            target_noun = sci if is_inst and sci else primary_entity
+            if target_noun: add_candidate(f"{target_noun} macro", 0.75, [target_noun], "camera_macro")
+        elif camera in ["wide", "orbital"]:
+            add_candidate(f"{env} landscape", 0.75, [env], "camera_wide")
+
+        # Plan D: Fallbacks
+        add_candidate(f"{env} {camera}", 0.40, [env], "fallback_env_camera")
+        add_candidate(f"{global_subject} {val_subj}", 0.35, [global_subject], "fallback_global_val")
+        add_candidate(f"{global_subject} background", 0.30, [global_subject], "fallback_global_bg")
+        add_candidate("science background", 0.10, [], "ultimate_failsafe")
+
+        # Sorting & Deduplication
         seen_queries = set()
         unique_candidates = []
-        
-        # Sort by mathematical score descending
         for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
             q = c["query"]
             if q not in seen_queries:
                 seen_queries.add(q)
                 unique_candidates.append(c)
 
-        # 5. Final Selection & Egress
-        if not unique_candidates:
-            # Absolute failsafe if the matrix somehow collapses entirely
-            best_query = ValidationEngine.sanitize_abstract_words(global_subject)
-        else:
-            # Pop the highest statistically probable search vector
-            best_query = unique_candidates[0]["query"]
+        # Final Selection Logic
+        best_query = "science background"
+        if unique_candidates:
+            if effective_confidence < 0.40:
+                fallback_found = False
+                for c in unique_candidates:
+                    if 0.30 <= c["score"] <= 0.75:
+                        best_query = c["query"]
+                        fallback_found = True
+                        break
+                if not fallback_found:
+                    best_query = unique_candidates[-1]["query"]
+            else:
+                best_query = unique_candidates[0]["query"]
 
-        # 6. Negative Keyword Injection (Dialect aware)
-        # Institutional databases do not support minus-operators.
+        best_query = SearchQueryGenerationEngine._format_dialect(best_query, target_provider)
+
         negatives = ""
-        if not is_inst:
-            negatives = " -3d -animation -illustration -abstract -render"
+        if target_provider.lower() not in ["nasa", "esa", "noaa", "usgs", "archive"]:
+            if global_domain in ["space", "biology", "geology"]:
+                 negatives = " -3d -animation -illustration -abstract -render"
+            else:
+                 negatives = " -3d -animation"
 
         return f"{best_query}{negatives}".strip()
 
@@ -558,7 +571,6 @@ class SearchQueryGenerationEngine:
 # ==============================================================================
 
 class AgentWorkflows:
-    
     @staticmethod
     def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
         logger.info("[STAGE 1] Agent 1: Establishing Ontology & Entity Graph...")
@@ -661,54 +673,102 @@ Respond ONLY in valid JSON matching this structure:
         return scenes
 
     @staticmethod
-    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str) -> List[LexicalFacet]:
-        logger.info("[STAGE 3] Agent 3: Generating SQGE Lexical Facets...")
-        minified = json.dumps([{"id": s.scene_id, "subject": s.validated_subject} for s in scenes])
+    def run_retrieval_agent(scenes: List['SceneMemory'], ontology: str) -> List['LexicalFacet']:
+        logger.info("[STAGE 3] Agent 3: Generating Visual Asset Graph (Semantic Parsing)...")
+        minified = json.dumps([{"id": s.scene_id, "text": s.script_text, "subject": s.validated_subject} for s in scenes])
         
-        prompt = f"""You are a Retrieval Engineer executing deep lexical expansion for a video timeline.
+        prompt = f"""You are a Semantic Video Retrieval Parser generating a Visual Asset Graph.
 
 <CONTEXT>
-Global Ontology: {ontology}
-Scene Subjects: {minified}
+Global Visual Ontology: {ontology}
+Scenes: {minified}
 </CONTEXT>
 
 <RULES>
-For every scene subject provided, expand it across four axes:
-1. 'scientific_taxonomy': The strict Latin/mission name. Leave empty if none exists.
-2. 'layman_term': The colloquial, aesthetic translation (e.g., "polar bear").
-3. 'kinetic_action': A single verb describing expected motion (e.g., "swimming"). No static adjectives.
-4. 'environment': A 1-2 word literal background setting (e.g., "pack ice").
+Your job is to understand every scene exactly as a human video editor would, thinking frame by frame.
+For every scene provided, extract the visual and semantic elements into a strict schema.
+Do NOT merge multiple objects. Do NOT generate final search queries. Focus ONLY on visible information.
 
-Maintain the exact array sequence provided. Do NOT output final search queries.
+Extract the following:
+1. 'primary_entity': The non-negotiable main physical subject (e.g., "lion", "black hole").
+2. 'secondary_entities': Array of expendable background objects or supporting subjects.
+3. 'actions': Array of literal kinetic verbs (e.g., ["swimming", "erupting"]).
+4. 'interactions': How entities relate physically (e.g., "orbiting", "chasing").
+5. 'environment': The setting (e.g., "African savanna", "deep space").
+6. 'camera_intent': e.g., "tracking", "static panning".
+7. 'shot_type': e.g., "macro", "wide shot", "extreme close-up".
+8. 'search_tags': Array of broad colloquial nouns (e.g., ["wildlife", "predator"]).
+9. 'scientific_tags': Array of strict taxonomic/mission identifiers (e.g., ["ursus maritimus", "apollo 11"]). Leave empty if not applicable.
+10. 'commercial_tags': Array of aesthetic modifiers (e.g., ["cinematic", "4k", "dark"]).
+11. 'provider_hints': Array of optimal database types (Choose from: "commercial_folksonomy", "institutional_taxonomy", "archival_index").
+12. 'priority': Integer (0-100) indicating importance to the narrative.
+13. 'confidence': Float (0.0-1.0) indicating heuristic availability in stock footage.
+
+Maintain the exact array sequence provided in the input.
 </RULES>
 
 <OUTPUT_SCHEMA>
 Respond ONLY in valid JSON matching this structure:
 {{
-  "scene_retrieval_graph": [
+  "visual_asset_graph": [
     {{
       "scene_id": 1,
-      "scientific_taxonomy": "ursus maritimus",
-      "layman_term": "polar bear",
-      "kinetic_action": "swimming",
-      "environment": "pack ice"
+      "primary_entity": "black hole",
+      "secondary_entities": ["stars", "accretion disk"],
+      "actions": ["swirling", "consuming"],
+      "interactions": "gravity pulling matter",
+      "environment": "deep space",
+      "camera_intent": "slow push-in",
+      "shot_type": "wide shot",
+      "search_tags": ["space", "galaxy", "cosmos"],
+      "scientific_tags": ["event horizon"],
+      "commercial_tags": ["cinematic", "mysterious"],
+      "provider_hints": ["institutional_taxonomy", "commercial_folksonomy"],
+      "priority": 100,
+      "confidence": 0.85
     }}
   ]
 }}
 </OUTPUT_SCHEMA>"""
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt))
-        if not raw_json or 'scene_retrieval_graph' not in raw_json: return []
+        if not raw_json or 'visual_asset_graph' not in raw_json:
+            logger.warning("[STAGE 3] Visual Asset Graph generation failed. Returning empty list.")
+            return []
         
         facets = []
-        for node in raw_json['scene_retrieval_graph']:
-            facets.append(LexicalFacet(
-                scene_id=int(node.get("scene_id", 0)),
-                scientific_taxonomy=str(node.get("scientific_taxonomy", "") or ""),
-                layman_term=str(node.get("layman_term", "") or ""),
-                kinetic_action=str(node.get("kinetic_action", "") or ""),
-                environment=str(node.get("environment", "") or "")
-            ))
+        
+        for node in raw_json.get('visual_asset_graph', []):
+            try:
+                rich_data = {
+                    "primary_entity": str(node.get("primary_entity", "")),
+                    "secondary_entities": node.get("secondary_entities", []),
+                    "actions": node.get("actions", []),
+                    "interactions": str(node.get("interactions", "")),
+                    "camera_intent": str(node.get("camera_intent", "")),
+                    "shot_type": str(node.get("shot_type", "")),
+                    "search_tags": node.get("search_tags", []),
+                    "commercial_tags": node.get("commercial_tags", []),
+                    "provider_hints": node.get("provider_hints", []),
+                    "priority": int(node.get("priority", 50)),
+                    "confidence": float(node.get("confidence", 0.5))
+                }
+                
+                scientific_str = " ".join(node.get("scientific_tags", []))
+                packaged_rich_data = json.dumps(rich_data)
+                action_str = " ".join(node.get("actions", []))
+                env_str = str(node.get("environment", ""))
+
+                facets.append(LexicalFacet(
+                    scene_id=int(node.get("scene_id", 0)),
+                    scientific_taxonomy=scientific_str,
+                    layman_term=packaged_rich_data,
+                    kinetic_action=action_str,
+                    environment=env_str
+                ))
+            except Exception as e:
+                logger.error(f"Error mapping VAG node to LexicalFacet: {e}")
+                
         return facets
 
     @staticmethod
@@ -750,8 +810,6 @@ Respond ONLY in valid JSON matching this structure:
 # ==============================================================================
 
 class LegacyCompatibilityAdapter:
-    """Upholds the strict interface contract with main.py."""
-    
     @staticmethod
     def map_to_legacy_dict(
         scenes: List[SceneMemory], 
@@ -764,15 +822,18 @@ class LegacyCompatibilityAdapter:
         
         legacy_scenes = []
         for i, s2_node in enumerate(scenes):
-            # Deterministic alignment: If Agent 3 truncated, fallback safely.
             s3_node = retrieval_data[i] if i < len(retrieval_data) else None
             
-            final_query = SearchQueryGenerationEngine.compile_best_query(s3_node, s2_node, domain, global_subject)
+            # Here we let the SQGE handle the heavy lifting, passing a default commercial
+            # provider just to resolve the dialect correctly for the final legacy output string.
+            final_query = SearchQueryGenerationEngine.compile_best_query(
+                s3_node, s2_node, domain, global_subject, target_provider="Pexels"
+            )
             
             legacy_scenes.append({
                 "text": s2_node.script_text,
                 "search_query": final_query,
-                "image_prompt": "" # DEPRECATED: Explicitly nullified per spec.
+                "image_prompt": ""
             })
 
         return {
@@ -795,12 +856,12 @@ FALLBACK_SCRIPT = {
     "scenes": [
         {
             "text": "What happens in a black hole?", 
-            "search_query": "supermassive black hole event horizon -3d -animation space galaxy", 
+            "search_query": "supermassive black hole event horizon -3d -animation", 
             "image_prompt": ""
         }, 
         {
             "text": "Time slows down.", 
-            "search_query": "galaxy stars rotating space timelapse -3d space galaxy", 
+            "search_query": "space timelapse background -3d -animation", 
             "image_prompt": ""
         }
     ],
@@ -808,13 +869,9 @@ FALLBACK_SCRIPT = {
 }
 
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
-    """
-    Primary public interface for main.py. 
-    Executes the full Graph-Retrieval pipeline securely.
-    """
     logger.info("Initializing Elite Enterprise AI Agents Pipeline...")
     
-    posted_set = set(posted_links) # O(1) lookups
+    posted_set = set(posted_links)
     candidates = []
     
     # [STAGE 0] Parallel RSS Ingestion
@@ -830,11 +887,10 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
         
     random.shuffle(candidates)
-    candidates = candidates[:12] # Prevent prompt token overflow
+    candidates = candidates[:12]
     
     analytics = NetworkClient.get_youtube_growth_analytics()
     
-    # Execute Pipeline
     try:
         # [STAGE 1] Knowledge Architect
         entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
@@ -842,11 +898,10 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             logger.error("Agent 1 Failed. Triggering Global Fallback.")
             return candidates[0], FALLBACK_SCRIPT
             
-        # Select target dynamically, guarded by Python math
         selected_article = candidates[0] 
         logger.info(f"🎯 Selected Topic: {selected_article['title']}")
         
-        # [STAGE 2] Scene Graph Builder & SMMG
+        # [STAGE 2] Scene Graph Builder
         scenes = AgentWorkflows.run_scenegraph_agent(selected_article, entity_graph)
         if not scenes:
             logger.error("Agent 2 Failed. Triggering Global Fallback.")
@@ -854,7 +909,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             
         script_full = " ".join([s.script_text for s in scenes])
         
-        # [STAGE 3] Lexical Expander
+        # [STAGE 3] Visual Asset Graph Generator
         retrieval_facets = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology)
         
         # [STAGE 4] Metadata Generator
