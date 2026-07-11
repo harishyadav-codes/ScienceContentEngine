@@ -19,7 +19,7 @@ import concurrent.futures
 import logging
 from datetime import datetime
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple, Any, FrozenSet
+from typing import List, Dict, Optional, Tuple, Any
 
 import requests
 import feedparser
@@ -159,17 +159,25 @@ class UsageTracker:
                     pass 
                     
             if usage["calls"] >= MAX_DAILY_CALLS:
+                logger.critical(f"Daily API limit reached ({MAX_DAILY_CALLS}). Hard exiting.")
                 sys.exit(0)
                 
             usage["calls"] += 1
             
+            # Safe atomic file write bridging across threads with FD leak prevention
+            temp_path = None
             try:
                 fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
                 with os.fdopen(fd, 'w', encoding="utf-8") as f:
                     json.dump(usage, f)
                 os.replace(temp_path, USAGE_FILE)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.error(f"Usage tracker atomic write failed: {e}")
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
 
     @staticmethod
     def wait_for_rate_limit() -> None:
@@ -219,7 +227,8 @@ class NetworkClient:
                         "summary": clean_summary[:800] 
                     })
             return valid_entries
-        except Exception:
+        except Exception as ex:
+            logger.error(f"RSS Fetch Error for {url}: {ex}")
             return []
 
     @staticmethod
@@ -261,7 +270,7 @@ class NetworkClient:
         start_time = time.time()
         retries = 0
 
-        def log_telemetry(provider: str, model: str, completion_size: int, status: str):
+        def log_telemetry(provider: str, model: str, completion_size: int, status: str) -> None:
             latency_ms = int((time.time() - start_time) * 1000)
             token_estimate = (prompt_size + completion_size) // 4
             telemetry = {
@@ -373,14 +382,17 @@ class ValidationEngine:
 
     @staticmethod
     def sanitize_abstract_words(text: str) -> str:
-        """Strips abstract adjectives that break bag-of-words indexers."""
+        """Strips punctuation and abstract adjectives that break exact-match indexers."""
         if not text: return ""
+        # Aggressively strip non-alphanumeric punctuation (except hyphens and spaces)
+        text = re.sub(r'[^\w\s-]', '', str(text))
+        
         banned = {
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
             "concept", "theory"
         }
-        words = str(text).lower().split()
+        words = text.lower().split()
         return " ".join([w for w in words if w not in banned])
 
     @staticmethod
@@ -392,7 +404,7 @@ class ValidationEngine:
         if not node.get("primary_entity") or str(node["primary_entity"]).strip() == "":
             node["primary_entity"] = global_subject
             
-        # Prevent TypeError Iteration Crashes by enforcing lists
+        # Prevent TypeError Iteration Crashes by enforcing valid list types
         for list_key in ["secondary_entities", "visible_actions", "search_tags", "scientific_tags", "commercial_tags", "provider_hints"]:
             if not isinstance(node.get(list_key), list):
                 node[list_key] = []
@@ -423,7 +435,7 @@ class ProviderPlanningEngine:
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
     def __init__(self) -> None:
-        self._matrix = (
+        matrix_list = [
             ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
             ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
             ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
@@ -432,13 +444,12 @@ class ProviderPlanningEngine:
             ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
             ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
             ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
-        )
+        ]
+        self._matrix = matrix_list
+        self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
 
     def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
-        for p in self._matrix:
-            if p.provider_name.lower() == provider_name.lower():
-                return p
-        return None
+        return self._provider_map.get(provider_name.lower())
 
     def generate_provider_plan(self, scene_id: int, domain: str, target_entity: str) -> ProviderPlan:
         domain = domain.lower()
@@ -503,6 +514,15 @@ class SearchQueryGenerationEngine:
         return query
 
     @staticmethod
+    def get_negative_constraints(provider_name: str, domain: str) -> str:
+        """Centralized mapping preventing DRY violations for stock limitations."""
+        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
+            return ""
+        if domain.lower() in ["space", "biology", "geology"]:
+             return " -3d -animation -illustration -abstract -render"
+        return " -3d -animation"
+
+    @staticmethod
     def compile_best_query(
         vag: VisualAssetGraphNode, 
         s2_node: SceneMemory, 
@@ -512,6 +532,7 @@ class SearchQueryGenerationEngine:
         ppe_plan: ProviderPlan
     ) -> str:
         
+        # Defensive typing and aggressive punctuation stripping
         primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
         secondary_entities = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
@@ -524,6 +545,8 @@ class SearchQueryGenerationEngine:
         com_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.commercial_tags if t]
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
+        provider_hints = [str(h).lower() for h in vag.provider_hints if h]
+        
         priority_mult = max(0.1, min(1.0, vag.priority / 100.0))
         confidence = vag.confidence
         sci = sci_tags[0] if sci_tags else ""
@@ -531,7 +554,7 @@ class SearchQueryGenerationEngine:
         candidates: List[Dict[str, Any]] = []
         is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
 
-        def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str):
+        def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str) -> None:
             missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
             raw_score = base_score - (0.25 * missing_count)
             
@@ -556,7 +579,7 @@ class SearchQueryGenerationEngine:
                 score += 0.20 
 
             # Provider Hint Alignment Bonus
-            if provider_matrix.provider_name.lower() in [h.lower() for h in vag.provider_hints]:
+            if provider_matrix.provider_name.lower() in provider_hints:
                 score += 0.10
 
             candidates.append({"query": norm_q, "score": score, "intent": intent})
@@ -587,7 +610,7 @@ class SearchQueryGenerationEngine:
         add_candidate(f"{primary_entity} {env}", 0.75, [primary_entity, env], "Environment")
         add_candidate(f"{env} {actions[0] if actions else ''}", 0.65, [env], "Environment + Action")
         
-        # Inject shot_type for commercial
+        # Inject shot_type for commercial folksonomies
         cam_string = f"{env} {camera}"
         if not is_inst and shot_type:
             cam_string += f" {shot_type}"
@@ -612,15 +635,8 @@ class SearchQueryGenerationEngine:
         
         best_query = SearchQueryGenerationEngine._format_dialect(raw_best_query, provider_matrix.syntax_dialect)
 
-        # Negative Injection (Applies to REST_LITERAL only)
-        negatives = ""
-        if provider_matrix.syntax_dialect == "REST_LITERAL":
-            if provider_matrix.provider_name.lower() not in ["nasa", "esa", "noaa", "usgs"]:
-                if global_domain in ["space", "biology", "geology"]:
-                     negatives = " -3d -animation -illustration -abstract -render"
-                else:
-                     negatives = " -3d -animation"
-
+        # Negative Constraint Injection
+        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         final_string = f"{best_query}{negatives}".strip()
 
         # Event 2: Scene Retrieval Telemetry
@@ -859,14 +875,10 @@ class LegacyCompatibilityAdapter:
     """Collapses the complex fragmented VAG architecture back into legacy schemas."""
     
     @staticmethod
-    def _apply_failsafe_query(global_subject: str, domain: str) -> str:
-        """Helper to ensure silent fallbacks still apply negative constraints."""
+    def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
+        """Helper to ensure silent fallbacks correctly apply DRY negative constraints."""
         query = f"{global_subject} background"
-        negatives = ""
-        if domain in ["space", "biology", "geology"]:
-             negatives = " -3d -animation -illustration -abstract -render"
-        else:
-             negatives = " -3d -animation"
+        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
         return f"{query}{negatives}".strip()
 
     @staticmethod
@@ -895,9 +907,8 @@ class LegacyCompatibilityAdapter:
                         vag, s2_node, domain, global_subject, pcm, plan
                     )
                 else:
-                    final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
+                    final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
             else:
-                # Failsafe execution path
                 final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
             
             legacy_scenes.append({
@@ -967,7 +978,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         if not entity_graph:
             return candidates[0], FALLBACK_SCRIPT
             
-        # Secure boundary check for selected article
+        # Secure boundary check mapping LLM selection to real candidate
         sel_idx = entity_graph.selected_index
         if 0 <= sel_idx < len(candidates):
             selected_article = candidates[sel_idx]
@@ -995,6 +1006,6 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         
         return selected_article, final_payload
         
-    except Exception:
-        # Un-crashable global fallback
+    except Exception as e:
+        logger.critical(f"Global Pipeline Crash: {e}", exc_info=True)
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
