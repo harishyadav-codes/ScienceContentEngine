@@ -187,4 +187,8 @@ https://www.sciencealert.com/study-links-common-hormonal-contraceptive-to-rare-b
 https://www.nasa.gov/directorates/stmd/space-tech-research-grants/ecf/early-career-faculty-ecf-2025-awards/
 https://www.nasa.gov/image-article/waxing-gibbous-moon-6/
 https://www.nasa.gov/image-article/nasa-photographer-captures-images-from-f-18-over-washington/
+<<<<<<< Updated upstream
 https://science.nasa.gov/earth/earth-observatory/where-venezuelas-earthquakes-shifted-the-ground/
+=======
+https://science.nasa.gov/get-involved/citizen-science/nasa-volunteers-help-zooniverse-reach-1-billion-classifications/
+>>>>>>> Stashed changes
