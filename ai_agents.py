@@ -281,7 +281,7 @@ class NetworkClient:
 
         # Secondary: Gemini Cascade
         if client:
-            model_name = "gemini-2.5-flash"
+            model_name = "gemini-3.5-flash"
             config = types.GenerateContentConfig(
                 temperature=0.7,
                 response_mime_type="application/json" if expect_json else "text/plain"
@@ -302,7 +302,7 @@ class NetworkClient:
                     retries += 1
                     if "429" in str(e):
                         time.sleep(5)
-                        model_name = "gemini-1.5-pro"
+                        model_name = "gemini-3.1-flash-lite"
         
         log_telemetry("All", "Cascade", 0, "Failed")
         return None
