@@ -42,11 +42,11 @@ except ImportError:
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
     SCIENCE_FEEDS =[
-        "https://www.quantamagazine.org/feed/",
-        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-        "https://phys.org/rss-feed/",
-        "https://bigthink.com/feed/",
-        "https://www.sciencealert.com/feed"
+        "http://export.arxiv.org/rss/astro-ph", 
+        "https://www.sciencedaily.com/rss/space_time.xml",
+        "https://www.sciencedaily.com/rss/matter_energy.xml",
+        "https://www.sciencedaily.com/rss/plants_animals.xml",
+        "https://www.sciencedaily.com/rss/earth_climate.xml"
     ]
 
 # Initialize modern GenAI client
