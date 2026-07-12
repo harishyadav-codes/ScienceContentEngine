@@ -1,6 +1,6 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V83.0 - PURE RETRIEVAL OPTIMIZATION (VAG ARCHITECTURE)
+# ELITE ENTERPRISE V84.0 - VIRAL FACT NARRATIVE & PURE RETRIEVAL OPTIMIZATION
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
@@ -41,13 +41,12 @@ except ImportError:
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    # UPDATED: Extracted perfectly from main.py
-    SCIENCE_FEEDS =[
+    SCIENCE_FEEDS = [
         "http://export.arxiv.org/rss/astro-ph", 
         "https://www.sciencedaily.com/rss/space_time.xml",
         "https://www.sciencedaily.com/rss/matter_energy.xml",
         "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml",
+        "https://www.sciencedaily.com/rss/earth_climate.xml"
     ]
 
 # Initialize modern GenAI client
@@ -79,6 +78,7 @@ class EntityGraph:
     scientific_domain: str
     viral_angle: str
     global_visual_ontology: str
+    core_facts: List[str] = field(default_factory=list) # NEW: Deep Fact Extraction
     entities: List[str] = field(default_factory=list)
 
 @dataclass(frozen=True)
@@ -165,7 +165,6 @@ class UsageTracker:
                 
             usage["calls"] += 1
             
-            # Safe atomic file write bridging across threads with FD leak prevention
             temp_path = None
             try:
                 fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
@@ -356,7 +355,6 @@ class ValidationEngine:
     
     @staticmethod
     def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Heuristic string-healing algorithms for malformed JSON."""
         if not raw_text: return None
         cleaned = raw_text.strip()
         
@@ -601,7 +599,6 @@ class SearchQueryGenerationEngine:
                     add_candidate(f"{sci} {action}", 0.85, [sci, action], "Action (Sci)")
                 else:
                     base_action = f"{primary_entity} {action}"
-                    # Folksonomy Tag Integration
                     if not is_inst and search_tags:
                         base_action += f" {search_tags[0]}"
                     add_candidate(f"{base_action} {env}", 0.85, [primary_entity, action, env], "Action + Env")
@@ -621,15 +618,26 @@ class SearchQueryGenerationEngine:
         add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
         add_candidate("science background", 0.10, [], "Safety Net")
 
-        # UPDATED: Feature integration for low quality / 4K fallback as requested
+        # =========================================================
+        # LOW QUALITY / RESOLUTION FALLBACK INJECTION
+        # =========================================================
+        # Strips ultra-restrictive resolution tags to prevent 0-result API cascades
         low_quality_candidates = []
         for c in candidates:
-            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd"]):
-                lq_q = re.sub(r'\b(4k|8k|hd|uhd)\b', '', c["query"], flags=re.IGNORECASE)
-                lq_q = " ".join(lq_q.split())
-                if lq_q:
-                    low_quality_candidates.append({"query": lq_q, "score": c["score"] - 0.05, "intent": c["intent"] + " (LQ Fallback)"})
+            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd", "high resolution"]):
+                # Regex out the high-res constraints
+                lq_q = re.sub(r'\b(4k|8k|hd|uhd|high resolution)\b', '', c["query"], flags=re.IGNORECASE)
+                lq_q = " ".join(lq_q.split()) # Clean orphaned spaces
+                
+                if lq_q and lq_q != c["query"]:
+                    # Append as a slightly lower priority fallback
+                    low_quality_candidates.append({
+                        "query": lq_q, 
+                        "score": c["score"] - 0.05, 
+                        "intent": c["intent"] + " (LQ Fallback)"
+                    })
         candidates.extend(low_quality_candidates)
+        # =========================================================
 
         # Semantic Deduplication via Set Hashing
         seen_sets = set()
@@ -681,8 +689,8 @@ class AgentWorkflows:
     def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
         formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
-        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
-Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
+        prompt = f"""You are an Elite Content Strategist and Archival Producer for a premium viral science channel.
+Your job is to read a list of news articles, select the ONE most mind-blowing topic, and deeply understand its core facts.
 
 <CONTEXT>
 Viral Analytics: {analytics}
@@ -691,11 +699,10 @@ Candidates:
 </CONTEXT>
 
 <RULES>
-1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
-2. Visual Exclusivity: You only care about literal, physical B-roll.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
-4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
-5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
+1. Select the topic with the most visceral, awe-inspiring, and mind-bending scientific facts.
+2. Visual Exclusivity: The topic MUST be visualizable using standard stock video (space, nature, labs, animals, physics). Discard purely theoretical math or software updates.
+3. Comprehension & Extraction: You must deeply understand the selected article and extract exactly 3 mind-blowing 'core_facts' that will form the backbone of the video script.
+4. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Supermassive Black Hole", "Tardigrade").
 </RULES>
 
 <OUTPUT_SCHEMA>
@@ -705,7 +712,8 @@ Respond ONLY in valid JSON matching this structure:
   "selected_index": 0,
   "scientific_domain": "space | biology | geology | technology | general",
   "global_subject": "core physical noun",
-  "viral_angle": "The core hook, phrased visually",
+  "viral_angle": "The core hook, phrased dynamically",
+  "core_facts": ["Mind-blowing fact 1", "Mind-blowing fact 2", "Mind-blowing fact 3"],
   "global_visual_ontology": "Strict rules for lighting, scale, and composition."
 }}
 </OUTPUT_SCHEMA>"""
@@ -718,200 +726,61 @@ Respond ONLY in valid JSON matching this structure:
             global_subject=str(raw_json.get('global_subject', 'Science object')),
             scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
             viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
-            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
+            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.')),
+            core_facts=raw_json.get('core_facts', ['A fascinating new scientific discovery.'])
         )
 
     @staticmethod
     def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        # UPDATED: Using exact script prompt extracted from main.py as requested.
-        prompt = f"""
-Article Title:
-{article['title']}
+        prompt = f"""You are an Elite YouTube Shorts Scriptwriter and Master Storyboard Artist.
+Your job is to write a fast-paced, highly engaging 60-second viral "Fact Video" script, while simultaneously planning the exact physical b-roll needed for each scene.
 
-Article Summary:
-{article['summary']}
+<CONTEXT>
+Title: {article['title']}
+Summary: {article['summary']}
+Global Subject: {graph.global_subject}
+Viral Angle: {graph.viral_angle}
+Core Facts to Include: {json.dumps(graph.core_facts)}
+</CONTEXT>
 
-Global Subject:
-{graph.global_subject}
+<RULES>
+1. The Narrative (script_text): Write an incredibly engaging, continuous voiceover broken into exactly 6 to 12 rapid scenes. 
+2. The Hook: Scene 1 MUST be a hard-hitting pattern interrupt (curiosity gap). DO NOT use weak openings like "Have you ever wondered...". Start directly with a bold claim, a terrifying truth, or a mind-bending question.
+3. The Facts: You MUST weave the provided 'Core Facts' naturally into the script. The script should be educational but thrilling. Make the viewer feel awe.
+4. Visual Decoupling (CRITICAL): While your 'script_text' is telling a thrilling story, your 'primary_visual_subject' MUST be a concrete, literal, physical noun representing what is actually visible on screen. Do not use abstract concepts for visuals.
+5. Spatial Continuity: Declare the 'previous_subject' (write "none" for Scene 1). Write 'continuity_reasoning' justifying the visual cut.
+</RULES>
 
-Viral Angle:
-{graph.viral_angle}
-
-You are an award-winning documentary writer, science storyteller and cinematic sequence planner.
-
-Your task is NOT to write eight independent facts.
-
-Your task is to write ONE continuous visual story.
-
-Rules
-
-- Produce approximately 30 seconds of narration (75–90 spoken words).
-- Produce EXACTLY 8 scenes.
-- Every scene contains exactly ONE sentence.
-- Every scene MUST continue naturally from the previous scene.
-- Every scene MUST make the viewer want to watch the next one.
-- Every scene MUST have a clear visual that can be filmed.
-- The narration must feel like one documentary sequence, never a list of facts.
-- Maintain ONE central storyline from Scene 1 until Scene 8.
-- Do not introduce unrelated locations, subjects or ideas unless required by the story.
-- Every sentence must logically answer or expand the previous sentence.
-- Each scene should increase curiosity, tension or understanding.
-- Build toward one satisfying final reveal.
-- Never reset the topic midway.
-- Never jump to another scientific fact.
-- Never write isolated educational statements.
-- Never summarize.
-- Never repeat information.
-- Never repeat sentence structure.
-- Never use:
-  - "Scientists say"
-  - "Researchers found"
-  - "According to studies"
-  - "Interestingly"
-  - "In fact"
-- Use conversational English.
-- Keep every sentence between 8 and 12 words.
-
-Visual continuity rules
-
-- Think like a documentary editor.
-- Every scene should visually connect with the previous scene.
-- Prefer camera progression over topic progression.
-- Move from:
-  Wide Scene
-  →
-  Medium Scene
-  →
-  Close Detail
-  →
-  Evidence
-  →
-  Reveal
-
-Keyword rules
-
-- "kw" is ONLY the dominant visible subject of that scene.
-- Keep keywords concrete and searchable.
-- Use nouns only.
-- Do not use concepts.
-- Do not use adjectives.
-- Do not use emotions.
-- Do not use scientific theories.
-- Keep keywords consistent with the story progression.
-
-Bad example
-
-Scene 1
-Radio telescope
-
-Scene 2
-Scientists
-
-Scene 3
-Galaxy
-
-Scene 4
-Moon
-
-Scene 5
-Sand
-
-Good example
-
-Scene 1
-Radio telescope
-
-Scene 2
-Control room
-
-Scene 3
-Signal monitor
-
-Scene 4
-Radio signal
-
-Scene 5
-Galaxy
-
-Scene 6
-Star system
-
-Scene 7
-Exoplanet
-
-Scene 8
-Earth
-
-Before returning the response, verify:
-
-- The story can be read from Scene 1 to Scene 8 without any topic jump.
-- Every scene depends on the previous one.
-- Removing any scene breaks the story.
-- The viewer should never feel the narration restarted.
-- Every keyword represents the primary visible object in its scene.
-
-Return ONLY valid JSON.
-
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
 {{
+  "narrative_arc_plan": "Hook -> Fact 1 -> Fact 2 -> Fact 3 -> Mind-bending Climax",
   "scenes": [
     {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
+      "scene_id": 1,
+      "script_text": "Spoken sentence here (punchy, conversational, thrilling).",
+      "previous_subject": "Literal noun of prior scene, or 'none'",
+      "continuity_reasoning": "Why this physical cut works.",
+      "primary_visual_subject": "Literal physical noun (e.g., 'black hole', 'scientist', 'nebula')",
+      "visual_scale": "macro | close_up | medium | wide | orbital"
     }}
   ]
 }}
-"""
+</OUTPUT_SCHEMA>"""
+
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
             return []
             
         scenes = []
-        for i, s in enumerate(raw_json['scenes']):
-            # Adapt the main.py schema ('kw' and 'text') cleanly to domain models
-            text_val = str(s.get("text", s.get("script_text", "Furthermore.")))
-            kw_val = str(s.get("kw", s.get("primary_visual_subject", "science object")))
-            
-            # Formulate spatial continuity logic from original main.py payload
-            prev_kw = str(raw_json['scenes'][i-1].get("kw", "none")) if i > 0 else "none"
-            
-            s["previous_subject"] = prev_kw
-            s["primary_visual_subject"] = kw_val
-            
+        for s in raw_json['scenes']:
             validated = ContinuityEngine.evaluate_spatial_delta(s, graph.global_subject)
             scenes.append(SceneMemory(
-                scene_id=i + 1,
-                script_text=text_val,
-                primary_visual_subject=kw_val,
-                visual_scale="medium",
-                previous_subject=prev_kw,
+                scene_id=int(s.get("scene_id", 0)),
+                script_text=str(s.get("script_text", "Furthermore.")),
+                primary_visual_subject=str(s.get("primary_visual_subject", "science object")),
+                visual_scale=str(s.get("visual_scale", "medium")),
+                previous_subject=str(s.get("previous_subject", "none")),
                 validated_subject=validated
             ))
         return scenes
