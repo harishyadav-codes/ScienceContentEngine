@@ -764,14 +764,14 @@ Respond ONLY in valid JSON matching this structure:
         
         Return ONLY valid JSON.
         
-        {
+        {{
           "scenes": [
-            {
+            {{
               "text": "...",
               "kw": "..."
-            }
+            }}
           ]
-        }
+        }}
         """
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
