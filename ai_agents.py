@@ -47,7 +47,7 @@ except ImportError:
         "https://www.sciencedaily.com/rss/space_time.xml",
         "https://www.sciencedaily.com/rss/matter_energy.xml",
         "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml"
+        "https://www.sciencedaily.com/rss/earth_climate.xml",
     ]
 
 # Initialize modern GenAI client
@@ -681,6 +681,49 @@ class AgentWorkflows:
     def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
         formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
+        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
+Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
+
+<CONTEXT>
+Viral Analytics: {analytics}
+Candidates:
+{formatted_cands}
+</CONTEXT>
+
+<RULES>
+1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
+2. Visual Exclusivity: You only care about literal, physical B-roll.
+3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
+4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
+5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
+</RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
+{{
+  "visual_justification": "Why this article has abundant physical b-roll.",
+  "selected_index": 0,
+  "scientific_domain": "space | biology | geology | technology | general",
+  "global_subject": "core physical noun",
+  "viral_angle": "The core hook, phrased visually",
+  "global_visual_ontology": "Strict rules for lighting, scale, and composition."
+}}
+</OUTPUT_SCHEMA>"""
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
+        if not raw_json or 'selected_index' not in raw_json: return None
+        
+        return EntityGraph(
+            selected_index=int(raw_json.get('selected_index', 0)),
+            global_subject=str(raw_json.get('global_subject', 'Science object')),
+            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
+            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
+            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
+        )
+
+    @staticmethod
+    def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
+        # UPDATED: Using exact script prompt extracted from main.py as requested.
         prompt = f"""
 Article Title:
 {article['title']}
@@ -846,70 +889,6 @@ Return ONLY valid JSON.
   ]
 }}
 """
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
-        if not raw_json or 'selected_index' not in raw_json: return None
-        
-        return EntityGraph(
-            selected_index=int(raw_json.get('selected_index', 0)),
-            global_subject=str(raw_json.get('global_subject', 'Science object')),
-            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
-            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
-            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
-        )
-
-    @staticmethod
-    def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        # UPDATED: Using exact script prompt extracted from main.py as requested.
-        prompt = f"""
-        Article Title:
-        {article['title']}
-        
-        Article Summary:
-        {article['summary']}
-        
-        You are an elite short-form science storyteller creating a viral documentary script for YouTube Shorts, Instagram Reels and TikTok.
-        
-        Your objective is maximum viewer retention, curiosity and visual storytelling.
-        
-        Rules:
-        
-        - Produce a narration lasting approximately 30 seconds (about 75–90 spoken words).
-        - Create EXACTLY 8 scenes.
-        - Every scene must contain exactly one short narration sentence.
-        - The first scene must immediately create curiosity without using repetitive openings such as:
-          - "Have you ever wondered..."
-          - "What if I told you..."
-        - Start directly with the most surprising visual fact.
-        - Every sentence must naturally lead into the next one to create continuous curiosity.
-        - Every sentence must describe something that can be physically shown on screen.
-        - Avoid abstract explanations unless they are tied to visible objects or events.
-        - Never repeat information.
-        - Never repeat the same wording or sentence structure.
-        - Avoid introductions, conclusions, greetings or summaries.
-        - Avoid phrases such as:
-          - Scientists say...
-          - Researchers found...
-          - According to studies...
-          unless absolutely necessary for accuracy.
-        - Use simple conversational English suitable for a global audience.
-        - Keep each sentence between 8 and 12 words.
-        - Every scene must focus on one dominant visible subject.
-        - The keyword ("kw") must be the primary visible object, animal, person, machine, place or natural phenomenon shown in that scene.
-        - Choose keywords that are highly searchable in stock footage databases.
-        - Do not generate keywords describing emotions, concepts or adjectives.
-        
-        Return ONLY valid JSON.
-        
-        {{
-          "scenes": [
-            {{
-              "text": "...",
-              "kw": "..."
-            }}
-          ]
-        }}
-        """
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
             return []
