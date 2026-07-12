@@ -1,6 +1,6 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V85.0 - CINEMATIC SCENEGRAPH & B-ROLL FALLBACK
+# ELITE ENTERPRISE V85.1 - PRODUCTION HARDENED
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
@@ -17,6 +17,7 @@ import tempfile
 import threading
 import concurrent.futures
 import logging
+import shutil
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
@@ -129,12 +130,18 @@ class RetrievalMetadata:
     youtube_tags: List[str] = field(default_factory=list)
 
     def __post_init__(self):
-        clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
+        title = self.youtube_title if self.youtube_title is not None else ""
+        clean_title = title.replace("#shorts", "").strip()[:85]
         object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
-        if not self.youtube_tags:
-            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts", "learning", "facts"])
-        if len(self.youtube_tags) < 3:
-             object.__setattr__(self, 'youtube_tags', self.youtube_tags + ["science", "shorts", "education"][:(3-len(self.youtube_tags))])
+        
+        tags = self.youtube_tags if self.youtube_tags is not None else []
+        if not isinstance(tags, list):
+            tags = []
+        if not tags:
+            tags = ["science", "education", "shorts", "learning", "facts"]
+        if len(tags) < 3:
+             tags = tags + ["science", "shorts", "education"][:(3-len(tags))]
+        object.__setattr__(self, 'youtube_tags', tags)
 
 # ==============================================================================
 # MODULE 2: STATE MANAGEMENT (Infrastructure Layer)
@@ -154,12 +161,13 @@ class UsageTracker:
                 try:
                     with open(USAGE_FILE, "r", encoding="utf-8") as f:
                         saved = json.load(f)
-                        if saved.get("date") == today: 
+                        if isinstance(saved, dict) and saved.get("date") == today: 
                             usage = saved
                 except Exception:
                     pass 
                     
             if usage["calls"] >= MAX_DAILY_CALLS:
+                logger.critical(f"Daily API limit reached ({MAX_DAILY_CALLS}). Hard exiting.")
                 sys.exit(0)
                 
             usage["calls"] += 1
@@ -169,8 +177,10 @@ class UsageTracker:
                 fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
                 with os.fdopen(fd, 'w', encoding="utf-8") as f:
                     json.dump(usage, f)
-                os.replace(temp_path, USAGE_FILE)
+                # shutil.move securely handles cross-device links and avoids Windows PermissionErrors
+                shutil.move(temp_path, USAGE_FILE)
             except Exception as e:
+                logger.error(f"Usage tracker atomic write failed: {e}")
                 if temp_path and os.path.exists(temp_path):
                     try:
                         os.remove(temp_path)
@@ -224,6 +234,7 @@ class NetworkClient:
                     })
             return valid_entries
         except Exception as ex:
+            logger.error(f"RSS Fetch Error for {url}: {ex}", exc_info=True)
             return []
 
     @staticmethod
@@ -238,19 +249,29 @@ class NetworkClient:
                     
             youtube = build('youtube', 'v3', credentials=creds)
             res = youtube.channels().list(mine=True, part='contentDetails').execute()
-            pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
+            
+            # Safe dict traversal
+            items = res.get('items', [])
+            if not items: return ""
+            
+            content_details = items[0].get('contentDetails', {})
+            related_playlists = content_details.get('relatedPlaylists', {})
+            pl_id = related_playlists.get('uploads')
+            if not pl_id: return ""
+            
             pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=30).execute()
             
-            video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
+            video_ids = [item.get('snippet', {}).get('resourceId', {}).get('videoId') for item in pl_res.get('items', [])]
+            video_ids = [vid for vid in video_ids if vid]
             if not video_ids: return ""
             
             vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-            topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
+            topics = [v.get('snippet', {}).get('title', '') for v in vid_res.get('items', []) if int(v.get('statistics', {}).get('viewCount', 0)) >= 1000]
             
             if topics:
                 return f"CRITICAL GROWTH DATA - Past viral topics: [{', '.join(topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
-        except Exception: 
-            pass
+        except Exception as e: 
+            logger.debug(f"YouTube Analytics extraction failed: {e}")
         return ""
 
     @staticmethod
@@ -313,7 +334,7 @@ class NetworkClient:
                     time.sleep(3)
 
         if client:
-            model_name = "gemini-3.5-flash"
+            model_name = "gemini-2.5-flash"
             config = types.GenerateContentConfig(
                 temperature=0.7,
                 response_mime_type="application/json" if expect_json else "text/plain"
@@ -334,7 +355,7 @@ class NetworkClient:
                     retries += 1
                     if "429" in str(e):
                         time.sleep(5)
-                        model_name = "gemini-3.1-flash-lite"
+                        model_name = "gemini-1.5-pro"
         
         log_telemetry("All", "Cascade", 0, "Failed")
         return None
@@ -362,13 +383,17 @@ class ValidationEngine:
             
         try:
             return json.loads(cleaned)
-        except json.JSONDecodeError:
-            if cleaned.count("[") > cleaned.count("]"): cleaned += "]"
-            if cleaned.count("{") > cleaned.count("}"): cleaned += "}"
-            try:
-                return json.loads(cleaned)
-            except json.JSONDecodeError:
-                return None
+        except json.JSONDecodeError as e:
+            logger.debug(f"JSON Parse Exception: {e}. Attempting conservative bracket healing.")
+            if cleaned.count("[") > cleaned.count("]") and not cleaned.strip().endswith("]"):
+                try: return json.loads(cleaned + "]")
+                except json.JSONDecodeError: pass
+            if cleaned.count("{") > cleaned.count("}") and not cleaned.strip().endswith("}"):
+                try: return json.loads(cleaned + "}")
+                except json.JSONDecodeError: pass
+                
+            logger.error(f"FATAL JSON Parse Error: {e}")
+            return None
 
     @staticmethod
     def sanitize_abstract_words(text: str) -> str:
@@ -699,239 +724,40 @@ Respond ONLY in valid JSON matching this structure:
 
     @staticmethod
     def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
-        
         prompt = f"""You are the Head Writer for YouTube Shorts at a world-class science documentary studio.
         
-        Your only responsibility is to transform a verified science article into an irresistible spoken narration that maximizes audience retention while remaining scientifically accurate.
-        
-        The narration will later be converted into cinematic documentary scenes by another AI agent, so your job is ONLY to write compelling spoken dialogue.
+        Your only responsibility is to transform a verified science article into an irresistible spoken narration.
         
         <CONTEXT>
-        
-        Title:
-        {article['title']}
-        
-        Summary:
-        {article['summary']}
-        
-        Primary Viral Angle:
-        {graph.viral_angle}
-        
-        Global Subject:
-        {graph.global_subject}
-        
-        Scientific Domain:
-        {graph.scientific_domain}
-        
+        Title: {article['title']}
+        Summary: {article['summary']}
+        Primary Viral Angle: {graph.viral_angle}
+        Global Subject: {graph.global_subject}
+        Scientific Domain: {graph.scientific_domain}
         </CONTEXT>
         
         <PRIMARY_OBJECTIVE>
-        
-        Write a narration that causes viewers to watch until the final sentence.
-        
-        The narration must naturally create highly visual moments that another SceneGraph agent can later transform into cinematic documentary shots.
-        
-        Do NOT describe visuals.
-        
-        Do NOT mention cameras.
-        
-        Do NOT describe editing.
-        
-        Simply write spoken narration that naturally evokes strong visual events.
-        
+        Write exactly 7–9 spoken lines. Every line must contain exactly one complete spoken sentence.
+        Every sentence should naturally imply an observable physical event.
         </PRIMARY_OBJECTIVE>
         
-        <REASONING>
-        
-        Before writing internally perform these steps.
-        
-        1. Understand the scientific article.
-        
-        2. Ignore weak or boring information.
-        
-        3. Identify the single most surprising truth.
-        
-        4. Build maximum curiosity.
-        
-        5. Reveal information progressively.
-        
-        6. End with the strongest payoff.
-        
-        Never expose this reasoning.
-        
-        </REASONING>
-        
-        <RETENTION_STRATEGY>
-        
-        Sentence 1
-        Create an immediate curiosity gap.
-        The viewer must feel compelled to continue.
-        
-        Sentence 2
-        Increase the mystery without answering it.
-        
-        Sentence 3
-        Introduce the real scientific event.
-        
-        Sentence 4
-        Escalate with the most surprising fact.
-        
-        Sentence 5
-        Increase tension or scale.
-        
-        Sentence 6
-        Deliver the strongest revelation.
-        
-        Sentence 7+
-        Finish with an unforgettable payoff that naturally encourages comments, shares or curiosity.
-        
-        Every sentence should make the viewer want the next sentence.
-        
-        Never allow information to plateau.
-        
-        </RETENTION_STRATEGY>
-        
-        <WRITING_RULES>
-        
-        • Speak naturally.
-        
-        • Sound like a real human narrator.
-        
-        • Never sound like AI.
-        
-        • Never repeat information.
-        
-        • Never use clickbait that becomes false.
-        
-        • Every statement must be supported by the supplied article.
-        
-        • Never invent facts.
-        
-        • Never exaggerate beyond the article.
-        
-        • Never contradict the article.
-        
-        • Use short spoken sentences.
-        
-        • Each sentence should generally contain 10–18 words.
-        
-        • Total narration length should naturally fit approximately 45–60 seconds.
-        
-        • Produce exactly 7–9 spoken lines.
-        
-        • Every line must contain exactly one complete spoken sentence.
-        
-        • Every sentence must introduce NEW information.
-        
-        • Every sentence should naturally imply an observable event, action, behaviour, transformation or consequence that can later become a documentary scene.
-        
-        • Prefer active voice.
-        
-        • Prefer concrete nouns and verbs.
-        
-        • Avoid passive voice whenever possible.
-        
-        • Avoid rhetorical filler.
-        
-        • Avoid unnecessary adjectives.
-        
-        • Avoid generic introductions.
-        
-        Never write things like:
-        
-        "Scientists have discovered..."
-        
-        "Research shows..."
-        
-        "In this video..."
-        
-        "Today we're going to..."
-        
-        "As you can see..."
-        
-        "You won't believe..."
-        
-        unless the article genuinely requires it.
-        
-        </WRITING_RULES>
-        
-        <STYLE>
-        
-        Write with the pacing of the highest-performing educational YouTube Shorts.
-        
-        Think:
-        
-        fast
-        
-        clear
-        
-        cinematic
-        
-        curiosity-driven
-        
-        emotionally engaging
-        
-        scientifically trustworthy
-        
-        Each sentence should increase either
-        
-        curiosity,
-        
-        scale,
-        
-        danger,
-        
-        beauty,
-        
-        speed,
-        
-        size,
-        
-        rarity,
-        
-        or consequence.
-        
-        </STYLE>
-        
-        <IMPORTANT>
-        
-        Optimize the narration for downstream SceneGraph generation.
-        
-        Good narration naturally produces strong documentary scenes.
-        
-        Weak narration produces generic stock footage.
-        
-        Without mentioning visuals, prefer wording that naturally creates physical actions, interactions and observable events.
-        
-        </IMPORTANT>
-        
         <OUTPUT_SCHEMA>
-        
         Return ONLY valid JSON.
-        
         {{
-          "hook_analysis":"One concise sentence explaining why the opening hook maximizes viewer retention.",
+          "hook_analysis":"One concise sentence explaining the opening hook.",
           "script_lines":[
             "Sentence 1.",
             "Sentence 2.",
             "Sentence 3.",
             "Sentence 4.",
-            "Sentence 5.",
-            "Sentence 6.",
-            "Sentence 7."
+            "Sentence 5."
           ]
         }}
-        
-        Do not output markdown.
-        
-        Do not output explanations.
-        
-        Do not output anything outside the JSON.
+        </OUTPUT_SCHEMA>
         """
 
-
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
-        if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
+        if raw_json and isinstance(raw_json.get('script_lines'), list):
             return [str(line) for line in raw_json['script_lines']]
         return []
 
@@ -945,18 +771,10 @@ Global Subject: {graph.global_subject}
 Audio Script: {json.dumps(script_lines)}
 </CONTEXT>
 
-<CORE_PHILOSOPHY>
-You do NOT extract nouns. You do NOT summarize text. You design SHOTS.
-A scene is never just a "lion" or a "rocket." A scene is a "Lion stalking zebra through tall grass at golden hour" or a "SpaceX rocket launching through heavy cumulonimbus clouds."
-Every scene must represent actual, searchable stock footage that exists in databases like Pexels, Getty, or NASA.
-</CORE_PHILOSOPHY>
-
 <UNBREAKABLE_RULES>
 1. EVENT-CENTRIC ONLY: Prioritize Actions over objects. Prioritize Interactions over isolated subjects. 
-2. NO ABSTRACT CONCEPTS: If the narration mentions "time," "gravity," "evolution," or "AI", you MUST translate it into a visible, physical proxy (e.g., "macro shot of a melting glacier"). You cannot film "inflation"; you can film "a printing press printing money".
-3. NO FILLER: Every scene must feel like a $100M documentary. Maximize visual richness and uniqueness.
-4. B-ROLL FALLBACK: Provide a purely atmospheric/environmental B-Roll fallback query (e.g. "african savanna tall grass sunset") in case the primary action stock clip cannot be found.
-5. IDEAL SEARCH QUERY: The `ideal_stock_search_query` must be exactly how a human editor searches: [Subject] + [Action] + [Setting].
+2. NO ABSTRACT CONCEPTS: Translate abstract concepts into a visible, physical proxy.
+3. IDEAL SEARCH QUERY: The `ideal_stock_search_query` must be exactly how a human editor searches: [Subject] + [Action] + [Setting].
 </UNBREAKABLE_RULES>
 
 <OUTPUT_SCHEMA>
@@ -983,16 +801,16 @@ Respond ONLY in valid JSON matching this structure exactly. You must output a sc
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         
         scenes_data = []
-        if raw_json and 'scenes' in raw_json and isinstance(raw_json['scenes'], list):
+        if raw_json and isinstance(raw_json.get('scenes'), list):
             scenes_data = raw_json['scenes']
 
         scenes = []
         prev_subj = "none"
 
         for i, line in enumerate(script_lines):
-            s_data = scenes_data[i] if i < len(scenes_data) else {}
+            s_data = scenes_data[i] if i < len(scenes_data) and isinstance(scenes_data[i], dict) else {}
             
-            vis_subj = str(s_data.get("primary_visual_subject", graph.global_subject)).strip()
+            vis_subj = str(s_data.get("primary_visual_subject", "")).strip()
             if not vis_subj: 
                 vis_subj = graph.global_subject
                 
@@ -1258,4 +1076,5 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         return selected_article, final_payload
         
     except Exception as e:
+        logger.critical(f"Global Pipeline Crash: {e}", exc_info=True)
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
