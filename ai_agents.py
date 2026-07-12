@@ -1,6 +1,6 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V84.0 - DECOUPLED NARRATIVE & VAG ARCHITECTURE
+# ELITE ENTERPRISE V85.0 - CINEMATIC SCENEGRAPH & B-ROLL FALLBACK
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
@@ -88,6 +88,8 @@ class SceneMemory:
     visual_scale: str
     previous_subject: str
     validated_subject: str = ""
+    ideal_stock_search_query: str = ""
+    b_roll_fallback_query: str = ""
 
 @dataclass(frozen=True)
 class VisualAssetGraphNode:
@@ -552,6 +554,16 @@ class SearchQueryGenerationEngine:
 
             candidates.append({"query": norm_q, "score": score, "intent": intent})
 
+        # =========================================================
+        # CINEMATIC EVENT-CENTRIC INJECTIONS (Agent 2 Intelligence)
+        # =========================================================
+        if s2_node.ideal_stock_search_query:
+            add_candidate(s2_node.ideal_stock_search_query, 0.99, [], "Cinematic Ideal Shot")
+            
+        if s2_node.b_roll_fallback_query:
+            add_candidate(s2_node.b_roll_fallback_query, 0.70, [], "Cinematic B-Roll Fallback")
+        # =========================================================
+
         if confidence >= 0.40:
             for sec in secondary_entities:
                 if is_inst:
@@ -685,7 +697,6 @@ Respond ONLY in valid JSON matching this structure:
             global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
         )
 
-    # NEW SCRIPTWRITER AGENT: Dedicated purely to copywriting and storytelling.
     @staticmethod
     def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
         prompt = f"""You are an elite, viral YouTube Shorts Scriptwriter specializing in mind-blowing science and fact videos.
@@ -720,31 +731,43 @@ Respond ONLY in valid JSON matching this structure:
             return [str(line) for line in raw_json['script_lines']]
         return []
 
-    # MODIFIED SCENE GRAPH AGENT: Acts purely as a visual director assigning b-roll to the pre-written script.
     @staticmethod
     def run_scenegraph_agent(script_lines: List[str], graph: EntityGraph) -> List[SceneMemory]:
-        prompt = f"""You are a Master Science Documentary Storyboard Artist and Visual Director.
-Your job is to take a finalized audio script and assign a highly searchable, physical visual concept to each spoken line.
+        prompt = f"""You are an Emmy-Winning Documentary Director and Master Stock Footage Editor working for BBC Earth and Netflix. 
+Your task is to translate a raw narration script into a series of hyper-specific, breathtaking Cinematic Visual Events.
 
 <CONTEXT>
 Global Subject: {graph.global_subject}
 Audio Script: {json.dumps(script_lines)}
 </CONTEXT>
 
-<RULES>
-1. Visuals Follow Audio: You will receive an array of spoken lines. You MUST output an exact 1:1 mapping. For every spoken line, assign a visual scene.
-2. Physical Subjects Only: The 'primary_visual_subject' MUST be a concrete, literal, physical noun (e.g., "black hole", "microscope", "scientist"). If the audio describes an abstract concept (like "time"), find a physical proxy (like "clock" or "stars").
-3. The Guiding Question: Always think: "What exact footage would a human search for?"
-4. Spatial Continuity: Explicitly declare the 'previous_subject' (write "none" for the first scene).
-</RULES>
+<CORE_PHILOSOPHY>
+You do NOT extract nouns. You do NOT summarize text. You design SHOTS.
+A scene is never just a "lion" or a "rocket." A scene is a "Lion stalking zebra through tall grass at golden hour" or a "SpaceX rocket launching through heavy cumulonimbus clouds."
+Every scene must represent actual, searchable stock footage that exists in databases like Pexels, Getty, or NASA.
+</CORE_PHILOSOPHY>
+
+<UNBREAKABLE_RULES>
+1. EVENT-CENTRIC ONLY: Prioritize Actions over objects. Prioritize Interactions over isolated subjects. 
+2. NO ABSTRACT CONCEPTS: If the narration mentions "time," "gravity," "evolution," or "AI", you MUST translate it into a visible, physical proxy (e.g., "macro shot of a melting glacier"). You cannot film "inflation"; you can film "a printing press printing money".
+3. NO FILLER: Every scene must feel like a $100M documentary. Maximize visual richness and uniqueness.
+4. B-ROLL FALLBACK: Provide a purely atmospheric/environmental B-Roll fallback query (e.g. "african savanna tall grass sunset") in case the primary action stock clip cannot be found.
+5. IDEAL SEARCH QUERY: The `ideal_stock_search_query` must be exactly how a human editor searches: [Subject] + [Action] + [Setting].
+</UNBREAKABLE_RULES>
 
 <OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
+Respond ONLY in valid JSON matching this structure exactly. You must output a scene for EVERY script line provided.
 {{
   "scenes": [
     {{
       "script_text": "Exact spoken line from input.",
+      "cinematic_event_title": "Descriptive title of the shot",
       "primary_visual_subject": "Literal physical noun",
+      "hero_action": "Kinetic action occurring",
+      "environment": "Setting and lighting details",
+      "camera_motion": "Camera movement (e.g., slow tracking)",
+      "ideal_stock_search_query": "subject action setting",
+      "b_roll_fallback_query": "pure environment or atmosphere without the specific subject",
       "previous_subject": "Literal noun of prior scene, or 'none'",
       "continuity_reasoning": "Why this physical cut works.",
       "visual_scale": "macro | close_up | medium | wide | orbital"
@@ -762,8 +785,6 @@ Respond ONLY in valid JSON matching this structure:
         scenes = []
         prev_subj = "none"
 
-        # Deterministic Fallback & Mapping Engine:
-        # Guarantees a 1:1 map with script_lines even if the LLM hallucinates or drops a scene.
         for i, line in enumerate(script_lines):
             s_data = scenes_data[i] if i < len(scenes_data) else {}
             
@@ -775,11 +796,13 @@ Respond ONLY in valid JSON matching this structure:
             
             scenes.append(SceneMemory(
                 scene_id=i + 1,
-                script_text=str(line), # Ensure the exact audio line from Scriptwriter is preserved
+                script_text=str(line), 
                 primary_visual_subject=vis_subj,
                 visual_scale=str(s_data.get("visual_scale", "medium")),
                 previous_subject=prev_subj,
-                validated_subject=validated
+                validated_subject=validated,
+                ideal_stock_search_query=str(s_data.get("ideal_stock_search_query", "")),
+                b_roll_fallback_query=str(s_data.get("b_roll_fallback_query", ""))
             ))
             prev_subj = vis_subj
             
@@ -1000,12 +1023,12 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         else:
             selected_article = candidates[0]
         
-        # [STAGE 1.5] Scriptwriter (NEW: Elite Copywriting)
+        # [STAGE 1.5] Scriptwriter (Elite Copywriting)
         script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
         if not script_lines:
             return selected_article, FALLBACK_SCRIPT
         
-        # [STAGE 2] Scene Graph Builder (MODIFIED: Strict visual mapping)
+        # [STAGE 2] Scene Graph Builder (Cinematic Visual Mapping)
         scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
         if not scenes:
             return selected_article, FALLBACK_SCRIPT
