@@ -1,7 +1,11 @@
-# =========================================================
+# ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V77.0 - RETRIEVAL-AUGMENTED GRAPH BUILD
-# =========================================================
+# ELITE ENTERPRISE V85.0 - CINEMATIC SCENEGRAPH & B-ROLL FALLBACK
+# ==============================================================================
+# Paradigm: Clean Architecture, Domain-Driven Design (DDD)
+# Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
+# Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
+# ==============================================================================
 
 import os
 import re
@@ -9,9 +13,13 @@ import sys
 import time
 import json
 import random
+import tempfile
 import threading
 import concurrent.futures
+import logging
 from datetime import datetime
+from dataclasses import dataclass, field
+from typing import List, Dict, Optional, Tuple, Any
 
 import requests
 import feedparser
@@ -20,439 +28,1235 @@ from urllib3.util.retry import Retry
 from googleapiclient.discovery import build
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
+from google import genai
+from google.genai import types
 
-from config import *
+# Attempt to import config safely
+try:
+    from config import (
+        GITHUB_TOKEN, GEMINI_KEY, MAX_DAILY_CALLS, USAGE_FILE, SCIENCE_FEEDS
+    )
+except ImportError:
+    GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+    GEMINI_KEY = os.getenv("GEMINI_KEY", "")
+    MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
+    USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
+    SCIENCE_FEEDS =[
+        "http://export.arxiv.org/rss/astro-ph", 
+        "https://www.sciencedaily.com/rss/space_time.xml",
+        "https://www.sciencedaily.com/rss/matter_energy.xml",
+        "https://www.sciencedaily.com/rss/plants_animals.xml",
+        "https://www.sciencedaily.com/rss/earth_climate.xml"
+    ]
 
-# =========================================================
-# ROBUST HTML PARSER (Fallbacks for Production)
-# =========================================================
+# Initialize modern GenAI client
+if GEMINI_KEY:
+    client = genai.Client(api_key=GEMINI_KEY)
+else:
+    client = None
+
+# ==============================================================================
+# MODULE 0: TELEMETRY & LOGGING (PRODUCTION DIAGNOSTICS)
+# ==============================================================================
+
+logger = logging.getLogger("ai_agents")
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    formatter = logging.Formatter('%(asctime)s | %(levelname)s | [AI_AGENTS] %(message)s')
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+# ==============================================================================
+# MODULE 1: DOMAIN MODELS (Data Layer)
+# ==============================================================================
+
+@dataclass(frozen=True)
+class EntityGraph:
+    selected_index: int
+    global_subject: str
+    scientific_domain: str
+    viral_angle: str
+    global_visual_ontology: str
+    entities: List[str] = field(default_factory=list)
+
+@dataclass(frozen=True)
+class SceneMemory:
+    scene_id: int
+    script_text: str
+    primary_visual_subject: str
+    visual_scale: str
+    previous_subject: str
+    validated_subject: str = ""
+    ideal_stock_search_query: str = ""
+    b_roll_fallback_query: str = ""
+
+@dataclass(frozen=True)
+class VisualAssetGraphNode:
+    scene_id: int
+    primary_entity: str
+    secondary_entities: List[str]
+    visible_actions: List[str]
+    relationships: str
+    environment: str
+    camera_intent: str
+    shot_type: str
+    search_tags: List[str]
+    scientific_tags: List[str]
+    commercial_tags: List[str]
+    provider_hints: List[str]
+    priority: int
+    confidence: float
+
+@dataclass(frozen=True)
+class ProviderCapabilityMatrix:
+    provider_name: str
+    supported_domains: List[str] = field(default_factory=list)
+    banned_terms: List[str] = field(default_factory=list)
+    syntax_dialect: str = "REST_LITERAL"
+    base_reliability_score: float = 0.80
+
+@dataclass(frozen=True)
+class ProviderPlan:
+    scene_id: int
+    tier_1_parallel: List[str] = field(default_factory=list)
+    tier_2_fallback: List[str] = field(default_factory=list)
+
+@dataclass(frozen=True)
+class RetrievalMetadata:
+    youtube_title: str
+    caption: str
+    youtube_tags: List[str] = field(default_factory=list)
+
+    def __post_init__(self):
+        clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
+        object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
+        if not self.youtube_tags:
+            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts", "learning", "facts"])
+        if len(self.youtube_tags) < 3:
+             object.__setattr__(self, 'youtube_tags', self.youtube_tags + ["science", "shorts", "education"][:(3-len(self.youtube_tags))])
+
+# ==============================================================================
+# MODULE 2: STATE MANAGEMENT (Infrastructure Layer)
+# ==============================================================================
+
+USAGE_LOCK = threading.Lock()
+API_ROUTER_LOCK = threading.Lock()
+LAST_CALL_TIME = 0.0
+
+class UsageTracker:
+    @staticmethod
+    def check_daily_limit() -> None:
+        today = datetime.now().strftime("%Y-%m-%d")
+        with USAGE_LOCK:
+            usage = {"date": today, "calls": 0}
+            if os.path.exists(USAGE_FILE):
+                try:
+                    with open(USAGE_FILE, "r", encoding="utf-8") as f:
+                        saved = json.load(f)
+                        if saved.get("date") == today: 
+                            usage = saved
+                except Exception:
+                    pass 
+                    
+            if usage["calls"] >= MAX_DAILY_CALLS:
+                sys.exit(0)
+                
+            usage["calls"] += 1
+            
+            temp_path = None
+            try:
+                fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
+                with os.fdopen(fd, 'w', encoding="utf-8") as f:
+                    json.dump(usage, f)
+                os.replace(temp_path, USAGE_FILE)
+            except Exception as e:
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def wait_for_rate_limit() -> None:
+        global LAST_CALL_TIME
+        with API_ROUTER_LOCK:
+            now = time.time()
+            elapsed = now - LAST_CALL_TIME
+            if elapsed < 6.5: 
+                time.sleep(6.5 - elapsed)
+            LAST_CALL_TIME = time.time()
+
+# ==============================================================================
+# MODULE 3: NETWORK CLIENT & TELEMETRY (Infrastructure Layer)
+# ==============================================================================
+
+session = requests.Session()
+_retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
+session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=_retries))
+
 try:
     from bs4 import BeautifulSoup
-    def clean_html_summary(raw_html):
+    def clean_html_summary(raw_html: str) -> str:
         if not raw_html: return ""
         text = BeautifulSoup(raw_html, "html.parser").get_text(separator=" ", strip=True)
         return re.sub(r'\s+', ' ', text).strip()
 except ImportError:
-    def clean_html_summary(raw_html):
+    def clean_html_summary(raw_html: str) -> str:
         if not raw_html: return ""
         text = re.sub(r'<[^>]+>', ' ', raw_html)
         return re.sub(r'\s+', ' ', text).strip()
 
-# =========================================================
-# GLOBALS, LOCKS & SESSION
-# =========================================================
+class NetworkClient:
+    @staticmethod
+    def fetch_feed_task(url: str) -> List[Dict[str, str]]:
+        try: 
+            xml_data = session.get(url, timeout=10).content
+            entries = feedparser.parse(xml_data).entries[:5]
+            valid_entries = []
+            for e in entries:
+                clean_summary = clean_html_summary(e.get('summary', ''))
+                if len(clean_summary) > 100:
+                    valid_entries.append({
+                        "title": e.title,
+                        "link": e.link,
+                        "summary": clean_summary[:800] 
+                    })
+            return valid_entries
+        except Exception as ex:
+            return []
 
-LAST_CALL_TIME = 0
-USAGE_LOCK = threading.Lock()
-API_ROUTER_LOCK = threading.Lock()
+    @staticmethod
+    def get_youtube_growth_analytics() -> str:
+        if not os.path.exists("youtube_token.json"): return ""
+        try:
+            creds = Credentials.from_authorized_user_file('youtube_token.json')
+            if creds and creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                with open('youtube_token.json', 'w') as tf: 
+                    tf.write(creds.to_json())
+                    
+            youtube = build('youtube', 'v3', credentials=creds)
+            res = youtube.channels().list(mine=True, part='contentDetails').execute()
+            pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
+            pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=30).execute()
+            
+            video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
+            if not video_ids: return ""
+            
+            vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
+            topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
+            
+            if topics:
+                return f"CRITICAL GROWTH DATA - Past viral topics: [{', '.join(topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
+        except Exception: 
+            pass
+        return ""
 
-session = requests.Session()
-retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
-session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries))
+    @staticmethod
+    def ask_llm_with_retry(prompt_text: str, agent_name: str, expect_json: bool = True) -> Optional[str]:
+        UsageTracker.check_daily_limit()
+        UsageTracker.wait_for_rate_limit()
+        
+        prompt_size = len(prompt_text)
+        if prompt_size > 25000:
+            prompt_text = prompt_text[:25000] + "\n[CONTENT TRUNCATED]"
+            
+        start_time = time.time()
+        retries = 0
 
+        def log_telemetry(provider: str, model: str, completion_size: int, status: str) -> None:
+            latency_ms = int((time.time() - start_time) * 1000)
+            token_estimate = (prompt_size + completion_size) // 4
+            telemetry = {
+                "event": "AI_Inference_Telemetry",
+                "agent": agent_name,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "retries": retries,
+                "token_estimate": token_estimate,
+                "prompt_size": prompt_size,
+                "completion_size": completion_size,
+                "status": status
+            }
+            logger.info(json.dumps(telemetry))
+
+        if GITHUB_TOKEN:
+            github_url = "https://models.inference.ai.azure.com/chat/completions"
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
+            payload = {
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": prompt_text}],
+                "temperature": 0.7
+            }
+            if expect_json:
+                payload["response_format"] = {"type": "json_object"}
+                
+            for _ in range(2):
+                try:
+                    res = session.post(github_url, headers=headers, json=payload, timeout=45)
+                    if res.status_code == 200:
+                        data = res.json()
+                        if 'choices' in data and data['choices']:
+                            content = data['choices'][0]['message']['content'].strip()
+                            log_telemetry("Azure GitHub", "gpt-4o", len(content), "200 OK")
+                            return content
+                    elif res.status_code == 429:
+                        retries += 1
+                        time.sleep(5)
+                    else:
+                        retries += 1
+                        time.sleep(3)
+                except Exception:
+                    retries += 1
+                    time.sleep(3)
+
+        if client:
+            model_name = "gemini-3.5-flash"
+            config = types.GenerateContentConfig(
+                temperature=0.7,
+                response_mime_type="application/json" if expect_json else "text/plain"
+            )
+            
+            for _ in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt_text,
+                        config=config
+                    )
+                    if response and response.text:
+                        content = response.text.strip()
+                        log_telemetry("Google", model_name, len(content), "200 OK")
+                        return content
+                except Exception as e:
+                    retries += 1
+                    if "429" in str(e):
+                        time.sleep(5)
+                        model_name = "gemini-3.1-flash-lite"
+        
+        log_telemetry("All", "Cascade", 0, "Failed")
+        return None
+
+# ==============================================================================
+# MODULE 4: VALIDATION ENGINE (Application Layer)
+# ==============================================================================
+
+class ValidationEngine:
+    @staticmethod
+    def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not raw_text: return None
+        cleaned = raw_text.strip()
+        
+        match = re.search(r'```json\s*(.*?)\s*```', cleaned, re.DOTALL | re.IGNORECASE)
+        if match:
+            cleaned = match.group(1).strip()
+        else:
+            match = re.search(r'```\s*(.*?)\s*```', cleaned, re.DOTALL)
+            if match: 
+                cleaned = match.group(1).strip()
+                
+        if not cleaned.startswith("{") and "{" in cleaned:
+            cleaned = cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]
+            
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            if cleaned.count("[") > cleaned.count("]"): cleaned += "]"
+            if cleaned.count("{") > cleaned.count("}"): cleaned += "}"
+            try:
+                return json.loads(cleaned)
+            except json.JSONDecodeError:
+                return None
+
+    @staticmethod
+    def sanitize_abstract_words(text: str) -> str:
+        if not text: return ""
+        text = re.sub(r'[^\w\s-]', '', str(text))
+        banned = {
+            "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
+            "mysterious", "secret", "incredible", "fascinating", "shocking", 
+            "concept", "theory"
+        }
+        words = text.lower().split()
+        return " ".join([w for w in words if w not in banned])
+
+    @staticmethod
+    def validate_vag_node(node: Dict[str, Any], global_subject: str) -> Dict[str, Any]:
+        if not isinstance(node, dict):
+            return {"primary_entity": global_subject, "visible_actions": ["moving"]}
+            
+        if not node.get("primary_entity") or str(node["primary_entity"]).strip() == "":
+            node["primary_entity"] = global_subject
+            
+        for list_key in ["secondary_entities", "visible_actions", "search_tags", "scientific_tags", "commercial_tags", "provider_hints"]:
+            if not isinstance(node.get(list_key), list):
+                node[list_key] = []
+                
+        if not node.get("visible_actions"):
+            node["visible_actions"] = ["moving"]
+            
+        return node
+
+class ContinuityEngine:
+    @staticmethod
+    def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
+        prev = str(scene.get("previous_subject", "")).lower()
+        curr = str(scene.get("primary_visual_subject", "")).lower()
+        
+        if prev and prev != "none" and curr and curr != "none":
+            if not any(word in curr for word in prev.split()):
+                return f"{global_subject} {curr}"
+        return curr if curr else global_subject
+
+# ==============================================================================
+# MODULE 5: DETERMINISTIC ENGINES (Application Layer)
+# ==============================================================================
+
+class ProviderPlanningEngine:
+    _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
+    
+    def __init__(self) -> None:
+        matrix_list = [
+            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
+            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
+            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
+            ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
+        ]
+        self._matrix = matrix_list
+        self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
+
+    def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
+        return self._provider_map.get(provider_name.lower())
+
+    def generate_provider_plan(self, scene_id: int, domain: str, target_entity: str) -> ProviderPlan:
+        domain = domain.lower()
+        word_count = len(target_entity.split())
+        length_penalty = max(0.0, (word_count - 2) * 0.15)
+        
+        domain_baselines = {"space": 0.85, "geology": 0.75, "biology": 0.60, "technology": 0.90, "general": 0.95}
+        aggregate_score = max(0.0, min(1.0, float(domain_baselines.get(domain, 0.50) - length_penalty)))
+        requires_parallel = aggregate_score < 0.75
+        
+        scored = []
+        for p in self._matrix:
+            if domain in p.supported_domains and not any(bt in target_entity.lower() for bt in p.banned_terms):
+                bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
+                scored.append((p.provider_name, p.base_reliability_score + bonus))
+                
+        ranked = sorted(scored, key=lambda x: x[1], reverse=True)
+        
+        if requires_parallel and len(ranked) >= 2:
+            t1 = [ranked[0][0], ranked[1][0]]
+            t2 = [p[0] for p in ranked[2:]]
+        elif ranked:
+            t1 = [ranked[0][0]]
+            t2 = [p[0] for p in ranked[1:]]
+        else:
+            t1 = []
+            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)
+            
+        if not t1:
+            t1 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[:1]
+            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[1:]
+            
+        return ProviderPlan(scene_id, t1, t2)
+
+class SearchQueryGenerationEngine:
+    @staticmethod
+    def _is_institutional(domain: str) -> bool:
+        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
+
+    @staticmethod
+    def _clamp_length(query: str) -> str:
+        words = [w for w in query.split() if w.strip()]
+        unique_words = list(dict.fromkeys(words))
+        return " ".join(unique_words[:5])
+
+    @staticmethod
+    def _format_dialect(query: str, dialect: str) -> str:
+        if not query: return ""
+        if dialect == "BOOLEAN_LUCENE":
+            words = query.split()
+            if not words: return ""
+            subject = " ".join(words[:2])
+            modifiers = " ".join(words[2:])
+            lucene_query = f'subject:"{subject}"'
+            if modifiers: lucene_query += f' AND ({modifiers})'
+            return f"{lucene_query} AND mediatype:movies"
+        return query
+
+    @staticmethod
+    def get_negative_constraints(provider_name: str, domain: str) -> str:
+        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
+            return ""
+        if domain.lower() in ["space", "biology", "geology"]:
+             return " -3d -animation -illustration -abstract -render"
+        return " -3d -animation"
+
+    @staticmethod
+    def compile_best_query(
+        vag: VisualAssetGraphNode, 
+        s2_node: SceneMemory, 
+        global_domain: str, 
+        global_subject: str, 
+        provider_matrix: ProviderCapabilityMatrix,
+        ppe_plan: ProviderPlan
+    ) -> str:
+        
+        primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
+        secondary_entities = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
+        actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
+        interactions = ValidationEngine.sanitize_abstract_words(vag.relationships)
+        camera = ValidationEngine.sanitize_abstract_words(vag.camera_intent)
+        env = ValidationEngine.sanitize_abstract_words(vag.environment)
+        shot_type = ValidationEngine.sanitize_abstract_words(vag.shot_type)
+        
+        sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
+        com_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.commercial_tags if t]
+        search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
+        
+        provider_hints = [str(h).lower() for h in vag.provider_hints if h]
+        priority_mult = max(0.1, min(1.0, vag.priority / 100.0))
+        confidence = vag.confidence
+        sci = sci_tags[0] if sci_tags else ""
+
+        candidates: List[Dict[str, Any]] = []
+        is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
+
+        def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str) -> None:
+            missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
+            raw_score = base_score - (0.25 * missing_count)
+            score = raw_score * priority_mult
+            
+            sanitized = ValidationEngine.sanitize_abstract_words(template_str)
+            norm_q = SearchQueryGenerationEngine._clamp_length(sanitized)
+            if not norm_q: return
+
+            word_count = len(norm_q.split())
+            if word_count > 3: 
+                score -= 0.15 * (word_count - 3)
+
+            if any(bt in norm_q.lower() for bt in provider_matrix.banned_terms):
+                score -= 1.0 
+            elif is_inst and any(tag in norm_q for tag in com_tags):
+                score -= 0.40 
+            elif is_inst and any(tag in norm_q for tag in sci_tags):
+                score += 0.20 
+
+            if provider_matrix.provider_name.lower() in provider_hints:
+                score += 0.10
+
+            candidates.append({"query": norm_q, "score": score, "intent": intent})
+
+        # =========================================================
+        # CINEMATIC EVENT-CENTRIC INJECTIONS (Agent 2 Intelligence)
+        # =========================================================
+        if s2_node.ideal_stock_search_query:
+            add_candidate(s2_node.ideal_stock_search_query, 0.99, [], "Cinematic Ideal Shot")
+            
+        if s2_node.b_roll_fallback_query:
+            add_candidate(s2_node.b_roll_fallback_query, 0.70, [], "Cinematic B-Roll Fallback")
+        # =========================================================
+
+        if confidence >= 0.40:
+            for sec in secondary_entities:
+                if is_inst:
+                    add_candidate(f"{sci} {sec}", 0.95, [sci, sec], "Interaction (Sci)")
+                elif interactions:
+                    int_word = interactions.split()[0]
+                    add_candidate(f"{primary_entity} {int_word} {sec}", 0.95, [primary_entity, int_word, sec], "Interaction")
+            
+            for action in actions:
+                if is_inst:
+                    add_candidate(f"{sci} {action}", 0.85, [sci, action], "Action (Sci)")
+                else:
+                    base_action = f"{primary_entity} {action}"
+                    if not is_inst and search_tags:
+                        base_action += f" {search_tags[0]}"
+                    add_candidate(f"{base_action} {env}", 0.85, [primary_entity, action, env], "Action + Env")
+                    add_candidate(base_action, 0.80, [primary_entity, action], "Action")
+
+        add_candidate(f"{primary_entity} {env}", 0.75, [primary_entity, env], "Environment")
+        add_candidate(f"{env} {actions[0] if actions else ''}", 0.65, [env], "Environment + Action")
+        
+        cam_string = f"{env} {camera}"
+        if not is_inst and shot_type:
+            cam_string += f" {shot_type}"
+        add_candidate(cam_string, 0.60, [env], "Environment + Camera")
+        
+        add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
+        add_candidate("science background", 0.10, [], "Safety Net")
+
+        # =========================================================
+        # LOW QUALITY / RESOLUTION FALLBACK INJECTION
+        # =========================================================
+        low_quality_candidates = []
+        for c in candidates:
+            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd", "high resolution"]):
+                lq_q = re.sub(r'\b(4k|8k|hd|uhd|high resolution)\b', '', c["query"], flags=re.IGNORECASE)
+                lq_q = " ".join(lq_q.split()) 
+                
+                if lq_q and lq_q != c["query"]:
+                    low_quality_candidates.append({
+                        "query": lq_q, 
+                        "score": c["score"] - 0.05, 
+                        "intent": c["intent"] + " (LQ Fallback)"
+                    })
+        candidates.extend(low_quality_candidates)
+        # =========================================================
+
+        seen_sets = set()
+        unique_candidates = []
+        for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
+            q_set = frozenset(c["query"].split())
+            if q_set not in seen_sets:
+                seen_sets.add(q_set)
+                unique_candidates.append(c)
+
+        best_cand = unique_candidates[0] if unique_candidates else {"query": "science background", "score": 0.0}
+        raw_best_query = best_cand["query"]
+        
+        best_query = SearchQueryGenerationEngine._format_dialect(raw_best_query, provider_matrix.syntax_dialect)
+
+        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
+        final_string = f"{best_query}{negatives}".strip()
+
+        telemetry = {
+            "event": "Scene_Retrieval_Telemetry",
+            "sentence": s2_node.script_text,
+            "visual_asset_graph": {
+                "primary": vag.primary_entity,
+                "actions": vag.visible_actions,
+                "relationships": vag.relationships,
+                "environment": vag.environment
+            },
+            "provider_plan": ppe_plan.tier_1_parallel,
+            "candidate_queries": [{"q": c["query"], "score": round(c["score"], 2)} for c in unique_candidates[:3]],
+            "winning_query": final_string,
+            "provider": provider_matrix.provider_name,
+            "expected_confidence": confidence,
+            "download_success": None, 
+            "download_failure_reason": None 
+        }
+        logger.info(json.dumps(telemetry))
+
+        return final_string
+
+# ==============================================================================
+# MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
+# ==============================================================================
+
+class AgentWorkflows:
+    @staticmethod
+    def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
+        formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
+        
+        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
+Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
+
+<CONTEXT>
+Viral Analytics: {analytics}
+Candidates:
+{formatted_cands}
+</CONTEXT>
+
+<RULES>
+1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
+2. Visual Exclusivity: You only care about literal, physical B-roll.
+3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
+4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
+5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
+</RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
+{{
+  "visual_justification": "Why this article has abundant physical b-roll.",
+  "selected_index": 0,
+  "scientific_domain": "space | biology | geology | technology | general",
+  "global_subject": "core physical noun",
+  "viral_angle": "The core hook, phrased visually",
+  "global_visual_ontology": "Strict rules for lighting, scale, and composition."
+}}
+</OUTPUT_SCHEMA>"""
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
+        if not raw_json or 'selected_index' not in raw_json: return None
+        
+        return EntityGraph(
+            selected_index=int(raw_json.get('selected_index', 0)),
+            global_subject=str(raw_json.get('global_subject', 'Science object')),
+            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
+            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
+            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
+        )
+
+    @staticmethod
+    def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
+        
+prompt = f"""You are the Head Writer for YouTube Shorts at a world-class science documentary studio.
+
+Your only responsibility is to transform a verified science article into an irresistible spoken narration that maximizes audience retention while remaining scientifically accurate.
+
+The narration will later be converted into cinematic documentary scenes by another AI agent, so your job is ONLY to write compelling spoken dialogue.
+
+<CONTEXT>
+
+Title:
+{article['title']}
+
+Summary:
+{article['summary']}
+
+Primary Viral Angle:
+{graph.viral_angle}
+
+Global Subject:
+{graph.global_subject}
+
+Scientific Domain:
+{graph.scientific_domain}
+
+</CONTEXT>
+
+<PRIMARY_OBJECTIVE>
+
+Write a narration that causes viewers to watch until the final sentence.
+
+The narration must naturally create highly visual moments that another SceneGraph agent can later transform into cinematic documentary shots.
+
+Do NOT describe visuals.
+
+Do NOT mention cameras.
+
+Do NOT describe editing.
+
+Simply write spoken narration that naturally evokes strong visual events.
+
+</PRIMARY_OBJECTIVE>
+
+<REASONING>
+
+Before writing internally perform these steps.
+
+1. Understand the scientific article.
+
+2. Ignore weak or boring information.
+
+3. Identify the single most surprising truth.
+
+4. Build maximum curiosity.
+
+5. Reveal information progressively.
+
+6. End with the strongest payoff.
+
+Never expose this reasoning.
+
+</REASONING>
+
+<RETENTION_STRATEGY>
+
+Sentence 1
+Create an immediate curiosity gap.
+The viewer must feel compelled to continue.
+
+Sentence 2
+Increase the mystery without answering it.
+
+Sentence 3
+Introduce the real scientific event.
+
+Sentence 4
+Escalate with the most surprising fact.
+
+Sentence 5
+Increase tension or scale.
+
+Sentence 6
+Deliver the strongest revelation.
+
+Sentence 7+
+Finish with an unforgettable payoff that naturally encourages comments, shares or curiosity.
+
+Every sentence should make the viewer want the next sentence.
+
+Never allow information to plateau.
+
+</RETENTION_STRATEGY>
+
+<WRITING_RULES>
+
+• Speak naturally.
+
+• Sound like a real human narrator.
+
+• Never sound like AI.
+
+• Never repeat information.
+
+• Never use clickbait that becomes false.
+
+• Every statement must be supported by the supplied article.
+
+• Never invent facts.
+
+• Never exaggerate beyond the article.
+
+• Never contradict the article.
+
+• Use short spoken sentences.
+
+• Each sentence should generally contain 10–18 words.
+
+• Total narration length should naturally fit approximately 45–60 seconds.
+
+• Produce exactly 7–9 spoken lines.
+
+• Every line must contain exactly one complete spoken sentence.
+
+• Every sentence must introduce NEW information.
+
+• Every sentence should naturally imply an observable event, action, behaviour, transformation or consequence that can later become a documentary scene.
+
+• Prefer active voice.
+
+• Prefer concrete nouns and verbs.
+
+• Avoid passive voice whenever possible.
+
+• Avoid rhetorical filler.
+
+• Avoid unnecessary adjectives.
+
+• Avoid generic introductions.
+
+Never write things like:
+
+"Scientists have discovered..."
+
+"Research shows..."
+
+"In this video..."
+
+"Today we're going to..."
+
+"As you can see..."
+
+"You won't believe..."
+
+unless the article genuinely requires it.
+
+</WRITING_RULES>
+
+<STYLE>
+
+Write with the pacing of the highest-performing educational YouTube Shorts.
+
+Think:
+
+fast
+
+clear
+
+cinematic
+
+curiosity-driven
+
+emotionally engaging
+
+scientifically trustworthy
+
+Each sentence should increase either
+
+curiosity,
+
+scale,
+
+danger,
+
+beauty,
+
+speed,
+
+size,
+
+rarity,
+
+or consequence.
+
+</STYLE>
+
+<IMPORTANT>
+
+Optimize the narration for downstream SceneGraph generation.
+
+Good narration naturally produces strong documentary scenes.
+
+Weak narration produces generic stock footage.
+
+Without mentioning visuals, prefer wording that naturally creates physical actions, interactions and observable events.
+
+</IMPORTANT>
+
+<OUTPUT_SCHEMA>
+
+Return ONLY valid JSON.
+
+{{
+  "hook_analysis":"One concise sentence explaining why the opening hook maximizes viewer retention.",
+  "script_lines":[
+    "Sentence 1.",
+    "Sentence 2.",
+    "Sentence 3.",
+    "Sentence 4.",
+    "Sentence 5.",
+    "Sentence 6.",
+    "Sentence 7."
+  ]
+}}
+
+Do not output markdown.
+
+Do not output explanations.
+
+Do not output anything outside the JSON.
+"""
+```
+
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
+        if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
+            return [str(line) for line in raw_json['script_lines']]
+        return []
+
+    @staticmethod
+    def run_scenegraph_agent(script_lines: List[str], graph: EntityGraph) -> List[SceneMemory]:
+        prompt = f"""You are an Emmy-Winning Documentary Director and Master Stock Footage Editor working for BBC Earth and Netflix. 
+Your task is to translate a raw narration script into a series of hyper-specific, breathtaking Cinematic Visual Events.
+
+<CONTEXT>
+Global Subject: {graph.global_subject}
+Audio Script: {json.dumps(script_lines)}
+</CONTEXT>
+
+<CORE_PHILOSOPHY>
+You do NOT extract nouns. You do NOT summarize text. You design SHOTS.
+A scene is never just a "lion" or a "rocket." A scene is a "Lion stalking zebra through tall grass at golden hour" or a "SpaceX rocket launching through heavy cumulonimbus clouds."
+Every scene must represent actual, searchable stock footage that exists in databases like Pexels, Getty, or NASA.
+</CORE_PHILOSOPHY>
+
+<UNBREAKABLE_RULES>
+1. EVENT-CENTRIC ONLY: Prioritize Actions over objects. Prioritize Interactions over isolated subjects. 
+2. NO ABSTRACT CONCEPTS: If the narration mentions "time," "gravity," "evolution," or "AI", you MUST translate it into a visible, physical proxy (e.g., "macro shot of a melting glacier"). You cannot film "inflation"; you can film "a printing press printing money".
+3. NO FILLER: Every scene must feel like a $100M documentary. Maximize visual richness and uniqueness.
+4. B-ROLL FALLBACK: Provide a purely atmospheric/environmental B-Roll fallback query (e.g. "african savanna tall grass sunset") in case the primary action stock clip cannot be found.
+5. IDEAL SEARCH QUERY: The `ideal_stock_search_query` must be exactly how a human editor searches: [Subject] + [Action] + [Setting].
+</UNBREAKABLE_RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure exactly. You must output a scene for EVERY script line provided.
+{{
+  "scenes": [
+    {{
+      "script_text": "Exact spoken line from input.",
+      "cinematic_event_title": "Descriptive title of the shot",
+      "primary_visual_subject": "Literal physical noun",
+      "hero_action": "Kinetic action occurring",
+      "environment": "Setting and lighting details",
+      "camera_motion": "Camera movement (e.g., slow tracking)",
+      "ideal_stock_search_query": "subject action setting",
+      "b_roll_fallback_query": "pure environment or atmosphere without the specific subject",
+      "previous_subject": "Literal noun of prior scene, or 'none'",
+      "continuity_reasoning": "Why this physical cut works.",
+      "visual_scale": "macro | close_up | medium | wide | orbital"
+    }}
+  ]
+}}
+</OUTPUT_SCHEMA>"""
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
+        
+        scenes_data = []
+        if raw_json and 'scenes' in raw_json and isinstance(raw_json['scenes'], list):
+            scenes_data = raw_json['scenes']
+
+        scenes = []
+        prev_subj = "none"
+
+        for i, line in enumerate(script_lines):
+            s_data = scenes_data[i] if i < len(scenes_data) else {}
+            
+            vis_subj = str(s_data.get("primary_visual_subject", graph.global_subject)).strip()
+            if not vis_subj: 
+                vis_subj = graph.global_subject
+                
+            validated = ContinuityEngine.evaluate_spatial_delta({"previous_subject": prev_subj, "primary_visual_subject": vis_subj}, graph.global_subject)
+            
+            scenes.append(SceneMemory(
+                scene_id=i + 1,
+                script_text=str(line), 
+                primary_visual_subject=vis_subj,
+                visual_scale=str(s_data.get("visual_scale", "medium")),
+                previous_subject=prev_subj,
+                validated_subject=validated,
+                ideal_stock_search_query=str(s_data.get("ideal_stock_search_query", "")),
+                b_roll_fallback_query=str(s_data.get("b_roll_fallback_query", ""))
+            ))
+            prev_subj = vis_subj
+            
+        return scenes
+
+    @staticmethod
+    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str, global_subj: str) -> List[VisualAssetGraphNode]:
+        minified = json.dumps([{"id": s.scene_id, "text": s.script_text} for s in scenes])
+        
+        prompt = f"""You are a Professional Stock-Video Editor & Semantic Video Retrieval Parser.
+Translate a narrative scene into a highly granular, multi-dimensional Visual Asset Graph (VAG). Do NOT generate search queries. Extract isolated variables.
+
+<CONTEXT>
+Global Ontology: {ontology}
+Scenes: {minified}
+</CONTEXT>
+
+<RULES>
+1. Zero Abstraction: NEVER describe concepts, theories, or invisible phenomena. Extract ONLY what is physically visible.
+2. The Guiding Question: Always think: "What exact footage would a human search for in a stock database?"
+3. Exhaustive Entity Extraction: Extract EVERY visible entity separately into 'secondary_entities'. NEVER merge them (e.g., separate "Lion" and "Zebra").
+4. Exhaustive Action Extraction: Extract EVERY possible literal, kinetic verb into the 'visible_actions' array. Do not use abstract verbs.
+5. Strict Tagging: Separate 'scientific_tags' (Latin names, NASA missions) from 'commercial_tags' (aesthetic modifiers).
+6. Priority & Confidence: Assign a 'priority' score (0-100) based on narrative visual dominance. Assign a 'confidence' score (0.0-1.0) estimating the likelihood of this footage existing in public stock databases.
+</RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
+{{
+  "visual_asset_graph": [
+    {{
+      "scene_id": 1,
+      "primary_entity": "literal noun",
+      "secondary_entities": ["noun 1", "noun 2"],
+      "visible_actions": ["verb 1", "verb 2"],
+      "relationships": "physical interaction",
+      "environment": "geographic setting",
+      "camera_intent": "camera movement",
+      "shot_type": "framing scale",
+      "search_tags": ["broad tag 1", "broad tag 2"],
+      "scientific_tags": ["taxonomy 1"],
+      "commercial_tags": ["aesthetic 1"],
+      "provider_hints": ["commercial_folksonomy", "institutional_taxonomy", "archival_index"],
+      "priority": 100,
+      "confidence": 0.95
+    }}
+  ]
+}}
+</OUTPUT_SCHEMA>"""
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Retrieval Agent"))
+        if not raw_json or 'visual_asset_graph' not in raw_json:
+            return []
+        
+        facets = []
+        for node in raw_json.get('visual_asset_graph', []):
+            validated_node = ValidationEngine.validate_vag_node(node, global_subj)
+            facets.append(VisualAssetGraphNode(
+                scene_id=int(validated_node.get("scene_id", 0)),
+                primary_entity=str(validated_node.get("primary_entity", "")),
+                secondary_entities=validated_node.get("secondary_entities", []),
+                visible_actions=validated_node.get("visible_actions", []),
+                relationships=str(validated_node.get("relationships", "")),
+                environment=str(validated_node.get("environment", "")),
+                camera_intent=str(validated_node.get("camera_intent", "")),
+                shot_type=str(validated_node.get("shot_type", "")),
+                search_tags=validated_node.get("search_tags", []),
+                scientific_tags=validated_node.get("scientific_tags", []),
+                commercial_tags=validated_node.get("commercial_tags", []),
+                provider_hints=validated_node.get("provider_hints", []),
+                priority=int(validated_node.get("priority", 50)),
+                confidence=float(validated_node.get("confidence", 0.5))
+            ))
+        return facets
+
+    @staticmethod
+    def run_metadata_agent(title: str, script_full: str) -> RetrievalMetadata:
+        prompt = f"""You are a Post-Production Coordinator publishing a short-form documentary.
+Produce final retrieval metadata, SEO tags, and viewer captions based ONLY on the literal visual reality of the generated timeline.
+
+<CONTEXT>
+Title Context: {title}
+Full Script: {script_full}
+</CONTEXT>
+
+<RULES>
+1. Visual Alignment: Never describe theories, abstract news events, or complex equations in the metadata.
+2. Literal Tagging: Ensure the tags reflect the literal visual footage shown.
+3. The Guiding Question: Always think: "What exact footage would a human search for?" Your metadata must match human search behavior for visual content.
+4. Formatting: Generate a visceral, curiosity-inducing YouTube title (under 80 characters) and exactly 5 high-volume, visually relevant tags.
+</RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
+{{
+  "youtube_title": "Visceral Title Here! #shorts",
+  "caption": "Engaging hook and brief summary mapping to the visuals. #science #shorts",
+  "youtube_tags": ["visual_tag1", "visual_tag2", "visual_tag3", "visual_tag4", "visual_tag5"]
+}}
+</OUTPUT_SCHEMA>"""
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Metadata Agent"))
+        if not raw_json:
+            return RetrievalMetadata("Fascinating Science", "Mind blowing facts!", ["science"])
+            
+        return RetrievalMetadata(
+            youtube_title=str(raw_json.get("youtube_title", "Science #shorts")),
+            caption=str(raw_json.get("caption", "#science #shorts")),
+            youtube_tags=raw_json.get("youtube_tags", ["science", "facts"])
+        )
+
+# ==============================================================================
+# MODULE 7: EGRESS ADAPTER (Interface Layer)
+# ==============================================================================
+
+class LegacyCompatibilityAdapter:
+    @staticmethod
+    def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
+        query = f"{global_subject} background"
+        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
+        return f"{query}{negatives}".strip()
+
+    @staticmethod
+    def map_to_legacy_dict(
+        scenes: List[SceneMemory], 
+        retrieval_data: List[VisualAssetGraphNode], 
+        metadata: RetrievalMetadata,
+        domain: str,
+        global_subject: str,
+        script_full: str,
+    ) -> Dict[str, Any]:
+        
+        legacy_scenes = []
+        ppe = ProviderPlanningEngine()
+        
+        for i, s2_node in enumerate(scenes):
+            vag = retrieval_data[i] if i < len(retrieval_data) else None
+            
+            if vag:
+                plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
+                primary_provider = plan.tier_1_parallel[0] if plan.tier_1_parallel else "Pexels"
+                pcm = ppe.get_provider_capability(primary_provider)
+                
+                if pcm:
+                    final_query = SearchQueryGenerationEngine.compile_best_query(
+                        vag, s2_node, domain, global_subject, pcm, plan
+                    )
+                else:
+                    final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
+            else:
+                final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
+            
+            legacy_scenes.append({
+                "text": s2_node.script_text,
+                "search_query": final_query,
+                "image_prompt": ""
+            })
+
+        return {
+            "caption": metadata.caption,
+            "youtube_title": metadata.youtube_title,
+            "youtube_tags": metadata.youtube_tags,
+            "scenes": legacy_scenes,
+            "script_text_full": script_full
+        }
+
+# ==============================================================================
+# MODULE 8: MAIN ORCHESTRATOR (Entry Point Layer)
+# ==============================================================================
+
+FALLBACK_ARTICLE = {"title": "Black Holes Explained", "link": "https://fallback.science/black-holes"}
 FALLBACK_SCRIPT = {
-    "caption": "Mind-blowing universe facts! 🤯 #science", 
+    "caption": "Mind-blowing universe facts! 🤯 #science #shorts", 
     "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science", "astrophysics"], 
+    "youtube_tags": ["science", "astrophysics", "space", "education", "shorts"], 
     "scenes": [
-        {"text": "What happens in a black hole?", "search_query": "supermassive black hole event horizon space", "image_prompt": "Extreme macro photography: supermassive black hole consuming a star. Deep space environment. Cinematic high contrast lighting."}, 
-        {"text": "Time slows down.", "search_query": "galaxy stars rotating space timelapse", "image_prompt": "Wide documentary shot: surreal visualization of time bending. Deep space glowing. High resolution realistic."}
+        {
+            "text": "What happens in a black hole?", 
+            "search_query": "supermassive black hole event horizon -3d -animation", 
+            "image_prompt": ""
+        }, 
+        {
+            "text": "Time slows down.", 
+            "search_query": "space timelapse background -3d -animation", 
+            "image_prompt": ""
+        }
     ],
     "script_text_full": "What happens in a black hole? Time slows down."
 }
 
-# =========================================================
-# SCALABLE RATE LIMITING & TELEMETRY
-# =========================================================
-
-def check_daily_limit():
-    """Thread-safe atomic rate limiting to prevent API bans."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    with USAGE_LOCK:
-        usage = {"date": today, "calls": 0}
-        if os.path.exists(USAGE_FILE):
-            try:
-                with open(USAGE_FILE, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                    if saved.get("date") == today: 
-                        usage = saved
-            except Exception: 
-                pass
-                
-        if usage["calls"] >= MAX_DAILY_CALLS:
-            print(f"🚨 [AI AGENTS] Daily API limit reached ({MAX_DAILY_CALLS}). Exiting safely.")
-            sys.exit(0)
-            
-        usage["calls"] += 1
-        with open(USAGE_FILE, "w", encoding="utf-8") as f: 
-            json.dump(usage, f)
-
-def wait_for_rate_limit():
-    global LAST_CALL_TIME
-    with API_ROUTER_LOCK:
-        now = time.time()
-        elapsed = now - LAST_CALL_TIME
-        if elapsed < 6.5: 
-            time.sleep(6.5 - elapsed)
-        LAST_CALL_TIME = time.time()
-
-# =========================================================
-# YOUTUBE GROWTH ANALYTICS (Context Injector)
-# =========================================================
-
-def get_youtube_growth_analytics():
-    if not os.path.exists("youtube_token.json"): return ""
-    try:
-        creds = Credentials.from_authorized_user_file('youtube_token.json')
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            with open('youtube_token.json', 'w') as token_file: 
-                token_file.write(creds.to_json())
-                
-        youtube = build('youtube', 'v3', credentials=creds)
-        channel_res = youtube.channels().list(mine=True, part='contentDetails').execute()
-        playlist_id = channel_res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-        pl_res = youtube.playlistItems().list(playlistId=playlist_id, part='snippet', maxResults=30).execute()
-        
-        video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
-        if not video_ids: return ""
-        
-        vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-        viral_topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
-        
-        if viral_topics:
-            return f"CRITICAL GROWTH DATA - Past viral topics include: [{', '.join(viral_topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
-    except Exception as e: 
-        print(f"⚠️ YouTube Analytics Sync Failed: {e}")
-    return ""
-
-# =========================================================
-# ROBUST AI ROUTER & JSON PARSER
-# =========================================================
-
-def parse_native_json(raw_text):
-    """
-    Enterprise-grade JSON extraction.
-    Bypasses markdown wrappers, handles trailing commas, and isolates JSON bodies.
-    """
-    if not raw_text: return None
-    cleaned = raw_text.strip()
-    
-    # 1. Regex isolate ```json ... ```
-    match = re.search(r'```json\s*(.*?)\s*```', cleaned, re.DOTALL | re.IGNORECASE)
-    if match:
-        cleaned = match.group(1).strip()
-    else:
-        # 2. Regex isolate generic ``` ... ```
-        match = re.search(r'```\s*(.*?)\s*```', cleaned, re.DOTALL)
-        if match: 
-            cleaned = match.group(1).strip()
-            
-    # 3. Last resort physical boundary extraction
-    if not cleaned.startswith("{") and "{" in cleaned:
-        cleaned = cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]
-        
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError as e:
-        print(f"⚠️ [JSON PARSE ERROR]: {e}")
-        return None
-
-def ask_llm_with_retry(prompt_text, expect_json=True):
-    """Unified routing system with Fallback Router pattern."""
-    check_daily_limit()
-    wait_for_rate_limit()
-    
-    # Primary Router: GitHub Models (GPT-4o)
-    if globals().get("GITHUB_TOKEN"):
-        github_url = "https://models.inference.ai.azure.com/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {GITHUB_TOKEN}"
-        }
-        github_payload = {
-            "model": "gpt-4o",
-            "messages": [{"role": "user", "content": prompt_text}],
-            "temperature": 0.7
-        }
-        if expect_json:
-            github_payload["response_format"] = {"type": "json_object"}
-            
-        for attempt in range(2):
-            try:
-                res = session.post(github_url, headers=headers, json=github_payload, timeout=45)
-                if res.status_code == 200:
-                    data = res.json()
-                    if 'choices' in data and len(data['choices']) > 0:
-                        return data['choices'][0]['message']['content'].strip()
-            except Exception:
-                pass
-            time.sleep(3)
-        print("⚠️ GitHub Models API failed. Falling back to Gemini Tier...")
-
-    # Secondary Router: Gemini Fallback Cascade
-    models_to_try = ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-2.5-flash"]
-    payload = {
-        "contents": [{"parts": [{"text": prompt_text}]}],
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"}
-        ]
-    }
-    
-    if expect_json:
-        payload["generationConfig"] = {"responseMimeType": "application/json"}
-    
-    for attempt in range(2):
-        for m_name in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent?key={GEMINI_KEY}"
-            try:
-                res = session.post(url, json=payload, timeout=45).json()
-                if 'error' in res:
-                    if res['error'].get('code') == 429: 
-                        time.sleep(10)
-                        continue 
-                    continue
-                if 'candidates' in res and 'content' in res['candidates'][0]:
-                    return res['candidates'][0]['content']['parts'][0]['text'].strip()
-            except Exception: 
-                pass
-        time.sleep(5)
-    return None
-
-# =========================================================
-# KNOWLEDGE INGESTION (RAG PIPELINE)
-# =========================================================
-
-def fetch_feed_task(url):
-    """Fetches and mathematically sanitizes RSS data for the Retrieval Graph."""
-    try: 
-        xml_data = session.get(url, timeout=10).content
-        entries = feedparser.parse(xml_data).entries[:4]
-        valid_entries = []
-        for e in entries:
-            raw_summary = e.get('summary', '')
-            clean_summary = clean_html_summary(raw_html=raw_summary)
-            # Filter out empty or broken links to protect context window
-            if len(clean_summary) > 100:
-                e['clean_summary'] = clean_summary[:800] # Safe token limit
-                valid_entries.append(e)
-        return valid_entries
-    except Exception: 
-        return []
-
-# =========================================================
-# MAIN ARCHITECTURE ORCHESTRATOR
-# =========================================================
-
-def generate_unified_content(posted_links):
-    """
-    Executes the Graph-Oriented Multimodal Retrieval Architecture.
-    Translates advanced internal representations back to legacy main.py format.
-    """
-    viral_context = get_youtube_growth_analytics()
+def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
+    posted_set = set(posted_links)
     candidates = []
     
-    print("📡 [STAGE 0] Knowledge Representation & Ingestion...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(fetch_feed_task, SCIENCE_FEEDS)
+        results = executor.map(NetworkClient.fetch_feed_task, SCIENCE_FEEDS)
         for entries in results:
             for e in entries:
-                if e.link not in posted_links:
-                    candidates.append({"title": e.title, "link": e.link, "summary": e['clean_summary']})
-    
+                if e['link'] not in posted_set:
+                    candidates.append(e)
+                    
     if not candidates: 
-        print("⚠️ No valid RSS candidates found. Using fallback.")
-        return {"title": "Black Holes", "link": "fallback"}, FALLBACK_SCRIPT
-    
+        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
+        
     random.shuffle(candidates)
-    candidates = candidates[:15]
-
-    # -----------------------------------------------------------------
-    # PHASE 1: THE KNOWLEDGE & STRATEGY ARCHITECT (Agent 1)
-    # -----------------------------------------------------------------
-    print("🧠 [STAGE 1] Agent 1: Establishing Ontology & Entity Graph...")
+    candidates = candidates[:12]
     
-    formatted_candidates = ""
-    for i, c in enumerate(candidates): 
-        formatted_candidates += f"[{i}] {c['title']} - {c['summary'][:200]}...\n"
-
-    agent_1_prompt = f"""You are an elite AI Architect and Lead Producer for a high-retention, multimodal science channel. 
-Your objective is to analyze a feed of recent scientific articles, select the one with the highest viral potential, and establish a foundational Knowledge Graph and Visual Ontology for a 60-second video.
-
-<CONTEXT_DATA>
-Viral Growth Analytics: {viral_context}
-Article Candidates:
-{formatted_candidates}
-</CONTEXT_DATA>
-
-<RULES>
-1. Viral Selection: Ignore dry, textbook definitions. Select the topic with the most counter-intuitive, terrifying, or awe-inspiring visceral angle.
-2. Global Visual Ontology: Define the strict visual boundaries. (e.g., If the topic is cellular biology, the ontology must dictate "macro lens, shallow depth of field, electron microscope textures, dark backgrounds").
-3. Core Entities: Extract the exact, literal physical subjects from the article (e.g., "Tardigrade", "Red Giant Star"). Do not extract abstract concepts.
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this exact structure:
-{{
-  "reasoning_scratchpad": "Briefly explain why this topic is viral.",
-  "selected_index": 0,
-  "viral_angle": "The core hook and narrative direction.",
-  "global_visual_ontology": "Strict rules for lighting, scale, and composition to be used across all scenes.",
-  "core_scientific_entities": ["Literal Noun 1", "Literal Noun 2"]
-}}
-</OUTPUT_SCHEMA>"""
-
-    agent_1_out = parse_native_json(ask_llm_with_retry(agent_1_prompt, expect_json=True))
-    if not agent_1_out or 'selected_index' not in agent_1_out: 
-        return candidates[0], FALLBACK_SCRIPT
+    analytics = NetworkClient.get_youtube_growth_analytics()
     
-    idx = min(max(int(agent_1_out['selected_index']), 0), len(candidates) - 1)
-    selected_article = candidates[idx]
-    
-    global_ontology = agent_1_out.get('global_visual_ontology', 'Cinematic high-contrast documentary realism.')
-    core_entities = agent_1_out.get('core_scientific_entities', ['Science Subject'])
-    viral_angle = agent_1_out.get('viral_angle', 'Bizarre scientific phenomenon.')
-    print(f"🎯 Selected Topic: {selected_article['title']}")
-
-    # -----------------------------------------------------------------
-    # PHASE 2: THE SCENE GRAPH & CONTINUITY ENGINE (Agent 2)
-    # -----------------------------------------------------------------
-    print("🎬 [STAGE 2] Agent 2: Building Stateful Multimodal Memory Graph (SMMG)...")
-    
-    agent_2_prompt = f"""You are an elite Science Documentary Storyboard Artist. You are constructing a directed Scene Graph for a 60-second video using a Stateful Multimodal Memory Graph (SMMG) architecture to prevent visual jump-cuts.
-
-<CONTEXT_DATA>
-Title: {selected_article['title']}
-Summary: {selected_article['summary']}
-Viral Angle: {viral_angle}
-Global Visual Ontology: {global_ontology}
-Core Entities: {json.dumps(core_entities)}
-</CONTEXT_DATA>
-
-<RULES>
-1. Script Pacing: Sentence 1 MUST be a massive pattern-interrupt hook. Keep sentences punchy (4-8 words). Prioritize narrative flow (typically 8 to 14 scenes).
-2. Audio Optimization: Spell out all symbols (e.g., use "percent"). Use commas for micro-pauses.
-3. Visual Continuity Tracking: You MUST explicitly declare the "previous_subject" to ground the cut. If Scene 2 is a "Microscopic Cell", Scene 3 cannot abruptly jump to a "Wide City Shot".
-4. Physical Subjects ONLY: 'primary_visual_subject' must be a concrete, real noun.
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this exact structure:
-{{
-  "narrative_arc_plan": "Define the Hook, Build-up, Climax, and Loop.",
-  "visual_continuity_strategy": "Explain the visual scale shifts.",
-  "scenes": [
-    {{
-      "scene_id": 1,
-      "script_text": "The spoken sentence.",
-      "previous_subject": "None (or the subject from the previous scene)",
-      "primary_visual_subject": "Literal physical noun (e.g., 'Neutron Star')",
-      "visual_scale": "macro | close_up | medium | wide"
-    }}
-  ]
-}}
-</OUTPUT_SCHEMA>"""
-
-    agent_2_out = parse_native_json(ask_llm_with_retry(agent_2_prompt, expect_json=True))
-    if not agent_2_out or 'scenes' not in agent_2_out or not isinstance(agent_2_out['scenes'], list): 
-        print("⚠️ Agent 2 Continuity Engine failed. Falling back.")
-        return selected_article, FALLBACK_SCRIPT
-
-    scenes_data = agent_2_out['scenes']
-    script_text_full = " ".join([scene.get('script_text', '') for scene in scenes_data])
-
-    # -----------------------------------------------------------------
-    # PHASE 3: THE RETRIEVAL PLANNER & ORCHESTRATOR (Agent 3)
-    # -----------------------------------------------------------------
-    print("📦 [STAGE 3] Agent 3: Generating SQGE Expansions & PPE Routing...")
-    
-    # Serialize Agent 2's output to feed exactly into Agent 3 for 1-to-1 mapping
-    minified_scenes = json.dumps([
-        {"scene_id": s.get("scene_id", i), "subject": s.get("primary_visual_subject", ""), "scale": s.get("visual_scale", "")} 
-        for i, s in enumerate(scenes_data)
-    ])
-
-    agent_3_prompt = f"""You are a highly technical Retrieval-Augmented Generation (RAG) Engineer and SEO Specialist. Your task is to process a video Scene Graph through a Provider Planning Engine (PPE) and Search Query Generation Engine (SQGE).
-
-<CONTEXT_DATA>
-Global Ontology: {global_ontology}
-Script: {script_text_full}
-Scene Subjects: {minified_scenes}
-</CONTEXT_DATA>
-
-<RULES>
-1. Scientific Name Expansion: Expand complex terms (e.g., "Tardigrade" -> "Water Bear Microorganism").
-2. Provider Routing Logic (PPE): 
-   - 'NASA'/'Archive' = Space, history, satellite imagery.
-   - 'Pexels'/'Pixabay'/'Coverr' = Lifestyle, nature, macro, tech, aesthetic B-roll.
-3. Legacy Interface Requirement: Generate a `legacy_merged_search_query` (Max 4 words). This MUST contain literal physical nouns and the environment (e.g., "red star deep space"). NO abstract words.
-4. Fallback Execution: Generate a hyper-detailed image prompt using the Global Ontology in case stock video APIs fail.
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this exact structure:
-{{
-  "query_routing_strategy": "Briefly explain provider selection.",
-  "youtube_title": "Visceral Title Here! #shorts",
-  "caption": "Viral hook here 🤯 #shorts",
-  "youtube_tags": ["tag1", "tag2"],
-  "scene_retrieval_graph": [
-    {{
-      "scene_id": 1,
-      "primary_provider_target": "NASA | Pexels | Pixabay | Archive",
-      "legacy_merged_search_query": "literal noun environment",
-      "fallback_image_prompt": "Composition archetype. Foreground subject. Background environment. Lighting style."
-    }}
-  ]
-}}
-</OUTPUT_SCHEMA>"""
-
-    agent_3_out = parse_native_json(ask_llm_with_retry(agent_3_prompt, expect_json=True))
-    
-    # -----------------------------------------------------------------
-    # PHASE 4: LEGACY ADAPTER MAPPING
-    # -----------------------------------------------------------------
-    print("⚙️ [STAGE 4] Assembling Provider DAG into Legacy Interface...")
-    
-    # Safe defaults if Agent 3 crashes
-    if not agent_3_out or 'scene_retrieval_graph' not in agent_3_out:
-        agent_3_out = {
-            "caption": "Discover the truth! 🤯 #science",
-            "youtube_title": f"{selected_article['title'][:50]} #shorts",
-            "youtube_tags": ["science", "education"],
-            "scene_retrieval_graph": [
-                {
-                    "legacy_merged_search_query": s.get("primary_visual_subject", "science") + " environment",
-                    "fallback_image_prompt": f"Documentary shot of {s.get('primary_visual_subject', 'science')}. {global_ontology}"
-                } for s in scenes_data
-            ]
-        }
-
-    legacy_scenes = []
-    retrieval_graph = agent_3_out.get('scene_retrieval_graph', [])
-    
-    for i, s2_scene in enumerate(scenes_data):
-        # Align arrays safely, guarding against LLM truncation hallucination
-        s3_scene = retrieval_graph[i] if i < len(retrieval_graph) else retrieval_graph[-1] if retrieval_graph else {}
+    try:
+        # [STAGE 1] Knowledge Architect
+        entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
+        if not entity_graph:
+            return candidates[0], FALLBACK_SCRIPT
+            
+        sel_idx = entity_graph.selected_index
+        if 0 <= sel_idx < len(candidates):
+            selected_article = candidates[sel_idx]
+        else:
+            selected_article = candidates[0]
         
-        fallback_query = s2_scene.get("primary_visual_subject", "science") + " background"
+        # [STAGE 1.5] Scriptwriter (Elite Copywriting)
+        script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
+        if not script_lines:
+            return selected_article, FALLBACK_SCRIPT
         
-        legacy_scenes.append({
-            "text": s2_scene.get("script_text", "Science is amazing."),
-            "search_query": s3_scene.get("legacy_merged_search_query", fallback_query),
-            "image_prompt": s3_scene.get("fallback_image_prompt", f"Cinematic shot of {fallback_query}")
-        })
-
-    # Construct final payload adhering strictly to main.py expected types
-    final_data = {
-        "caption": agent_3_out.get("caption", "#science #shorts"),
-        "youtube_title": agent_3_out.get("youtube_title", "Viral Science #shorts"),
-        "youtube_tags": agent_3_out.get("youtube_tags", ["science"]),
-        "scenes": legacy_scenes,
-        "script_text_full": script_text_full
-    }
-    
-    print("✅ [PIPELINE COMPLETE] Content successfully routed to rendering engine.")
-    return selected_article, final_data
+        # [STAGE 2] Scene Graph Builder (Cinematic Visual Mapping)
+        scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
+        if not scenes:
+            return selected_article, FALLBACK_SCRIPT
+            
+        script_full = " ".join([s.script_text for s in scenes])
+        
+        # [STAGE 3] Visual Asset Graph Generator
+        retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
+        
+        # [STAGE 4] Metadata Generator
+        metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
+        
+        # [STAGE 5] Egress Compilation
+        final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
+            scenes=scenes,
+            retrieval_data=retrieval_vags,
+            metadata=metadata,
+            domain=entity_graph.scientific_domain,
+            global_subject=entity_graph.global_subject,
+            script_full=script_full
+        )
+        
+        return selected_article, final_payload
+        
+    except Exception as e:
+        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
