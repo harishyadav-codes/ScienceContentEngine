@@ -41,13 +41,12 @@ except ImportError:
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    # UPDATED: Extracted perfectly from main.py
-    SCIENCE_FEEDS =[
-        "https://www.quantamagazine.org/feed/",
-        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-        "https://phys.org/rss-feed/",
-        "https://bigthink.com/feed/",
-        "https://www.sciencealert.com/feed"
+    SCIENCE_FEEDS = [
+        "http://export.arxiv.org/rss/astro-ph", 
+        "https://www.sciencedaily.com/rss/space_time.xml",
+        "https://www.sciencedaily.com/rss/matter_energy.xml",
+        "https://www.sciencedaily.com/rss/plants_animals.xml",
+        "https://www.sciencedaily.com/rss/earth_climate.xml"
     ]
 
 # Initialize modern GenAI client
@@ -621,15 +620,26 @@ class SearchQueryGenerationEngine:
         add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
         add_candidate("science background", 0.10, [], "Safety Net")
 
-        # UPDATED: Feature integration for low quality / 4K fallback as requested
+        # =========================================================
+        # LOW QUALITY / RESOLUTION FALLBACK INJECTION
+        # =========================================================
+        # Strips ultra-restrictive resolution tags to prevent 0-result API cascades
         low_quality_candidates = []
         for c in candidates:
-            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd"]):
-                lq_q = re.sub(r'\b(4k|8k|hd|uhd)\b', '', c["query"], flags=re.IGNORECASE)
-                lq_q = " ".join(lq_q.split())
-                if lq_q:
-                    low_quality_candidates.append({"query": lq_q, "score": c["score"] - 0.05, "intent": c["intent"] + " (LQ Fallback)"})
+            if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd", "high resolution"]):
+                # Regex out the high-res constraints
+                lq_q = re.sub(r'\b(4k|8k|hd|uhd|high resolution)\b', '', c["query"], flags=re.IGNORECASE)
+                lq_q = " ".join(lq_q.split()) # Clean orphaned spaces
+                
+                if lq_q and lq_q != c["query"]:
+                    # Append as a slightly lower priority fallback
+                    low_quality_candidates.append({
+                        "query": lq_q, 
+                        "score": c["score"] - 0.05, 
+                        "intent": c["intent"] + " (LQ Fallback)"
+                    })
         candidates.extend(low_quality_candidates)
+        # =========================================================
 
         # Semantic Deduplication via Set Hashing
         seen_sets = set()
@@ -723,195 +733,185 @@ Respond ONLY in valid JSON matching this structure:
 
     @staticmethod
     def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        # UPDATED: Using exact script prompt extracted from main.py as requested.
         prompt = f"""
-        Article Title:
-        {article['title']}
-        
-        Article Summary:
-        {article['summary']}
-        
-        Global Subject:
-        {graph.global_subject}
-        
-        Viral Angle:
-        {graph.viral_angle}
-        
-        You are an award-winning documentary writer, science storyteller and cinematic sequence planner.
-        
-        Your task is NOT to write eight independent facts.
-        
-        Your task is to write ONE continuous visual story.
-        
-        Rules
-        
-        - Produce approximately 30 seconds of narration (75–90 spoken words).
-        - Produce EXACTLY 8 scenes.
-        - Every scene contains exactly ONE sentence.
-        - Every scene MUST continue naturally from the previous scene.
-        - Every scene MUST make the viewer want to watch the next one.
-        - Every scene MUST have a clear visual that can be filmed.
-        - The narration must feel like one documentary sequence, never a list of facts.
-        - Maintain ONE central storyline from Scene 1 until Scene 8.
-        - Do not introduce unrelated locations, subjects or ideas unless required by the story.
-        - Every sentence must logically answer or expand the previous sentence.
-        - Each scene should increase curiosity, tension or understanding.
-        - Build toward one satisfying final reveal.
-        - Never reset the topic midway.
-        - Never jump to another scientific fact.
-        - Never write isolated educational statements.
-        - Never summarize.
-        - Never repeat information.
-        - Never repeat sentence structure.
-        - Never use:
-          - "Scientists say"
-          - "Researchers found"
-          - "According to studies"
-          - "Interestingly"
-          - "In fact"
-        - Use conversational English.
-        - Keep every sentence between 8 and 12 words.
-        
-        Visual continuity rules
-        
-        - Think like a documentary editor.
-        - Every scene should visually connect with the previous scene.
-        - Prefer camera progression over topic progression.
-        - Move from:
-          Wide Scene
-          →
-          Medium Scene
-          →
-          Close Detail
-          →
-          Evidence
-          →
-          Reveal
-        
-        Keyword rules
-        
-        - "kw" is ONLY the dominant visible subject of that scene.
-        - Keep keywords concrete and searchable.
-        - Use nouns only.
-        - Do not use concepts.
-        - Do not use adjectives.
-        - Do not use emotions.
-        - Do not use scientific theories.
-        - Keep keywords consistent with the story progression.
-        
-        Bad example
-        
-        Scene 1
-        Radio telescope
-        
-        Scene 2
-        Scientists
-        
-        Scene 3
-        Galaxy
-        
-        Scene 4
-        Moon
-        
-        Scene 5
-        Sand
-        
-        Good example
-        
-        Scene 1
-        Radio telescope
-        
-        Scene 2
-        Control room
-        
-        Scene 3
-        Signal monitor
-        
-        Scene 4
-        Radio signal
-        
-        Scene 5
-        Galaxy
-        
-        Scene 6
-        Star system
-        
-        Scene 7
-        Exoplanet
-        
-        Scene 8
-        Earth
-        
-        Before returning the response, verify:
-        
-        - The story can be read from Scene 1 to Scene 8 without any topic jump.
-        - Every scene depends on the previous one.
-        - Removing any scene breaks the story.
-        - The viewer should never feel the narration restarted.
-        - Every keyword represents the primary visible object in its scene.
-        
-        Return ONLY valid JSON.
-        
-        {{
-          "scenes": [
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }},
-            {{
-              "text": "...",
-              "kw": "..."
-            }}
-          ]
-        }}
-        """
+Article Title:
+{article['title']}
+
+Article Summary:
+{article['summary']}
+
+Global Subject:
+{graph.global_subject}
+
+Viral Angle:
+{graph.viral_angle}
+
+You are an award-winning documentary writer, science storyteller and cinematic sequence planner.
+
+Your task is NOT to write eight independent facts.
+
+Your task is to write ONE continuous visual story.
+
+Rules
+
+- Produce approximately 30 seconds of narration (75–90 spoken words).
+- Produce EXACTLY 8 scenes.
+- Every scene contains exactly ONE sentence.
+- Every scene MUST continue naturally from the previous scene.
+- Every scene MUST make the viewer want to watch the next one.
+- Every scene MUST have a clear visual that can be filmed.
+- The narration must feel like one documentary sequence, never a list of facts.
+- Maintain ONE central storyline from Scene 1 until Scene 8.
+- Do not introduce unrelated locations, subjects or ideas unless required by the story.
+- Every sentence must logically answer or expand the previous sentence.
+- Each scene should increase curiosity, tension or understanding.
+- Build toward one satisfying final reveal.
+- Never reset the topic midway.
+- Never jump to another scientific fact.
+- Never write isolated educational statements.
+- Never summarize.
+- Never repeat information.
+- Never repeat sentence structure.
+- Never use:
+  - "Scientists say"
+  - "Researchers found"
+  - "According to studies"
+  - "Interestingly"
+  - "In fact"
+- Use conversational English.
+- Keep every sentence between 8 and 12 words.
+
+Visual continuity rules
+
+- Think like a documentary editor.
+- Every scene should visually connect with the previous scene.
+- Prefer camera progression over topic progression.
+- Move from:
+  Wide Scene
+  →
+  Medium Scene
+  →
+  Close Detail
+  →
+  Evidence
+  →
+  Reveal
+
+Keyword rules
+
+- "kw" is ONLY the dominant visible subject of that scene.
+- Keep keywords concrete and searchable.
+- Use nouns only.
+- Do not use concepts.
+- Do not use adjectives.
+- Do not use emotions.
+- Do not use scientific theories.
+- Keep keywords consistent with the story progression.
+
+Bad example
+
+Scene 1
+Radio telescope
+
+Scene 2
+Scientists
+
+Scene 3
+Galaxy
+
+Scene 4
+Moon
+
+Scene 5
+Sand
+
+Good example
+
+Scene 1
+Radio telescope
+
+Scene 2
+Control room
+
+Scene 3
+Signal monitor
+
+Scene 4
+Radio signal
+
+Scene 5
+Galaxy
+
+Scene 6
+Star system
+
+Scene 7
+Exoplanet
+
+Scene 8
+Earth
+
+Before returning the response, verify:
+
+- The story can be read from Scene 1 to Scene 8 without any topic jump.
+- Every scene depends on the previous one.
+- Removing any scene breaks the story.
+- The viewer should never feel the narration restarted.
+- Every keyword represents the primary visible object in its scene.
+
+Return ONLY valid JSON.
+
+{{
+  "scenes": [
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }},
+    {{
+      "text": "...",
+      "kw": "..."
+    }}
+  ]
+}}
+"""
+
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
             return []
             
         scenes = []
-        for i, s in enumerate(raw_json['scenes']):
-            # Adapt the main.py schema ('kw' and 'text') cleanly to domain models
-            text_val = str(s.get("text", s.get("script_text", "Furthermore.")))
-            kw_val = str(s.get("kw", s.get("primary_visual_subject", "science object")))
-            
-            # Formulate spatial continuity logic from original main.py payload
-            prev_kw = str(raw_json['scenes'][i-1].get("kw", "none")) if i > 0 else "none"
-            
-            s["previous_subject"] = prev_kw
-            s["primary_visual_subject"] = kw_val
-            
+        for s in raw_json['scenes']:
             validated = ContinuityEngine.evaluate_spatial_delta(s, graph.global_subject)
             scenes.append(SceneMemory(
-                scene_id=i + 1,
-                script_text=text_val,
-                primary_visual_subject=kw_val,
-                visual_scale="medium",
-                previous_subject=prev_kw,
+                scene_id=int(s.get("scene_id", 0)),
+                script_text=str(s.get("script_text", "Furthermore.")),
+                primary_visual_subject=str(s.get("primary_visual_subject", "science object")),
+                visual_scale=str(s.get("visual_scale", "medium")),
+                previous_subject=str(s.get("previous_subject", "none")),
                 validated_subject=validated
             ))
         return scenes
