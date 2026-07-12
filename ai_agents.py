@@ -928,7 +928,6 @@ Respond ONLY in valid JSON matching this structure:
         
         Do not output anything outside the JSON.
         """
-        ```
 
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
