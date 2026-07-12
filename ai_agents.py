@@ -725,29 +725,54 @@ Respond ONLY in valid JSON matching this structure:
     def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
         # UPDATED: Using exact script prompt extracted from main.py as requested.
         prompt = f"""
-        Article: '{article['title']}' | Info: '{article['summary']}'
-        Task: Create a fast-paced 60s viral script (~140 words).
-        Rules: 
-        1. Start with a hook: 'Have you ever wondered...' or 'What if I told you...'
-        2. Break the script into EXACTLY 8 RAPID SCENES. Do not skip any.
-        3. 'kw' must be a simple physical noun (e.g., 'galaxy', 'scientist', 'laser').
-        Return ONLY JSON:
-        {{
-          "header": "3-word title",
-          "scenes":[
-            {{"text": "Hook sentence.", "kw": "literal noun"}},
-            {{"text": "Fast detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "More detail.", "kw": "literal noun"}},
-            {{"text": "Conclusion.", "kw": "literal noun"}}
-          ],
-          "caption": "Viral caption #shorts #science"
-        }}
+        Article Title:
+        {article['title']}
+        
+        Article Summary:
+        {article['summary']}
+        
+        You are an elite short-form science storyteller creating a viral documentary script for YouTube Shorts, Instagram Reels and TikTok.
+        
+        Your objective is maximum viewer retention, curiosity and visual storytelling.
+        
+        Rules:
+        
+        - Produce a narration lasting approximately 30 seconds (about 75–90 spoken words).
+        - Create EXACTLY 8 scenes.
+        - Every scene must contain exactly one short narration sentence.
+        - The first scene must immediately create curiosity without using repetitive openings such as:
+          - "Have you ever wondered..."
+          - "What if I told you..."
+        - Start directly with the most surprising visual fact.
+        - Every sentence must naturally lead into the next one to create continuous curiosity.
+        - Every sentence must describe something that can be physically shown on screen.
+        - Avoid abstract explanations unless they are tied to visible objects or events.
+        - Never repeat information.
+        - Never repeat the same wording or sentence structure.
+        - Avoid introductions, conclusions, greetings or summaries.
+        - Avoid phrases such as:
+          - Scientists say...
+          - Researchers found...
+          - According to studies...
+          unless absolutely necessary for accuracy.
+        - Use simple conversational English suitable for a global audience.
+        - Keep each sentence between 8 and 12 words.
+        - Every scene must focus on one dominant visible subject.
+        - The keyword ("kw") must be the primary visible object, animal, person, machine, place or natural phenomenon shown in that scene.
+        - Choose keywords that are highly searchable in stock footage databases.
+        - Do not generate keywords describing emotions, concepts or adjectives.
+        
+        Return ONLY valid JSON.
+        
+        {
+          "scenes": [
+            {
+              "text": "...",
+              "kw": "..."
+            }
+          ]
+        }
         """
-
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
         if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
             return []
