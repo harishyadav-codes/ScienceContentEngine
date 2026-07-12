@@ -2,14 +2,21 @@
 # PRO CONTENT CREATOR ENGINE
 # ELITE ENTERPRISE V77.0 (INDESTRUCTIBLE XFADE BUILD)
 # AUDIT-HARDENED BUILD
-# Fixes Applied: 
-#   - Dynamic Physical Offsets (Eradicates Error 234 EOF crashes)
-#   - 'settb' Filtergraph Standardization for frame injection
-#   - Explicit Future Mapping for all API Diagnostics
-#   - Robust LLM Markdown-JSON defense
 # ===========================
 
 import os
+import warnings
+
+# =========================================================
+# ENVIRONMENT VARIABLES FOR SILENCING NOISY LOGS
+# =========================================================
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+warnings.filterwarnings("ignore")
+
 import re
 import gc
 import sys
@@ -51,15 +58,45 @@ except ImportError:
     _SSL_VERIFY = True
 
 # =========================================================
-# STRUCTURED TELEMETRY
+# STRUCTURED TELEMETRY & CLEAN LOGGING
 # =========================================================
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | [PID:%(process)d] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
-)
+# Suppress 3rd party loggers completely
+for noisy_logger in ['urllib3', 'requests', 'httpx', 'moviepy', 'imageio', 'PIL', 'matplotlib', 'asyncio', 'instagrapi', 'googleapiclient', 'sentence_transformers', 'filelock', 'fsspec']:
+    logging.getLogger(noisy_logger).setLevel(logging.CRITICAL)
+
+# Remove default root handlers
+for handler in logging.root.handlers[:]:
+    logging.root.removeHandler(handler)
+
+class CleanFormatter(logging.Formatter):
+    def format(self, record):
+        return f"{record.getMessage()}"
+
 logger = logging.getLogger("V77_ENGINE")
+logger.setLevel(logging.INFO)
+console_handler = logging.StreamHandler(sys.stdout)
+console_handler.setFormatter(CleanFormatter())
+logger.addHandler(console_handler)
+logger.propagate = False
+
+def format_error_log(e, module_name, function_name, scene=None, article=None, provider=None, query=None):
+    logger.error("--------------------------------------------------")
+    logger.error(f"[ERROR] Exception in {module_name}.{function_name}")
+    if scene is not None:
+        logger.error(f"Scene       : {scene}")
+    if article is not None:
+        logger.error(f"Article     : {article}")
+    if provider is not None:
+        logger.error(f"Provider    : {provider}")
+    if query is not None:
+        logger.error(f"Search Query: {query}")
+    logger.error(f"Type        : {type(e).__name__}")
+    logger.error(f"Message     : {str(e)}")
+    logger.error("Stack Trace :")
+    for line in traceback.format_exc().splitlines():
+        logger.error(f"  {line}")
+    logger.error("--------------------------------------------------")
 
 # =========================================================
 # OPTIONAL ML IMPORTS
@@ -70,10 +107,12 @@ SEMANTIC_FALLBACK = None
 
 try:
     from sentence_transformers import SentenceTransformer, util
-    logger.info("Loading semantic transformer model...")
+    logger.info("[INFO] Loading semantic transformer model...")
+    start_load = time.time()
     SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    logger.info(f"[SUCCESS] Semantic model loaded in {time.time() - start_load:.2f}s")
 except Exception as e:
-    logger.warning(f"Semantic model unavailable: {e}")
+    logger.warning(f"[WARNING] Semantic model unavailable: {e}")
     import difflib
     SEMANTIC_FALLBACK = difflib.SequenceMatcher
 
@@ -148,7 +187,7 @@ def get_memory_mb():
 
 def log_memory_delta(stage_name, before_mb):
     after_mb = get_memory_mb()
-    logger.info(f"[MEMORY] {stage_name} | Delta={round(after_mb - before_mb, 2)}MB")
+    logger.debug(f"[DEBUG] [MEMORY] {stage_name} | Delta={round(after_mb - before_mb, 2)}MB")
 
 def register_temp_file(path):
     if not path: return path
@@ -199,7 +238,7 @@ def validate_media_integrity(path):
     ensure_file_exists(path)
     try:
         cmd = [
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "ffprobe", "-hide_banner", "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=codec_name,width,height,duration",
             "-of", "json", path
         ]
@@ -216,12 +255,12 @@ def validate_media_integrity(path):
 def get_exact_video_duration(path):
     ensure_file_exists(path)
     try:
-        cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
+        cmd = ["ffprobe", "-hide_banner", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
         return float(json.loads(res.stdout)["streams"][0]["duration"])
     except Exception:
         try:
-            cmd2 = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
+            cmd2 = ["ffprobe", "-hide_banner", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
             return float(subprocess.run(cmd2, stdout=subprocess.PIPE, text=True, timeout=10).stdout.strip())
         except Exception:
             return 0.0
@@ -255,7 +294,8 @@ def execute_ffmpeg(command, timeout=FFMPEG_TIMEOUT, validate_output=None, stage_
                 line = stderr_queue.get(timeout=0.2)
                 line_counter += 1
                 if not (line.startswith("frame=") or line.startswith("size=")) or line_counter % 100 == 0:
-                    if any(p in line.lower() for p in critical): logger.warning(line.strip())
+                    if any(p in line.lower() for p in critical): 
+                        logger.debug(f"[DEBUG] [FFMPEG] {line.strip()}")
             except queue.Empty: pass
             if time.time() - start_time > timeout:
                 terminate_process_tree(process.pid)
@@ -279,8 +319,8 @@ def calculate_semantic_similarity(script_text, media_tags):
     if not script_text or not media_tags: return 0.0
     try:
         if SEMANTIC_MODEL:
-            emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True)
-            emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True)
+            emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True, show_progress_bar=False)
+            emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True, show_progress_bar=False)
             score = util.cos_sim(emb1, emb2).item()
             del emb1, emb2
             return float(score)
@@ -333,7 +373,8 @@ class PexelsProvider(BaseProvider):
                             height=best.get("height", 0),
                             provider="Pexels"
                         ))
-        except Exception as e: logger.debug(f"Pexels err: {e}")
+        except Exception as e: 
+            logger.error(f"[ERROR] Pexels API Error: {type(e).__name__} - {str(e)}")
         return results
 
 class PixabayProvider(BaseProvider):
@@ -354,7 +395,8 @@ class PixabayProvider(BaseProvider):
                             height=large.get("height", 0),
                             provider="Pixabay"
                         ))
-        except Exception as e: logger.debug(f"Pixabay err: {e}")
+        except Exception as e: 
+            logger.error(f"[ERROR] Pixabay API Error: {type(e).__name__} - {str(e)}")
         return results
 
 class CoverrProvider(BaseProvider):
@@ -374,7 +416,8 @@ class CoverrProvider(BaseProvider):
                             width=1920, height=1080,
                             provider="Coverr"
                         ))
-        except Exception as e: logger.debug(f"Coverr err: {e}")
+        except Exception as e: 
+            logger.error(f"[ERROR] Coverr API Error: {type(e).__name__} - {str(e)}")
         return results
 
 class NasaProvider(BaseProvider):
@@ -397,22 +440,20 @@ class NasaProvider(BaseProvider):
                                 width=1920, height=1080,
                                 provider="NASA"
                             ))
-        except Exception as e: logger.debug(f"NASA err: {e}")
+        except Exception as e: 
+            logger.error(f"[ERROR] NASA API Error: {type(e).__name__} - {str(e)}")
         return results
 
 class NoaaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        logger.debug("[NOAA] Stubbed - Requires deep GIS metadata parsing")
         return []
 
 class UsgsProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        logger.debug("[USGS] Stubbed - Requires deep GIS metadata parsing")
         return []
 
 class EsaProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
-        logger.debug("[ESA] Stubbed - ESA API endpoints currently deprecated")
         return []
 
 class InternetArchiveProvider(BaseProvider):
@@ -433,7 +474,8 @@ class InternetArchiveProvider(BaseProvider):
                             width=1280, height=720, 
                             provider="Archive"
                         ))
-        except Exception as e: logger.debug(f"Archive err: {e}")
+        except Exception as e: 
+            logger.error(f"[ERROR] Archive API Error: {type(e).__name__} - {str(e)}")
         return results
 
 class MediaAssetManager:
@@ -474,11 +516,9 @@ class MediaAssetManager:
                 try: 
                     res = future.result()
                     if res:
-                        # V77 EXPLICIT LOGGING: Proves API is alive and catching clips
-                        logger.info(f"[PROVIDER YIELD] ✅ {provider_name} successfully found {len(res)} clips for '{q}'.")
                         all_results.extend(res)
                 except Exception as e: 
-                    logger.warning(f"[PROVIDER ERROR] ❌ {provider_name} encountered an error: {e}")
+                    logger.error(f"[ERROR] {provider_name} search failed | Exception: {type(e).__name__} | {e}")
                 
         return all_results
 
@@ -505,7 +545,7 @@ class MediaAssetManager:
         return ranked
 
     def get_best_video(self, scene_text: str, search_query: str) -> Optional[str]:
-        logger.info(f"AssetManager parallel search across 8 providers for: {search_query}")
+        start_time = time.time()
         raw_assets = self.fetch_all(search_query)
         ranked = self.score_and_sort(raw_assets, scene_text)
         
@@ -514,8 +554,11 @@ class MediaAssetManager:
                 if asset.score >= globals().get("MIN_SEMANTIC_SCORE", 0.15):
                     if asset.url not in USED_MEDIA_URLS:
                         USED_MEDIA_URLS.add(asset.url)
-                        logger.info(f"Asset selected: {asset.provider} (Score: {asset.score:.2f})")
+                        dur = time.time() - start_time
+                        logger.info(f"[SUCCESS] Match found | Provider: {asset.provider} | Score: {asset.score:.2f} | Time: {dur:.2f}s")
                         return asset.url
+        dur = time.time() - start_time
+        logger.warning(f"[WARNING] No match found | Query: '{search_query}' | Time: {dur:.2f}s")
         return None
 
 ASSET_MANAGER = MediaAssetManager()
@@ -527,18 +570,17 @@ ASSET_MANAGER = MediaAssetManager()
 
 def run_provider_diagnostics():
     """Pings the Asset Manager to verify all 3rd party endpoints are responsive."""
-    logger.info("--- RUNNING V77 PROVIDER DIAGNOSTICS ---")
+    logger.info("[INFO] 🏥 Running Provider API Diagnostics...")
     query = "space"
     for provider in ASSET_MANAGER.providers:
         try:
             res = provider.search(query)
             if res:
-                logger.info(f"[DIAGNOSTICS] ✅ {provider.__class__.__name__}: OK ({len(res)} results)")
+                logger.info(f"[SUCCESS] {provider.__class__.__name__}: OK ({len(res)} results)")
             else:
-                logger.info(f"[DIAGNOSTICS] ⚠️ {provider.__class__.__name__}: 0 results (or API Key missing/stubbed)")
+                logger.info(f"[WARNING] {provider.__class__.__name__}: 0 results (API Key missing/stubbed)")
         except Exception as e:
-            logger.error(f"[DIAGNOSTICS] ❌ {provider.__class__.__name__}: FAILED ({e})")
-    logger.info("----------------------------------------")
+            logger.error(f"[ERROR] {provider.__class__.__name__}: FAILED ({str(e)})")
 
 
 # =========================================================
@@ -551,41 +593,45 @@ def download_media_worker(index, scene):
     
     mp4_path = register_temp_file(f"media_{index}.mp4")
 
-    video_url = ASSET_MANAGER.get_best_video(scene_text, search_query)
+    logger.info(f"[SEARCH] Scene {index+1} | Started search for '{search_query}'")
+    
+    try:
+        video_url = ASSET_MANAGER.get_best_video(scene_text, search_query)
 
-    if video_url:
-        try:
+        if video_url:
             cached_path = None
             with CACHE_LOCK:
                 if video_url in LOCAL_MEDIA_CACHE:
                     cached_path = LOCAL_MEDIA_CACHE[video_url]
             
             if cached_path and os.path.exists(cached_path):
-                logger.info(f"Cache HIT for scene {index}")
+                logger.info(f"[DOWNLOAD] Scene {index+1} | Cache HIT")
                 shutil.copy(cached_path, mp4_path)
             else:
-                logger.info(f"Cache MISS for scene {index}. Downloading source...")
+                logger.info(f"[DOWNLOAD] Scene {index+1} | Downloading source...")
+                start_dl = time.time()
                 with session.get(video_url, stream=True, timeout=60) as response:
                     response.raise_for_status()
                     with open(mp4_path, "wb") as f:
                         for chunk in response.iter_content(chunk_size=1024 * 128):
                             if chunk: f.write(chunk)
+                logger.info(f"[SUCCESS] Scene {index+1} | Download complete in {time.time() - start_dl:.2f}s")
                 
                 with CACHE_LOCK:
                     LOCAL_MEDIA_CACHE[video_url] = mp4_path  
 
             if validate_media_integrity(mp4_path):
                 return ("vid", mp4_path)
-        except Exception as e:
-            logger.warning(f"Video download failed: {e}")
-            safe_delete(mp4_path)
+    except Exception as e:
+        format_error_log(e, "main", "download_media_worker", scene=index+1, query=search_query)
+        safe_delete(mp4_path)
 
-    logger.warning(f"No usable stock media found for scene {index}. Using stylistic fallback.")
+    logger.warning(f"[WARNING] Scene {index+1} | Using stylistic fallback.")
     return ("color", None)
 
 
 # =========================================================
-# KINETIC VIDEO PROCESSING (INDESTRUCTIBLE DURATION FIX)
+# KINETIC VIDEO PROCESSING
 # =========================================================
 
 def build_zoompan_filter(duration, seed_value=None):
@@ -601,12 +647,12 @@ def process_clip_ffmpeg(payload):
     (index, media_type, input_file, duration) = payload
     output_file = register_temp_file(f"processed_{index}.mp4")
 
-    # CRITICAL EOF FIX 1: `tpad=stop_mode=clone:stop_duration=2`
-    # CRITICAL TIMEBASE FIX 2: `settb=1/30000` enforces absolute structural uniformity across all clips!
+    logger.info(f"[RENDER] Scene {index+1} | Started FFmpeg processing")
+    start_time = time.time()
+
     post_chain = "setsar=1,format=yuv420p,settb=1/30000,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4,tpad=stop_mode=clone:stop_duration=2"
-    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     
-    # OUTPUT TIMEBASE FIX: `-video_track_timescale 30000` and `-r 30` 
     common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
 
     if media_type == "img":
@@ -622,14 +668,17 @@ def process_clip_ffmpeg(payload):
         filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
         command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
 
-    execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
-    
-    # Harvest the true physical duration of the encoded file 
-    actual_duration = get_exact_video_duration(output_file)
-    if actual_duration < TRANSITION_DURATION * 2:
-        actual_duration = duration 
-        
-    return (output_file, actual_duration)
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
+        actual_duration = get_exact_video_duration(output_file)
+        if actual_duration < TRANSITION_DURATION * 2:
+            actual_duration = duration 
+        dur = time.time() - start_time
+        logger.info(f"[SUCCESS] Scene {index+1} | Processing completed in {dur:.2f}s")
+        return (output_file, actual_duration)
+    except Exception as e:
+        format_error_log(e, "main", "process_clip_ffmpeg", scene=index+1)
+        raise
 
 
 # =========================================================
@@ -637,7 +686,6 @@ def process_clip_ffmpeg(payload):
 # =========================================================
 
 def build_scene_durations(scenes, word_timestamps, total_audio_duration):
-    """Calculates ideal lengths, separating audio timestamps from Xfade offsets"""
     clip_durations = []
     SAFE_BUFFER = 0.15 
     
@@ -702,15 +750,12 @@ def build_xfade_video(processed_files):
         return output_file
 
     transitions = ["fade", "smoothleft", "smoothright", "slideup", "slideright"]
-    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
     for clip, _ in processed_files: command.extend(["-i", clip])
 
     filter_complex = []
     
-    # CRITICAL V77 FIX: We now generate dynamic offsets derived purely from the actual 
-    # physical output files. This mathematically guarantees we NEVER exceed the EOF of the video.
     accumulated_duration = processed_files[0][1]
-    
     first_offset = max(0.1, accumulated_duration - TRANSITION_DURATION)
     filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
     
@@ -725,14 +770,18 @@ def build_xfade_video(processed_files):
         accumulated_duration += processed_files[i][1] - TRANSITION_DURATION
 
     command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
-    execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
-    return output_file
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
+        return output_file
+    except Exception as e:
+        format_error_log(e, "main", "build_xfade_video")
+        raise
 
 def build_final_master(video_file, voice_file, subtitle_file):
     output_file = register_temp_file("final.mp4")
     music_files = [os.path.join("music", x) for x in os.listdir("music") if x.endswith(".mp3")] if os.path.exists("music") else []
 
-    command = ["ffmpeg", "-y", "-threads", str(MAX_FFMPEG_THREADS), "-i", video_file, "-i", voice_file]
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS), "-i", video_file, "-i", voice_file]
     subtitle_path = escape_ass_path(subtitle_file)
 
     if music_files:
@@ -752,13 +801,21 @@ def build_final_master(video_file, voice_file, subtitle_file):
         )
 
     command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_file])
-    execute_ffmpeg(command, validate_output=output_file, stage_name="final_master")
-    return output_file
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name="final_master")
+        return output_file
+    except Exception as e:
+        format_error_log(e, "main", "build_final_master")
+        raise
 
 def extract_cover(video_file):
     cover = register_temp_file("cover.jpg")
-    execute_ffmpeg(["ffmpeg", "-y", "-ss", "00:00:01.500", "-i", video_file, "-frames:v", "1", "-q:v", "2", cover], validate_output=cover, stage_name="cover_extract")
-    return cover
+    try:
+        execute_ffmpeg(["ffmpeg", "-hide_banner", "-y", "-ss", "00:00:01.500", "-i", video_file, "-frames:v", "1", "-q:v", "2", cover], validate_output=cover, stage_name="cover_extract")
+        return cover
+    except Exception as e:
+        format_error_log(e, "main", "extract_cover")
+        raise
 
 # =========================================================
 # STATE LOGGING
@@ -779,15 +836,16 @@ def append_posted_link(link):
 
 def job():
     boot_memory = get_memory_mb()
-    logger.info("==============================================")
-    logger.info("V77.0 ENGINE BOOT (INDESTRUCTIBLE XFADE BUILD)")
-    logger.info("==============================================")
+    logger.info("==================================================")
+    logger.info("🚀 CONTENT ENGINE STARTED")
+    logger.info("==================================================")
 
-    # 0. Fire Provider Diagnostics
     run_provider_diagnostics()
 
     try:
         # 1. Content Generation
+        logger.info("[INFO] 📰 Fetching RSS feeds & Starting Content Generation...")
+        start_content = time.time()
         posted_links = load_posted_links()
         result = generate_unified_content(posted_links)
         article, data = result if isinstance(result, tuple) and len(result) == 2 else (None, result)
@@ -795,9 +853,14 @@ def job():
         scenes = data.get("scenes", [])
         full_text = clean_text(" ".join([s.get("text", "") for s in scenes]))
         if not full_text: raise RuntimeError("Empty generated script.")
+        
+        logger.info(f"[SUCCESS] Content Generation completed in {time.time() - start_content:.2f}s")
+        logger.info(f"[INFO] 📄 Selected Article: {article.get('title', 'Unknown') if article else 'Unknown'}")
+        logger.info(f"[INFO] 🤖 Generated {len(scenes)} scenes")
 
         # 2. Audio Generation 
-        logger.info("Generating synchronised audio...")
+        logger.info("[TTS] 🎙️ Generating Voice...")
+        start_tts = time.time()
         word_timestamps = asyncio.run(generate_perfect_sync_audio(full_text))
         
         voice_file = register_temp_file("voice.mp3")
@@ -805,7 +868,7 @@ def job():
         audio_duration = get_audio_duration(voice_file)
         
         if not word_timestamps:
-            logger.warning("Whisper timestamps empty. Using character-proportion fallback.")
+            logger.warning("[WARNING] Whisper timestamps empty. Using character-proportion fallback.")
             words = full_text.split()
             total_chars = sum(len(w) for w in words)
             current = 0.0
@@ -814,12 +877,14 @@ def job():
                 duration = (len(word) / total_chars) * audio_duration
                 word_timestamps.append({"word": word, "start": current, "end": current + duration})
                 current += duration
+                
+        logger.info(f"[SUCCESS] Voice generated in {time.time() - start_tts:.2f}s (Duration: {audio_duration:.2f}s)")
 
         # 3. Media Acquisition
+        logger.info(f"[SEARCH] 🔍 Searching and downloading media for {len(scenes)} scenes...")
         media_results = [None] * len(scenes)
         for i, scene in enumerate(scenes):
-            try: media_results[i] = download_media_worker(i, scene)
-            except Exception as e: media_results[i] = ("color", None)
+            media_results[i] = download_media_worker(i, scene)
 
         # 4. Dynamic Timeline Architecture
         durations = build_scene_durations(scenes, word_timestamps, audio_duration)
@@ -832,25 +897,57 @@ def job():
                 processed_files.append(result)
 
         # 6. Assembly & Finishing
+        logger.info("[ASSEMBLY] Building XFade timeline video...")
+        start_xfade = time.time()
         timeline_video = build_xfade_video(processed_files)
+        logger.info(f"[SUCCESS] XFade timeline built in {time.time() - start_xfade:.2f}s")
+
+        logger.info("[ASSEMBLY] Generating ASS subtitles...")
+        start_subs = time.time()
         subtitle_file = register_temp_file("subs.ass")
         create_ass_subtitles(word_timestamps, subtitle_file)
+        logger.info(f"[SUCCESS] Subtitles generated in {time.time() - start_subs:.2f}s")
         
+        logger.info("[ASSEMBLY] Rendering Final Master Video...")
+        start_master = time.time()
         final_video = build_final_master(timeline_video, voice_file, subtitle_file)
+        logger.info(f"[SUCCESS] Final Master Video rendered in {time.time() - start_master:.2f}s")
+        
         cover_file = extract_cover(final_video)
 
         # 7. Upload
-        upload_to_youtube(final_video, data)
-        upload_to_instagram(final_video, data.get("caption", ""), cover_image=cover_file)
+        logger.info("[UPLOAD] 📤 Uploading to YouTube...")
+        start_yt = time.time()
+        try:
+            upload_to_youtube(final_video, data)
+            logger.info(f"[SUCCESS] YouTube Upload completed in {time.time() - start_yt:.2f}s")
+        except Exception as e:
+            format_error_log(e, "uploaders", "upload_to_youtube")
+            
+        logger.info("[UPLOAD] 📤 Uploading to Instagram...")
+        start_ig = time.time()
+        try:
+            upload_to_instagram(final_video, data.get("caption", ""), cover_image=cover_file)
+            logger.info(f"[SUCCESS] Instagram Upload completed in {time.time() - start_ig:.2f}s")
+        except Exception as e:
+            format_error_log(e, "uploaders", "upload_to_instagram")
         
         if article and isinstance(article, dict) and article.get("link"):
             append_posted_link(article["link"])
 
-        logger.info(f"PIPELINE SUCCESS | Runtime={round(time.time() - ENGINE_START_TIME, 2)}s")
+        logger.info("==================================================")
+        logger.info(f"[SUCCESS] PIPELINE FINISHED SUCCESSFULLY | Runtime={round(time.time() - ENGINE_START_TIME, 2)}s")
+        logger.info("==================================================")
 
     except Exception as e:
-        logger.error(f"FATAL PIPELINE FAILURE: {e}")
-        logger.error(traceback.format_exc())
+        logger.error("==================================================")
+        logger.error("[ERROR] ❌ FATAL PIPELINE FAILURE")
+        logger.error("==================================================")
+        logger.error(f"Type        : {type(e).__name__}")
+        logger.error(f"Message     : {str(e)}")
+        logger.error("Stack Trace :")
+        for line in traceback.format_exc().splitlines():
+            logger.error(f"  {line}")
     finally:
         cleanup_temp_files()
         aggressive_gc("shutdown")
