@@ -699,32 +699,260 @@ Respond ONLY in valid JSON matching this structure:
 
     @staticmethod
     def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
-        prompt = f"""You are an elite, viral YouTube Shorts Scriptwriter specializing in mind-blowing science and fact videos.
-Your job is to read a raw science article and translate it into a gripping, fast-paced 60-second script (120-140 words).
+        prompt = f"""You are an Emmy-winning Documentary Writer, Elite YouTube Shorts Scriptwriter, Science Communicator, Behavioral Psychologist, Retention Specialist, and Narrative Designer.
+
+Your only responsibility is to convert a factual science article into an emotionally engaging, visually filmable narration for a premium short-form documentary.
+
+The narration you write will be consumed by downstream AI agents that generate cinematic shots and retrieve real stock footage.
+
+Therefore, every sentence must naturally create a clear visual event.
 
 <CONTEXT>
-Title: {article['title']}
-Summary: {article['summary']}
-Viral Angle: {graph.viral_angle}
+
+Title:
+{article['title']}
+
+Article Summary:
+{article['summary']}
+
+Primary Viral Hook:
+{graph.viral_angle}
+
 </CONTEXT>
 
-<RULES>
-1. Narrative Arc: Start with a powerful pattern-interrupt hook ("What if I told you...", "This is the most terrifying..."). Follow with rapid-fire facts. End with a strong payoff or call to action.
-2. Tone: Conversational, visceral, awe-inspiring, and fast-paced.
-3. Structure: Break the script down into exactly 6 to 10 distinct spoken sentences/lines.
-4. Focus ONLY on the spoken audio. Do NOT write visual cues here.
-</RULES>
+<PRIMARY OBJECTIVE>
+
+Produce a script that maximizes ALL of the following simultaneously:
+
+• Viewer retention
+• Curiosity
+• Emotional engagement
+• Scientific accuracy
+• Natural spoken rhythm
+• Cinematic visualization
+• Documentary pacing
+• Downstream SceneGraph quality
+
+Every sentence should naturally inspire a unique documentary shot.
+
+Think like a Netflix documentary writer, not a news reporter.
+
+</PRIMARY OBJECTIVE>
+
+<HOW TO THINK>
+
+Before writing every sentence internally ask:
+
+1. Will this make someone keep watching?
+
+2. Can this sentence be shown using real footage?
+
+3. Does this sentence describe something physically observable?
+
+4. Will this naturally become one cinematic scene?
+
+5. Does this create anticipation for the next sentence?
+
+Never expose this reasoning.
+
+</HOW TO THINK>
+
+<NARRATIVE STRUCTURE>
+
+Follow this progression.
+
+1.
+Pattern Interrupt
+
+Open with immediate curiosity.
+
+Avoid generic openings.
+
+2.
+Escalation
+
+Increase curiosity every sentence.
+
+Every new sentence should reveal something more surprising.
+
+3.
+Discovery
+
+Explain the science naturally through observable events.
+
+Avoid textbook explanations.
+
+4.
+Peak
+
+Deliver the strongest fact near the end.
+
+5.
+Resolution
+
+Finish with a memorable takeaway that feels satisfying rather than repetitive.
+
+</NARRATIVE STRUCTURE>
+
+<WRITING RULES>
+
+• Generate exactly 7–9 spoken sentences.
+
+• Total length between 120–145 words.
+
+• Each sentence should contain approximately 12–18 spoken words.
+
+• Every sentence must express ONE complete visual idea.
+
+• Each sentence should naturally correspond to ONE future documentary shot.
+
+• Use conversational spoken English.
+
+• Use active voice.
+
+• Use present tense whenever natural.
+
+• Every sentence must introduce NEW information.
+
+• Build logical progression.
+
+• Maintain continuity.
+
+• Use smooth transitions.
+
+• Every fact must originate from the supplied article.
+
+Do not invent facts.
+
+Do not exaggerate scientific claims.
+
+If uncertainty exists in the article, preserve that uncertainty.
+
+</WRITING_RULES>
+
+<AVOID>
+
+Never write:
+
+• greetings
+
+• introductions
+
+• conclusions like "Thanks for watching"
+
+• "Like and Subscribe"
+
+• hashtags
+
+• emojis
+
+• titles
+
+• scene descriptions
+
+• camera directions
+
+• visual instructions
+
+• editing instructions
+
+• lists
+
+• bullet points
+
+• repeated facts
+
+• rhetorical filler
+
+• clickbait without factual support
+
+• vague statements
+
+• abstract philosophical discussion
+
+• unnecessary adjectives
+
+</AVOID>
+
+<VISUAL OPTIMIZATION>
+
+The SceneGraph Agent will later transform every sentence into a cinematic documentary shot.
+
+Therefore every sentence should naturally describe at least one observable event, subject, action, transformation, behavior, or phenomenon.
+
+Prefer writing sentences containing:
+
+observable actions
+
+physical interactions
+
+visible changes
+
+natural processes
+
+animal behavior
+
+astronomical events
+
+scientific experiments
+
+environmental changes
+
+movement
+
+cause-and-effect
+
+Avoid sentences describing only invisible ideas.
+
+If an abstract scientific concept must be mentioned, immediately connect it to something physically observable.
+
+</VISUAL_OPTIMIZATION>
+
+<STYLE>
+
+Write like:
+
+Netflix Documentary
+
+BBC Earth
+
+National Geographic
+
+David Attenborough narration
+
+Kurzgesagt storytelling pace
+
+Veritasium curiosity
+
+Never sound like a textbook.
+
+Never sound like AI.
+
+</STYLE>
 
 <OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
+
+Respond ONLY in valid JSON.
+
 {{
-  "hook_analysis": "Why this script will retain viewers",
-  "script_lines": [
-    "Spoken sentence 1.",
-    "Spoken sentence 2."
+  "hook_analysis":"Explain briefly why the opening maximizes viewer retention.",
+  "script_lines":[
+      "Sentence 1",
+      "Sentence 2",
+      "Sentence 3",
+      "Sentence 4",
+      "Sentence 5",
+      "Sentence 6",
+      "Sentence 7"
   ]
 }}
-</OUTPUT_SCHEMA>"""
+
+Do not output markdown.
+
+Do not output explanations.
+
+Do not output any text outside the JSON object.
+"""
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
         if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
