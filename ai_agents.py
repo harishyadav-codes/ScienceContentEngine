@@ -1,6 +1,6 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V84.0 - VIRAL FACT NARRATIVE & PURE RETRIEVAL OPTIMIZATION
+# ELITE ENTERPRISE V84.0 - DECOUPLED NARRATIVE & VAG ARCHITECTURE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
@@ -41,12 +41,12 @@ except ImportError:
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    SCIENCE_FEEDS = [
-        "http://export.arxiv.org/rss/astro-ph", 
-        "https://www.sciencedaily.com/rss/space_time.xml",
-        "https://www.sciencedaily.com/rss/matter_energy.xml",
-        "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml"
+    SCIENCE_FEEDS =[
+        "https://www.quantamagazine.org/feed/",
+        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+        "https://phys.org/rss-feed/",
+        "https://bigthink.com/feed/",
+        "https://www.sciencealert.com/feed"
     ]
 
 # Initialize modern GenAI client
@@ -78,7 +78,6 @@ class EntityGraph:
     scientific_domain: str
     viral_angle: str
     global_visual_ontology: str
-    core_facts: List[str] = field(default_factory=list) # NEW: Deep Fact Extraction
     entities: List[str] = field(default_factory=list)
 
 @dataclass(frozen=True)
@@ -144,7 +143,6 @@ API_ROUTER_LOCK = threading.Lock()
 LAST_CALL_TIME = 0.0
 
 class UsageTracker:
-    """Handles atomic, thread-safe rate limiting to prevent API bans."""
     @staticmethod
     def check_daily_limit() -> None:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -160,7 +158,6 @@ class UsageTracker:
                     pass 
                     
             if usage["calls"] >= MAX_DAILY_CALLS:
-                logger.critical(f"Daily API limit reached ({MAX_DAILY_CALLS}). Hard exiting.")
                 sys.exit(0)
                 
             usage["calls"] += 1
@@ -172,7 +169,6 @@ class UsageTracker:
                     json.dump(usage, f)
                 os.replace(temp_path, USAGE_FILE)
             except Exception as e:
-                logger.error(f"Usage tracker atomic write failed: {e}")
                 if temp_path and os.path.exists(temp_path):
                     try:
                         os.remove(temp_path)
@@ -210,8 +206,6 @@ except ImportError:
         return re.sub(r'\s+', ' ', text).strip()
 
 class NetworkClient:
-    """Manages external I/O, LLM routing, and AI Inference Telemetry."""
-    
     @staticmethod
     def fetch_feed_task(url: str) -> List[Dict[str, str]]:
         try: 
@@ -228,7 +222,6 @@ class NetworkClient:
                     })
             return valid_entries
         except Exception as ex:
-            logger.error(f"RSS Fetch Error for {url}: {ex}")
             return []
 
     @staticmethod
@@ -287,7 +280,6 @@ class NetworkClient:
             }
             logger.info(json.dumps(telemetry))
 
-        # Primary: Azure GitHub Models (GPT-4o)
         if GITHUB_TOKEN:
             github_url = "https://models.inference.ai.azure.com/chat/completions"
             headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
@@ -318,7 +310,6 @@ class NetworkClient:
                     retries += 1
                     time.sleep(3)
 
-        # Secondary: Gemini Cascade
         if client:
             model_name = "gemini-3.5-flash"
             config = types.GenerateContentConfig(
@@ -351,8 +342,6 @@ class NetworkClient:
 # ==============================================================================
 
 class ValidationEngine:
-    """Defensive deterministic firewall enforcing data integrity."""
-    
     @staticmethod
     def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
         if not raw_text: return None
@@ -381,11 +370,8 @@ class ValidationEngine:
 
     @staticmethod
     def sanitize_abstract_words(text: str) -> str:
-        """Strips punctuation and abstract adjectives that break exact-match indexers."""
         if not text: return ""
-        # Aggressively strip non-alphanumeric punctuation (except hyphens and spaces)
         text = re.sub(r'[^\w\s-]', '', str(text))
-        
         banned = {
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
@@ -396,14 +382,12 @@ class ValidationEngine:
 
     @staticmethod
     def validate_vag_node(node: Dict[str, Any], global_subject: str) -> Dict[str, Any]:
-        """Validates cognitive output, prevents NoneType crashes, and injects fallbacks."""
         if not isinstance(node, dict):
             return {"primary_entity": global_subject, "visible_actions": ["moving"]}
             
         if not node.get("primary_entity") or str(node["primary_entity"]).strip() == "":
             node["primary_entity"] = global_subject
             
-        # Prevent TypeError Iteration Crashes by enforcing valid list types
         for list_key in ["secondary_entities", "visible_actions", "search_tags", "scientific_tags", "commercial_tags", "provider_hints"]:
             if not isinstance(node.get(list_key), list):
                 node[list_key] = []
@@ -414,7 +398,6 @@ class ValidationEngine:
         return node
 
 class ContinuityEngine:
-    """Stateful Multimodal Memory Graph (SMMG) validation."""
     @staticmethod
     def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
         prev = str(scene.get("previous_subject", "")).lower()
@@ -430,7 +413,6 @@ class ContinuityEngine:
 # ==============================================================================
 
 class ProviderPlanningEngine:
-    """Determines API routing logic based on domain affinity and VAG attributes."""
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
     def __init__(self) -> None:
@@ -484,11 +466,6 @@ class ProviderPlanningEngine:
         return ProviderPlan(scene_id, t1, t2)
 
 class SearchQueryGenerationEngine:
-    """
-    Combinatorial Candidate Generation & Mathematical Triage.
-    Produces optimal execution strings via Fragmented Retrieval Logic.
-    """
-
     @staticmethod
     def _is_institutional(domain: str) -> bool:
         return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
@@ -514,7 +491,6 @@ class SearchQueryGenerationEngine:
 
     @staticmethod
     def get_negative_constraints(provider_name: str, domain: str) -> str:
-        """Centralized mapping preventing DRY violations for stock limitations."""
         if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
             return ""
         if domain.lower() in ["space", "biology", "geology"]:
@@ -531,7 +507,6 @@ class SearchQueryGenerationEngine:
         ppe_plan: ProviderPlan
     ) -> str:
         
-        # Defensive typing and aggressive punctuation stripping
         primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
         secondary_entities = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
@@ -545,7 +520,6 @@ class SearchQueryGenerationEngine:
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
         provider_hints = [str(h).lower() for h in vag.provider_hints if h]
-        
         priority_mult = max(0.1, min(1.0, vag.priority / 100.0))
         confidence = vag.confidence
         sci = sci_tags[0] if sci_tags else ""
@@ -556,20 +530,16 @@ class SearchQueryGenerationEngine:
         def add_candidate(template_str: str, base_score: float, required_fields: List[str], intent: str) -> None:
             missing_count = sum(1 for field in required_fields if not field or not str(field).strip())
             raw_score = base_score - (0.25 * missing_count)
-            
-            # Apply Priority Weighted Scoring
             score = raw_score * priority_mult
             
             sanitized = ValidationEngine.sanitize_abstract_words(template_str)
             norm_q = SearchQueryGenerationEngine._clamp_length(sanitized)
             if not norm_q: return
 
-            # Length Penalty
             word_count = len(norm_q.split())
             if word_count > 3: 
                 score -= 0.15 * (word_count - 3)
 
-            # Provider Alignment & Banned Term Penalties
             if any(bt in norm_q.lower() for bt in provider_matrix.banned_terms):
                 score -= 1.0 
             elif is_inst and any(tag in norm_q for tag in com_tags):
@@ -577,15 +547,12 @@ class SearchQueryGenerationEngine:
             elif is_inst and any(tag in norm_q for tag in sci_tags):
                 score += 0.20 
 
-            # Provider Hint Alignment Bonus
             if provider_matrix.provider_name.lower() in provider_hints:
                 score += 0.10
 
             candidates.append({"query": norm_q, "score": score, "intent": intent})
 
-        # Preemptive Invalidation based on Confidence
         if confidence >= 0.40:
-            # Interaction Queries (Cohesive) iterating over all secondary entities
             for sec in secondary_entities:
                 if is_inst:
                     add_candidate(f"{sci} {sec}", 0.95, [sci, sec], "Interaction (Sci)")
@@ -593,7 +560,6 @@ class SearchQueryGenerationEngine:
                     int_word = interactions.split()[0]
                     add_candidate(f"{primary_entity} {int_word} {sec}", 0.95, [primary_entity, int_word, sec], "Interaction")
             
-            # Action Queries iterating over all actions
             for action in actions:
                 if is_inst:
                     add_candidate(f"{sci} {action}", 0.85, [sci, action], "Action (Sci)")
@@ -604,33 +570,27 @@ class SearchQueryGenerationEngine:
                     add_candidate(f"{base_action} {env}", 0.85, [primary_entity, action, env], "Action + Env")
                     add_candidate(base_action, 0.80, [primary_entity, action], "Action")
 
-        # Environment Queries (Thematic Rescue)
         add_candidate(f"{primary_entity} {env}", 0.75, [primary_entity, env], "Environment")
         add_candidate(f"{env} {actions[0] if actions else ''}", 0.65, [env], "Environment + Action")
         
-        # Inject shot_type for commercial folksonomies
         cam_string = f"{env} {camera}"
         if not is_inst and shot_type:
             cam_string += f" {shot_type}"
         add_candidate(cam_string, 0.60, [env], "Environment + Camera")
         
-        # Absolute Safety Nets
         add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
         add_candidate("science background", 0.10, [], "Safety Net")
 
         # =========================================================
         # LOW QUALITY / RESOLUTION FALLBACK INJECTION
         # =========================================================
-        # Strips ultra-restrictive resolution tags to prevent 0-result API cascades
         low_quality_candidates = []
         for c in candidates:
             if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd", "high resolution"]):
-                # Regex out the high-res constraints
                 lq_q = re.sub(r'\b(4k|8k|hd|uhd|high resolution)\b', '', c["query"], flags=re.IGNORECASE)
-                lq_q = " ".join(lq_q.split()) # Clean orphaned spaces
+                lq_q = " ".join(lq_q.split()) 
                 
                 if lq_q and lq_q != c["query"]:
-                    # Append as a slightly lower priority fallback
                     low_quality_candidates.append({
                         "query": lq_q, 
                         "score": c["score"] - 0.05, 
@@ -639,7 +599,6 @@ class SearchQueryGenerationEngine:
         candidates.extend(low_quality_candidates)
         # =========================================================
 
-        # Semantic Deduplication via Set Hashing
         seen_sets = set()
         unique_candidates = []
         for c in sorted(candidates, key=lambda x: x["score"], reverse=True):
@@ -648,17 +607,14 @@ class SearchQueryGenerationEngine:
                 seen_sets.add(q_set)
                 unique_candidates.append(c)
 
-        # Final Selection
         best_cand = unique_candidates[0] if unique_candidates else {"query": "science background", "score": 0.0}
         raw_best_query = best_cand["query"]
         
         best_query = SearchQueryGenerationEngine._format_dialect(raw_best_query, provider_matrix.syntax_dialect)
 
-        # Negative Constraint Injection
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         final_string = f"{best_query}{negatives}".strip()
 
-        # Event 2: Scene Retrieval Telemetry
         telemetry = {
             "event": "Scene_Retrieval_Telemetry",
             "sentence": s2_node.script_text,
@@ -689,8 +645,8 @@ class AgentWorkflows:
     def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
         formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
-        prompt = f"""You are an Elite Content Strategist and Archival Producer for a premium viral science channel.
-Your job is to read a list of news articles, select the ONE most mind-blowing topic, and deeply understand its core facts.
+        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
+Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
 
 <CONTEXT>
 Viral Analytics: {analytics}
@@ -699,10 +655,11 @@ Candidates:
 </CONTEXT>
 
 <RULES>
-1. Select the topic with the most visceral, awe-inspiring, and mind-bending scientific facts.
-2. Visual Exclusivity: The topic MUST be visualizable using standard stock video (space, nature, labs, animals, physics). Discard purely theoretical math or software updates.
-3. Comprehension & Extraction: You must deeply understand the selected article and extract exactly 3 mind-blowing 'core_facts' that will form the backbone of the video script.
-4. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Supermassive Black Hole", "Tardigrade").
+1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
+2. Visual Exclusivity: You only care about literal, physical B-roll.
+3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
+4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
+5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
 </RULES>
 
 <OUTPUT_SCHEMA>
@@ -712,8 +669,7 @@ Respond ONLY in valid JSON matching this structure:
   "selected_index": 0,
   "scientific_domain": "space | biology | geology | technology | general",
   "global_subject": "core physical noun",
-  "viral_angle": "The core hook, phrased dynamically",
-  "core_facts": ["Mind-blowing fact 1", "Mind-blowing fact 2", "Mind-blowing fact 3"],
+  "viral_angle": "The core hook, phrased visually",
   "global_visual_ontology": "Strict rules for lighting, scale, and composition."
 }}
 </OUTPUT_SCHEMA>"""
@@ -726,42 +682,71 @@ Respond ONLY in valid JSON matching this structure:
             global_subject=str(raw_json.get('global_subject', 'Science object')),
             scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
             viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
-            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.')),
-            core_facts=raw_json.get('core_facts', ['A fascinating new scientific discovery.'])
+            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
         )
 
+    # NEW SCRIPTWRITER AGENT: Dedicated purely to copywriting and storytelling.
     @staticmethod
-    def run_scenegraph_agent(article: Dict, graph: EntityGraph) -> List[SceneMemory]:
-        prompt = f"""You are an Elite YouTube Shorts Scriptwriter and Master Storyboard Artist.
-Your job is to write a fast-paced, highly engaging 60-second viral "Fact Video" script, while simultaneously planning the exact physical b-roll needed for each scene.
+    def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
+        prompt = f"""You are an elite, viral YouTube Shorts Scriptwriter specializing in mind-blowing science and fact videos.
+Your job is to read a raw science article and translate it into a gripping, fast-paced 60-second script (120-140 words).
 
 <CONTEXT>
 Title: {article['title']}
 Summary: {article['summary']}
-Global Subject: {graph.global_subject}
 Viral Angle: {graph.viral_angle}
-Core Facts to Include: {json.dumps(graph.core_facts)}
 </CONTEXT>
 
 <RULES>
-1. The Narrative (script_text): Write an incredibly engaging, continuous voiceover broken into exactly 6 to 12 rapid scenes. 
-2. The Hook: Scene 1 MUST be a hard-hitting pattern interrupt (curiosity gap). DO NOT use weak openings like "Have you ever wondered...". Start directly with a bold claim, a terrifying truth, or a mind-bending question.
-3. The Facts: You MUST weave the provided 'Core Facts' naturally into the script. The script should be educational but thrilling. Make the viewer feel awe.
-4. Visual Decoupling (CRITICAL): While your 'script_text' is telling a thrilling story, your 'primary_visual_subject' MUST be a concrete, literal, physical noun representing what is actually visible on screen. Do not use abstract concepts for visuals.
-5. Spatial Continuity: Declare the 'previous_subject' (write "none" for Scene 1). Write 'continuity_reasoning' justifying the visual cut.
+1. Narrative Arc: Start with a powerful pattern-interrupt hook ("What if I told you...", "This is the most terrifying..."). Follow with rapid-fire facts. End with a strong payoff or call to action.
+2. Tone: Conversational, visceral, awe-inspiring, and fast-paced.
+3. Structure: Break the script down into exactly 6 to 10 distinct spoken sentences/lines.
+4. Focus ONLY on the spoken audio. Do NOT write visual cues here.
 </RULES>
 
 <OUTPUT_SCHEMA>
 Respond ONLY in valid JSON matching this structure:
 {{
-  "narrative_arc_plan": "Hook -> Fact 1 -> Fact 2 -> Fact 3 -> Mind-bending Climax",
+  "hook_analysis": "Why this script will retain viewers",
+  "script_lines": [
+    "Spoken sentence 1.",
+    "Spoken sentence 2."
+  ]
+}}
+</OUTPUT_SCHEMA>"""
+
+        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
+        if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
+            return [str(line) for line in raw_json['script_lines']]
+        return []
+
+    # MODIFIED SCENE GRAPH AGENT: Acts purely as a visual director assigning b-roll to the pre-written script.
+    @staticmethod
+    def run_scenegraph_agent(script_lines: List[str], graph: EntityGraph) -> List[SceneMemory]:
+        prompt = f"""You are a Master Science Documentary Storyboard Artist and Visual Director.
+Your job is to take a finalized audio script and assign a highly searchable, physical visual concept to each spoken line.
+
+<CONTEXT>
+Global Subject: {graph.global_subject}
+Audio Script: {json.dumps(script_lines)}
+</CONTEXT>
+
+<RULES>
+1. Visuals Follow Audio: You will receive an array of spoken lines. You MUST output an exact 1:1 mapping. For every spoken line, assign a visual scene.
+2. Physical Subjects Only: The 'primary_visual_subject' MUST be a concrete, literal, physical noun (e.g., "black hole", "microscope", "scientist"). If the audio describes an abstract concept (like "time"), find a physical proxy (like "clock" or "stars").
+3. The Guiding Question: Always think: "What exact footage would a human search for?"
+4. Spatial Continuity: Explicitly declare the 'previous_subject' (write "none" for the first scene).
+</RULES>
+
+<OUTPUT_SCHEMA>
+Respond ONLY in valid JSON matching this structure:
+{{
   "scenes": [
     {{
-      "scene_id": 1,
-      "script_text": "Spoken sentence here (punchy, conversational, thrilling).",
+      "script_text": "Exact spoken line from input.",
+      "primary_visual_subject": "Literal physical noun",
       "previous_subject": "Literal noun of prior scene, or 'none'",
       "continuity_reasoning": "Why this physical cut works.",
-      "primary_visual_subject": "Literal physical noun (e.g., 'black hole', 'scientist', 'nebula')",
       "visual_scale": "macro | close_up | medium | wide | orbital"
     }}
   ]
@@ -769,20 +754,35 @@ Respond ONLY in valid JSON matching this structure:
 </OUTPUT_SCHEMA>"""
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
-        if not raw_json or 'scenes' not in raw_json or not isinstance(raw_json['scenes'], list):
-            return []
-            
+        
+        scenes_data = []
+        if raw_json and 'scenes' in raw_json and isinstance(raw_json['scenes'], list):
+            scenes_data = raw_json['scenes']
+
         scenes = []
-        for s in raw_json['scenes']:
-            validated = ContinuityEngine.evaluate_spatial_delta(s, graph.global_subject)
+        prev_subj = "none"
+
+        # Deterministic Fallback & Mapping Engine:
+        # Guarantees a 1:1 map with script_lines even if the LLM hallucinates or drops a scene.
+        for i, line in enumerate(script_lines):
+            s_data = scenes_data[i] if i < len(scenes_data) else {}
+            
+            vis_subj = str(s_data.get("primary_visual_subject", graph.global_subject)).strip()
+            if not vis_subj: 
+                vis_subj = graph.global_subject
+                
+            validated = ContinuityEngine.evaluate_spatial_delta({"previous_subject": prev_subj, "primary_visual_subject": vis_subj}, graph.global_subject)
+            
             scenes.append(SceneMemory(
-                scene_id=int(s.get("scene_id", 0)),
-                script_text=str(s.get("script_text", "Furthermore.")),
-                primary_visual_subject=str(s.get("primary_visual_subject", "science object")),
-                visual_scale=str(s.get("visual_scale", "medium")),
-                previous_subject=str(s.get("previous_subject", "none")),
+                scene_id=i + 1,
+                script_text=str(line), # Ensure the exact audio line from Scriptwriter is preserved
+                primary_visual_subject=vis_subj,
+                visual_scale=str(s_data.get("visual_scale", "medium")),
+                previous_subject=prev_subj,
                 validated_subject=validated
             ))
+            prev_subj = vis_subj
+            
         return scenes
 
     @staticmethod
@@ -895,11 +895,8 @@ Respond ONLY in valid JSON matching this structure:
 # ==============================================================================
 
 class LegacyCompatibilityAdapter:
-    """Collapses the complex fragmented VAG architecture back into legacy schemas."""
-    
     @staticmethod
     def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
-        """Helper to ensure silent fallbacks correctly apply DRY negative constraints."""
         query = f"{global_subject} background"
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
         return f"{query}{negatives}".strip()
@@ -937,7 +934,7 @@ class LegacyCompatibilityAdapter:
             legacy_scenes.append({
                 "text": s2_node.script_text,
                 "search_query": final_query,
-                "image_prompt": "" # Strictly enforcing Zero Generative policy
+                "image_prompt": ""
             })
 
         return {
@@ -973,10 +970,6 @@ FALLBACK_SCRIPT = {
 }
 
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
-    """
-    Public entry point maintaining strict legacy compatibility with main.py.
-    Orchestrates the entire Pure Retrieval Pipeline DAG.
-    """
     posted_set = set(posted_links)
     candidates = []
     
@@ -996,28 +989,36 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     analytics = NetworkClient.get_youtube_growth_analytics()
     
     try:
-        # Cognitive Phase
+        # [STAGE 1] Knowledge Architect
         entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
         if not entity_graph:
             return candidates[0], FALLBACK_SCRIPT
             
-        # Secure boundary check mapping LLM selection to real candidate
         sel_idx = entity_graph.selected_index
         if 0 <= sel_idx < len(candidates):
             selected_article = candidates[sel_idx]
         else:
             selected_article = candidates[0]
         
-        scenes = AgentWorkflows.run_scenegraph_agent(selected_article, entity_graph)
+        # [STAGE 1.5] Scriptwriter (NEW: Elite Copywriting)
+        script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
+        if not script_lines:
+            return selected_article, FALLBACK_SCRIPT
+        
+        # [STAGE 2] Scene Graph Builder (MODIFIED: Strict visual mapping)
+        scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
         if not scenes:
             return selected_article, FALLBACK_SCRIPT
             
         script_full = " ".join([s.script_text for s in scenes])
         
+        # [STAGE 3] Visual Asset Graph Generator
         retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
+        
+        # [STAGE 4] Metadata Generator
         metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
         
-        # Deterministic Execution Phase (Egress Compilation)
+        # [STAGE 5] Egress Compilation
         final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
             scenes=scenes,
             retrieval_data=retrieval_vags,
@@ -1030,5 +1031,4 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         return selected_article, final_payload
         
     except Exception as e:
-        logger.critical(f"Global Pipeline Crash: {e}", exc_info=True)
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
