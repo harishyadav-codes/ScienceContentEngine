@@ -682,170 +682,170 @@ class AgentWorkflows:
         formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
         prompt = f"""
-Article Title:
-{article['title']}
-
-Article Summary:
-{article['summary']}
-
-Global Subject:
-{graph.global_subject}
-
-Viral Angle:
-{graph.viral_angle}
-
-You are an award-winning documentary writer, science storyteller and cinematic sequence planner.
-
-Your task is NOT to write eight independent facts.
-
-Your task is to write ONE continuous visual story.
-
-Rules
-
-- Produce approximately 30 seconds of narration (75–90 spoken words).
-- Produce EXACTLY 8 scenes.
-- Every scene contains exactly ONE sentence.
-- Every scene MUST continue naturally from the previous scene.
-- Every scene MUST make the viewer want to watch the next one.
-- Every scene MUST have a clear visual that can be filmed.
-- The narration must feel like one documentary sequence, never a list of facts.
-- Maintain ONE central storyline from Scene 1 until Scene 8.
-- Do not introduce unrelated locations, subjects or ideas unless required by the story.
-- Every sentence must logically answer or expand the previous sentence.
-- Each scene should increase curiosity, tension or understanding.
-- Build toward one satisfying final reveal.
-- Never reset the topic midway.
-- Never jump to another scientific fact.
-- Never write isolated educational statements.
-- Never summarize.
-- Never repeat information.
-- Never repeat sentence structure.
-- Never use:
-  - "Scientists say"
-  - "Researchers found"
-  - "According to studies"
-  - "Interestingly"
-  - "In fact"
-- Use conversational English.
-- Keep every sentence between 8 and 12 words.
-
-Visual continuity rules
-
-- Think like a documentary editor.
-- Every scene should visually connect with the previous scene.
-- Prefer camera progression over topic progression.
-- Move from:
-  Wide Scene
-  →
-  Medium Scene
-  →
-  Close Detail
-  →
-  Evidence
-  →
-  Reveal
-
-Keyword rules
-
-- "kw" is ONLY the dominant visible subject of that scene.
-- Keep keywords concrete and searchable.
-- Use nouns only.
-- Do not use concepts.
-- Do not use adjectives.
-- Do not use emotions.
-- Do not use scientific theories.
-- Keep keywords consistent with the story progression.
-
-Bad example
-
-Scene 1
-Radio telescope
-
-Scene 2
-Scientists
-
-Scene 3
-Galaxy
-
-Scene 4
-Moon
-
-Scene 5
-Sand
-
-Good example
-
-Scene 1
-Radio telescope
-
-Scene 2
-Control room
-
-Scene 3
-Signal monitor
-
-Scene 4
-Radio signal
-
-Scene 5
-Galaxy
-
-Scene 6
-Star system
-
-Scene 7
-Exoplanet
-
-Scene 8
-Earth
-
-Before returning the response, verify:
-
-- The story can be read from Scene 1 to Scene 8 without any topic jump.
-- Every scene depends on the previous one.
-- Removing any scene breaks the story.
-- The viewer should never feel the narration restarted.
-- Every keyword represents the primary visible object in its scene.
-
-Return ONLY valid JSON.
-
-{{
-  "scenes": [
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }},
-    {{
-      "text": "...",
-      "kw": "..."
-    }}
-  ]
-}}
-"""
+        Article Title:
+        {article['title']}
+        
+        Article Summary:
+        {article['summary']}
+        
+        Global Subject:
+        {graph.global_subject}
+        
+        Viral Angle:
+        {graph.viral_angle}
+        
+        You are an award-winning documentary writer, science storyteller and cinematic sequence planner.
+        
+        Your task is NOT to write eight independent facts.
+        
+        Your task is to write ONE continuous visual story.
+        
+        Rules
+        
+        - Produce approximately 30 seconds of narration (75–90 spoken words).
+        - Produce EXACTLY 8 scenes.
+        - Every scene contains exactly ONE sentence.
+        - Every scene MUST continue naturally from the previous scene.
+        - Every scene MUST make the viewer want to watch the next one.
+        - Every scene MUST have a clear visual that can be filmed.
+        - The narration must feel like one documentary sequence, never a list of facts.
+        - Maintain ONE central storyline from Scene 1 until Scene 8.
+        - Do not introduce unrelated locations, subjects or ideas unless required by the story.
+        - Every sentence must logically answer or expand the previous sentence.
+        - Each scene should increase curiosity, tension or understanding.
+        - Build toward one satisfying final reveal.
+        - Never reset the topic midway.
+        - Never jump to another scientific fact.
+        - Never write isolated educational statements.
+        - Never summarize.
+        - Never repeat information.
+        - Never repeat sentence structure.
+        - Never use:
+          - "Scientists say"
+          - "Researchers found"
+          - "According to studies"
+          - "Interestingly"
+          - "In fact"
+        - Use conversational English.
+        - Keep every sentence between 8 and 12 words.
+        
+        Visual continuity rules
+        
+        - Think like a documentary editor.
+        - Every scene should visually connect with the previous scene.
+        - Prefer camera progression over topic progression.
+        - Move from:
+          Wide Scene
+          →
+          Medium Scene
+          →
+          Close Detail
+          →
+          Evidence
+          →
+          Reveal
+        
+        Keyword rules
+        
+        - "kw" is ONLY the dominant visible subject of that scene.
+        - Keep keywords concrete and searchable.
+        - Use nouns only.
+        - Do not use concepts.
+        - Do not use adjectives.
+        - Do not use emotions.
+        - Do not use scientific theories.
+        - Keep keywords consistent with the story progression.
+        
+        Bad example
+        
+        Scene 1
+        Radio telescope
+        
+        Scene 2
+        Scientists
+        
+        Scene 3
+        Galaxy
+        
+        Scene 4
+        Moon
+        
+        Scene 5
+        Sand
+        
+        Good example
+        
+        Scene 1
+        Radio telescope
+        
+        Scene 2
+        Control room
+        
+        Scene 3
+        Signal monitor
+        
+        Scene 4
+        Radio signal
+        
+        Scene 5
+        Galaxy
+        
+        Scene 6
+        Star system
+        
+        Scene 7
+        Exoplanet
+        
+        Scene 8
+        Earth
+        
+        Before returning the response, verify:
+        
+        - The story can be read from Scene 1 to Scene 8 without any topic jump.
+        - Every scene depends on the previous one.
+        - Removing any scene breaks the story.
+        - The viewer should never feel the narration restarted.
+        - Every keyword represents the primary visible object in its scene.
+        
+        Return ONLY valid JSON.
+        
+        {{
+          "scenes": [
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }},
+            {{
+              "text": "...",
+              "kw": "..."
+            }}
+          ]
+        }}
+        """
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
         if not raw_json or 'selected_index' not in raw_json: return None
