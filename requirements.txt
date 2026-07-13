@@ -16,3 +16,7 @@ kokoro
 soundfile
 numpy
 psutil
+
+# --- NEW: Computer Vision & Video Processing ---
+opencv-python
+scenedetect
