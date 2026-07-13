@@ -54,6 +54,9 @@ jobs:
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           COVERR_KEY: ${{ secrets.COVERR_KEY }} # ADDED: Required for V74.0 pipeline
+          NASA_API_KEY: ${{ secrets.NASA_API_KEY }}
+          NOAA_API_TOKEN: ${{ secrets.NOAA_API_TOKEN }}
+          ESA_API_KEY: ${{ secrets.ESA_API_KEY }}
           
           # Social Media
           INSTA_USER: ${{ secrets.INSTA_USER }}
