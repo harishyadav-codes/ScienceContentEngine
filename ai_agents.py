@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V85.2 - CINEMATIC SCENEGRAPH, B-ROLL FALLBACK & CV PIPELINE
+# ELITE ENTERPRISE V85.3 - CINEMATIC SCENEGRAPH, B-ROLL FALLBACK & CV PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Robust Scene Detection, JSON Metadata Parsing, and FFmpeg Fallbacks.
+# CV Update: High-Yield NASA Recall, UUID Isolation, Fast OpenCV Sampling.
 # ==============================================================================
 
 import os
@@ -18,6 +18,7 @@ import tempfile
 import threading
 import concurrent.futures
 import logging
+import uuid
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
@@ -914,32 +915,35 @@ Respond ONLY in valid JSON matching this structure:
 class NASAAcquisitionEngine:
     @staticmethod
     def get_short_video_url(search_query: str) -> Optional[str]:
-        """Queries NASA API and strictly verifies video is under 30s using JSON metadata first, OpenCV second."""
+        """Queries NASA API. Uses broad keywords to guarantee recall. Validates duration via JSON."""
         if not search_query: return None
         try:
-            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(search_query)}&media_type=video"
+            # Strip strict negative queries for NASA API to maximize raw recall.
+            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', search_query).strip()
+            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
             res = session.get(url, timeout=10)
             if res.status_code != 200: return None
             
             items = res.json().get("collection", {}).get("items", [])
-            for item in items[:5]: # Probing top 5 results
+            # Probe top 10 to ensure we find a valid <120s clip to slice from
+            for item in items[:10]: 
                 href_collection = item.get("href")
                 if not href_collection: continue
                 
-                # Fetch asset links
+                # Force HTTPS to prevent redirect packet drops
+                href_collection = href_collection.replace("http://", "https://")
                 coll_res = session.get(href_collection, timeout=5)
                 if coll_res.status_code != 200: continue
                 
                 links = coll_res.json()
-                mp4_links = [l for l in links if l.endswith("~mobile.mp4") or l.endswith("~orig.mp4")]
+                mp4_links = [l.replace("http://", "https://") for l in links if l.endswith("~mobile.mp4") or l.endswith("~orig.mp4")]
                 if not mp4_links: continue
                 
                 video_url = mp4_links[0]
-                
-                # ROBUST FIX 1: Prioritize NASA's metadata.json over OpenCV network streaming
-                metadata_links = [l for l in links if l.endswith("metadata.json")]
+                metadata_links = [l.replace("http://", "https://") for l in links if l.endswith("metadata.json")]
                 duration = None
                 
+                # Primary Defense: NASA Metadata Parsing
                 if metadata_links:
                     try:
                         meta_res = session.get(metadata_links[0], timeout=5)
@@ -947,18 +951,18 @@ class NASAAcquisitionEngine:
                             meta_data = meta_res.json()
                             duration_str = meta_data.get("AVAIL:Duration")
                             if duration_str:
-                                # Convert "HH:MM:SS" or "MM:SS" to total seconds
                                 parts = duration_str.split(':')
                                 duration = sum(float(x) * 60 ** i for i, x in enumerate(reversed(parts)))
                     except Exception:
-                        pass # Fall through to OpenCV if JSON parsing fails
+                        pass # Fall through to OpenCV
                 
                 if duration is not None:
-                    if duration <= 30.0:
+                    # Broadened to 120s max. SceneDetect will automatically extract the best short chunk anyway.
+                    if duration <= 120.0:
                         return video_url
-                    continue # Skip this video, too long
+                    continue 
                 
-                # ROBUST FIX 2: OpenCV Fallback if metadata is completely missing
+                # Secondary Defense: OpenCV Header Extraction Fallback
                 if CV_AVAILABLE:
                     try:
                         cap = cv2.VideoCapture(video_url)
@@ -969,12 +973,12 @@ class NASAAcquisitionEngine:
                             
                             if fps > 0 and frame_count > 0:
                                 cv_duration = frame_count / fps
-                                if cv_duration <= 30.0:
+                                if cv_duration <= 120.0:
                                     return video_url 
                     except Exception:
-                        pass # Silently catch network timeout
+                        pass
                 else:
-                    return video_url # Trust first hit if no CV or metadata
+                    return video_url 
                     
         except Exception as e:
             logger.warning(f"NASA API Acquisition Failed: {str(e)}. Triggering Fallback.")
@@ -983,35 +987,34 @@ class NASAAcquisitionEngine:
 class VideoProcessingEngine:
     @staticmethod
     def score_scene_sharpness(video_path: str, start_time: float, end_time: float) -> float:
-        """Scores a segment by calculating the Variance of Laplacian, avoiding `set()` inaccuracies."""
+        """Scores sharpness using Laplacian Variance. Highly optimized frame-jumping."""
         cap = cv2.VideoCapture(video_path)
         fps = cap.get(cv2.CAP_PROP_FPS)
-        
-        if fps <= 0: return 0.0
+        if fps <= 0: fps = 30.0 # Standard fallback
         
         start_frame = int(start_time * fps)
         end_frame = int(end_time * fps)
         
         sharpness_scores = []
-        frames_to_check = 10
+        frames_to_check = 5 # Reduced sampling to heavily optimize CPU usage
         total_frames = max(1, end_frame - start_frame)
         step = max(1, total_frames // frames_to_check)
         
         try:
-            # ROBUST FIX 3: Sequential reading instead of `set()` which breaks on bad codecs
-            current_frame = 0
-            while current_frame <= end_frame:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+            frames_read = 0
+            
+            while frames_read < frames_to_check:
                 ret, frame = cap.read()
                 if not ret: break
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                score = cv2.Laplacian(gray, cv2.CV_64F).var()
+                sharpness_scores.append(score)
+                frames_read += 1
                 
-                if current_frame >= start_frame and (current_frame - start_frame) % step == 0:
-                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                    score = cv2.Laplacian(gray, cv2.CV_64F).var()
-                    sharpness_scores.append(score)
-                    
-                    if len(sharpness_scores) >= frames_to_check:
-                        break
-                current_frame += 1
+                # Jump forward instantly without sequential decoding
+                current = cap.get(cv2.CAP_PROP_POS_FRAMES)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, current + step - 1)
         finally:
             cap.release()
             
@@ -1019,22 +1022,20 @@ class VideoProcessingEngine:
 
     @staticmethod
     def extract_best_scene(video_url: str) -> Optional[str]:
-        """Downloads, runs PySceneDetect, slices highest quality scene with strict FFmpeg fallback."""
+        """Downloads, detects scenes, slices highest quality, strictly prevents concurrency collisions."""
         if not CV_AVAILABLE: return None
         
         temp_dir = tempfile.gettempdir()
-        timestamp = int(time.time())
-        temp_video_path = os.path.join(temp_dir, f"nasa_raw_{timestamp}.mp4")
+        file_id = uuid.uuid4().hex[:8] # Prevent thread collision
+        temp_video_path = os.path.join(temp_dir, f"nasa_raw_{file_id}.mp4")
         
         try:
-            # Download video to disk
             with session.get(video_url, stream=True, timeout=20) as r:
                 r.raise_for_status()
                 with open(temp_video_path, 'wb') as f:
                     for chunk in r.iter_content(chunk_size=8192):
                         f.write(chunk)
             
-            # Detect scenes
             video = open_video(temp_video_path)
             scene_manager = SceneManager()
             scene_manager.add_detector(ContentDetector(threshold=27.0))
@@ -1042,9 +1043,8 @@ class VideoProcessingEngine:
             scenes = scene_manager.get_scene_list()
             
             if not scenes:
-                return temp_video_path # Video has no cuts, return whole file safely
+                return temp_video_path # Uncuttable, return safely
                 
-            # Score scenes and pick the sharpest one longer than 2 seconds
             best_scene = None
             best_score = -1.0
             
@@ -1060,21 +1060,27 @@ class VideoProcessingEngine:
             
             if not best_scene: return temp_video_path
             
-            # ROBUST FIX 4: Strict FFmpeg fallback. PySceneDetect crashes if FFmpeg isn't in PATH.
+            # Strict FFmpeg Split Fallback
             try:
                 split_video_ffmpeg(temp_video_path, [best_scene], output_dir=temp_dir, show_progress=False)
-                output_path = os.path.join(temp_dir, f"nasa_raw_{timestamp}-Scene-001.mp4")
+                expected_output = os.path.join(temp_dir, f"nasa_raw_{file_id}-Scene-001.mp4")
                 
-                if os.path.exists(output_path):
+                if os.path.exists(expected_output):
                     try: os.remove(temp_video_path) 
                     except OSError: pass
-                    return output_path
+                    return expected_output
+                else:
+                    # Failsafe path catching
+                    for f in os.listdir(temp_dir):
+                        if f.startswith(f"nasa_raw_{file_id}-Scene") and f.endswith(".mp4"):
+                            return os.path.join(temp_dir, f)
+                    return temp_video_path
             except Exception as ffmpeg_err:
-                logger.warning(f"FFmpeg split failed (Missing PATH?). Returning full video. Error: {ffmpeg_err}")
-                return temp_video_path # Quality preserved by returning the whole NASA video
+                logger.warning(f"FFmpeg split failed. Returning full video. Error: {ffmpeg_err}")
+                return temp_video_path 
                 
         except Exception as e:
-            logger.warning(f"Video CV Processing Failed: {str(e)}. Triggering Fallback.")
+            logger.warning(f"Video CV Processing Failed: {str(e)}. Triggering downstream text Fallback.")
         return None
 
 # ==============================================================================
@@ -1117,8 +1123,13 @@ class LegacyCompatibilityAdapter:
                     )
                     
                     if primary_provider == "NASA" and CV_AVAILABLE:
-                        logger.info(f"Triggering CV Acquisition for Scene {s2_node.scene_id}")
-                        video_url = NASAAcquisitionEngine.get_short_video_url(final_query)
+                        # ROBUST FIX: Strip overly-strict queries to guarantee a NASA API hit
+                        nasa_query = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
+                        if not nasa_query: 
+                            nasa_query = ValidationEngine.sanitize_abstract_words(global_subject)
+                            
+                        logger.info(f"Triggering CV Acquisition for Scene {s2_node.scene_id} [Query: {nasa_query}]")
+                        video_url = NASAAcquisitionEngine.get_short_video_url(nasa_query)
                         if video_url:
                             extracted_path = VideoProcessingEngine.extract_best_scene(video_url)
                             if extracted_path:
