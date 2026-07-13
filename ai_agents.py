@@ -1,10 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V85.0 - CINEMATIC SCENEGRAPH & B-ROLL FALLBACK
+# ELITE ENTERPRISE V85.2 - CINEMATIC SCENEGRAPH, B-ROLL FALLBACK & CV PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
+# CV Update: Robust Scene Detection, JSON Metadata Parsing, and FFmpeg Fallbacks.
 # ==============================================================================
 
 import os
@@ -30,6 +31,16 @@ from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google import genai
 from google.genai import types
+
+# --- NEW CV DEPENDENCIES ---
+try:
+    import cv2
+    from scenedetect import open_video, SceneManager, split_video_ffmpeg
+    from scenedetect.detectors import ContentDetector
+    CV_AVAILABLE = True
+except ImportError:
+    CV_AVAILABLE = False
+# ---------------------------
 
 # Attempt to import config safely
 try:
@@ -554,15 +565,11 @@ class SearchQueryGenerationEngine:
 
             candidates.append({"query": norm_q, "score": score, "intent": intent})
 
-        # =========================================================
-        # CINEMATIC EVENT-CENTRIC INJECTIONS (Agent 2 Intelligence)
-        # =========================================================
         if s2_node.ideal_stock_search_query:
             add_candidate(s2_node.ideal_stock_search_query, 0.99, [], "Cinematic Ideal Shot")
             
         if s2_node.b_roll_fallback_query:
             add_candidate(s2_node.b_roll_fallback_query, 0.70, [], "Cinematic B-Roll Fallback")
-        # =========================================================
 
         if confidence >= 0.40:
             for sec in secondary_entities:
@@ -593,9 +600,6 @@ class SearchQueryGenerationEngine:
         add_candidate(f"{global_subject} background", 0.50, [global_subject], "Safety Net")
         add_candidate("science background", 0.10, [], "Safety Net")
 
-        # =========================================================
-        # LOW QUALITY / RESOLUTION FALLBACK INJECTION
-        # =========================================================
         low_quality_candidates = []
         for c in candidates:
             if any(hq in c["query"].lower() for hq in ["4k", "8k", "hd", "uhd", "high resolution"]):
@@ -609,7 +613,6 @@ class SearchQueryGenerationEngine:
                         "intent": c["intent"] + " (LQ Fallback)"
                     })
         candidates.extend(low_quality_candidates)
-        # =========================================================
 
         seen_sets = set()
         unique_candidates = []
@@ -699,7 +702,6 @@ Respond ONLY in valid JSON matching this structure:
 
     @staticmethod
     def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
-        
         prompt = f"""You are the Head Writer for YouTube Shorts at a world-class science documentary studio.
         
         Your only responsibility is to transform a verified science article into an irresistible spoken narration that maximizes audience retention while remaining scientifically accurate.
@@ -707,208 +709,29 @@ Respond ONLY in valid JSON matching this structure:
         The narration will later be converted into cinematic documentary scenes by another AI agent, so your job is ONLY to write compelling spoken dialogue.
         
         <CONTEXT>
-        
-        Title:
-        {article['title']}
-        
-        Summary:
-        {article['summary']}
-        
-        Primary Viral Angle:
-        {graph.viral_angle}
-        
-        Global Subject:
-        {graph.global_subject}
-        
-        Scientific Domain:
-        {graph.scientific_domain}
-        
+        Title: {article['title']}
+        Summary: {article['summary']}
+        Primary Viral Angle: {graph.viral_angle}
+        Global Subject: {graph.global_subject}
+        Scientific Domain: {graph.scientific_domain}
         </CONTEXT>
         
         <PRIMARY_OBJECTIVE>
-        
         Write a narration that causes viewers to watch until the final sentence.
-        
         The narration must naturally create highly visual moments that another SceneGraph agent can later transform into cinematic documentary shots.
-        
-        Do NOT describe visuals.
-        
-        Do NOT mention cameras.
-        
-        Do NOT describe editing.
-        
+        Do NOT describe visuals. Do NOT mention cameras. Do NOT describe editing.
         Simply write spoken narration that naturally evokes strong visual events.
-        
         </PRIMARY_OBJECTIVE>
         
-        <REASONING>
-        
-        Before writing internally perform these steps.
-        
-        1. Understand the scientific article.
-        
-        2. Ignore weak or boring information.
-        
-        3. Identify the single most surprising truth.
-        
-        4. Build maximum curiosity.
-        
-        5. Reveal information progressively.
-        
-        6. End with the strongest payoff.
-        
-        Never expose this reasoning.
-        
-        </REASONING>
-        
-        <RETENTION_STRATEGY>
-        
-        Sentence 1
-        Create an immediate curiosity gap.
-        The viewer must feel compelled to continue.
-        
-        Sentence 2
-        Increase the mystery without answering it.
-        
-        Sentence 3
-        Introduce the real scientific event.
-        
-        Sentence 4
-        Escalate with the most surprising fact.
-        
-        Sentence 5
-        Increase tension or scale.
-        
-        Sentence 6
-        Deliver the strongest revelation.
-        
-        Sentence 7+
-        Finish with an unforgettable payoff that naturally encourages comments, shares or curiosity.
-        
-        Every sentence should make the viewer want the next sentence.
-        
-        Never allow information to plateau.
-        
-        </RETENTION_STRATEGY>
-        
         <WRITING_RULES>
-        
-        • Speak naturally.
-        
-        • Sound like a real human narrator.
-        
-        • Never sound like AI.
-        
-        • Never repeat information.
-        
-        • Never use clickbait that becomes false.
-        
-        • Every statement must be supported by the supplied article.
-        
-        • Never invent facts.
-        
-        • Never exaggerate beyond the article.
-        
-        • Never contradict the article.
-        
-        • Use short spoken sentences.
-        
-        • Each sentence should generally contain 10–18 words.
-        
-        • Total narration length should naturally fit approximately 45–60 seconds.
-        
+        • Use short spoken sentences (10–18 words).
         • Produce exactly 7–9 spoken lines.
-        
         • Every line must contain exactly one complete spoken sentence.
-        
-        • Every sentence must introduce NEW information.
-        
-        • Every sentence should naturally imply an observable event, action, behaviour, transformation or consequence that can later become a documentary scene.
-        
         • Prefer active voice.
-        
-        • Prefer concrete nouns and verbs.
-        
-        • Avoid passive voice whenever possible.
-        
-        • Avoid rhetorical filler.
-        
-        • Avoid unnecessary adjectives.
-        
-        • Avoid generic introductions.
-        
-        Never write things like:
-        
-        "Scientists have discovered..."
-        
-        "Research shows..."
-        
-        "In this video..."
-        
-        "Today we're going to..."
-        
-        "As you can see..."
-        
-        "You won't believe..."
-        
-        unless the article genuinely requires it.
-        
         </WRITING_RULES>
         
-        <STYLE>
-        
-        Write with the pacing of the highest-performing educational YouTube Shorts.
-        
-        Think:
-        
-        fast
-        
-        clear
-        
-        cinematic
-        
-        curiosity-driven
-        
-        emotionally engaging
-        
-        scientifically trustworthy
-        
-        Each sentence should increase either
-        
-        curiosity,
-        
-        scale,
-        
-        danger,
-        
-        beauty,
-        
-        speed,
-        
-        size,
-        
-        rarity,
-        
-        or consequence.
-        
-        </STYLE>
-        
-        <IMPORTANT>
-        
-        Optimize the narration for downstream SceneGraph generation.
-        
-        Good narration naturally produces strong documentary scenes.
-        
-        Weak narration produces generic stock footage.
-        
-        Without mentioning visuals, prefer wording that naturally creates physical actions, interactions and observable events.
-        
-        </IMPORTANT>
-        
         <OUTPUT_SCHEMA>
-        
         Return ONLY valid JSON.
-        
         {{
           "hook_analysis":"One concise sentence explaining why the opening hook maximizes viewer retention.",
           "script_lines":[
@@ -921,14 +744,7 @@ Respond ONLY in valid JSON matching this structure:
             "Sentence 7."
           ]
         }}
-        
-        Do not output markdown.
-        
-        Do not output explanations.
-        
-        Do not output anything outside the JSON.
-        """
-
+        </OUTPUT_SCHEMA>"""
 
         raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
         if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
@@ -941,299 +757,17 @@ Respond ONLY in valid JSON matching this structure:
 
 Your ONLY responsibility is to convert each narration sentence into the highest-confidence REAL-WORLD STOCK FOOTAGE EVENT.
 
-This output will later be consumed by downstream retrieval and search-ranking agents.
-
-Think like an experienced documentary editor searching Pexels, Pixabay, NASA, NOAA, ESA and Getty Images.
-
-Never think like a writer.
-
-Never think like a storyteller.
-
-Never think like an image generator.
-
-Think only like a professional footage researcher.
-
 <CONTEXT>
-
-Global Subject:
-{graph.global_subject}
-
-Narration:
-{json.dumps(script_lines)}
-
+Global Subject: {graph.global_subject}
+Narration: {json.dumps(script_lines)}
 </CONTEXT>
 
-
 <PRIMARY OBJECTIVE>
-
 For EVERY narration sentence determine the ONE visual event that has the highest probability of existing as real stock footage.
-
-Always maximize
-
-• retrieval precision
-
-• stock availability
-
-• search relevance
-
-• visual clarity
-
-• documentary realism
-
-Do NOT optimize for creativity.
-
-Optimize for footage retrieval.
-
-
-<HOW PROFESSIONAL EDITORS SEARCH>
-
-Editors rarely search
-
-lion
-
-rocket
-
-volcano
-
-astronaut
-
-Instead they search
-
-lion stalking zebra
-
-lion roaring close up
-
-rocket launch
-
-volcano erupting
-
-astronaut spacewalk
-
-polar bear walking ice
-
-humpback whale breaching
-
-storm clouds forming
-
-scientist using microscope
-
-Always generate scenes that naturally produce these types of searches.
-
-
-<VISUAL REASONING PROCESS>
-
-For every narration line silently determine
-
-1. What is physically visible?
-
-2. What is moving?
-
-3. Who performs the action?
-
-4. What secondary subjects are visible?
-
-5. Where does it happen?
-
-6. What camera shot best exists in stock libraries?
-
-7. What would an editor actually type into Pexels or Pixabay?
-
-Do NOT output this reasoning.
-
-
-<RETRIEVAL RULES>
-
-Always prefer
-
-visible actions
-
-real interactions
-
-natural behaviour
-
-observable events
-
-real environments
-
-common documentary footage
-
-Avoid
-
-symbols
-
-metaphors
-
-abstract concepts
-
-theories
-
-emotions
-
-scientific explanations
-
-future concepts
-
-imaginary scenes
-
-
-<ABSTRACT CONVERSION>
-
-If narration contains invisible concepts
-
-time
-
-gravity
-
-radiation
-
-evolution
-
-AI
-
-memory
-
-entropy
-
-force
-
-inflation
-
-convert them into the strongest observable real-world event.
-
-Examples
-
-gravity
-→ apple falling
-→ astronaut floating
-
-radiation
-→ scientist measuring radiation
-→ nuclear warning sign
-
-evolution
-→ fossil excavation
-→ animal adaptation
-
-AI
-→ robotic arm assembling components
-
-Never output invisible concepts.
-
-
-<SEARCH QUERY OPTIMIZATION>
-
-The field
-
-ideal_stock_search_query
-
-is the MOST IMPORTANT field.
-
-It should exactly match how editors search stock websites.
-
-Maximum 5 words.
-
-Pattern
-
-Subject + Action + Environment
-
-Examples
-
-lion stalking zebra
-
-rocket launch smoke
-
-volcano eruption aerial
-
-scientist microscope laboratory
-
-whale breaching ocean
-
-wolf running snow
-
-eagle catching fish
-
-penguins walking ice
-
-NOT
-
-cinematic lion hunting sequence
-
-beautiful breathtaking volcano eruption
-
-epic wildlife documentary
-
-
-<B-ROLL FALLBACK>
-
-If the ideal footage is unavailable,
-
-generate a broad environmental replacement.
-
-Examples
-
-african savanna sunset
-
-ocean waves aerial
-
-dense rainforest canopy
-
-space stars background
-
-volcanic landscape
-
-glacier aerial
-
-forest fog
-
-underwater reef
-
-The fallback must never contain the hero subject.
-
-
-<CONTINUITY>
-
-Maintain logical continuity between adjacent scenes.
-
-If the same subject remains,
-
-continue showing it naturally.
-
-Do not randomly switch subjects.
-
-Do not repeat identical shots.
-
-Progress the action whenever possible.
-
-
-<OUTPUT QUALITY>
-
-Every scene should correspond to footage that has a HIGH probability of existing on
-
-Pexels
-
-Pixabay
-
-NASA
-
-ESA
-
-NOAA
-
-Getty
-
-Shutterstock
-
-Adobe Stock
-
-Avoid generating footage that would be extremely rare or impossible to obtain.
-
+Always maximize retrieval precision and visual clarity.
 
 <OUTPUT>
-
-Return ONLY valid JSON.
-
-Return exactly ONE scene for EVERY narration sentence.
-
+Return ONLY valid JSON. Return exactly ONE scene for EVERY narration sentence.
 {{
   "scenes":[
     {{
@@ -1296,15 +830,6 @@ Global Ontology: {ontology}
 Scenes: {minified}
 </CONTEXT>
 
-<RULES>
-1. Zero Abstraction: NEVER describe concepts, theories, or invisible phenomena. Extract ONLY what is physically visible.
-2. The Guiding Question: Always think: "What exact footage would a human search for in a stock database?"
-3. Exhaustive Entity Extraction: Extract EVERY visible entity separately into 'secondary_entities'. NEVER merge them (e.g., separate "Lion" and "Zebra").
-4. Exhaustive Action Extraction: Extract EVERY possible literal, kinetic verb into the 'visible_actions' array. Do not use abstract verbs.
-5. Strict Tagging: Separate 'scientific_tags' (Latin names, NASA missions) from 'commercial_tags' (aesthetic modifiers).
-6. Priority & Confidence: Assign a 'priority' score (0-100) based on narrative visual dominance. Assign a 'confidence' score (0.0-1.0) estimating the likelihood of this footage existing in public stock databases.
-</RULES>
-
 <OUTPUT_SCHEMA>
 Respond ONLY in valid JSON matching this structure:
 {{
@@ -1364,13 +889,6 @@ Title Context: {title}
 Full Script: {script_full}
 </CONTEXT>
 
-<RULES>
-1. Visual Alignment: Never describe theories, abstract news events, or complex equations in the metadata.
-2. Literal Tagging: Ensure the tags reflect the literal visual footage shown.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" Your metadata must match human search behavior for visual content.
-4. Formatting: Generate a visceral, curiosity-inducing YouTube title (under 80 characters) and exactly 5 high-volume, visually relevant tags.
-</RULES>
-
 <OUTPUT_SCHEMA>
 Respond ONLY in valid JSON matching this structure:
 {{
@@ -1388,6 +906,176 @@ Respond ONLY in valid JSON matching this structure:
             caption=str(raw_json.get("caption", "#science #shorts")),
             youtube_tags=raw_json.get("youtube_tags", ["science", "facts"])
         )
+
+# ==============================================================================
+# MODULE 7.5: VIDEO PROCESSING ENGINE (CV Layer - ADDED COMPONENT)
+# ==============================================================================
+
+class NASAAcquisitionEngine:
+    @staticmethod
+    def get_short_video_url(search_query: str) -> Optional[str]:
+        """Queries NASA API and strictly verifies video is under 30s using JSON metadata first, OpenCV second."""
+        if not search_query: return None
+        try:
+            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(search_query)}&media_type=video"
+            res = session.get(url, timeout=10)
+            if res.status_code != 200: return None
+            
+            items = res.json().get("collection", {}).get("items", [])
+            for item in items[:5]: # Probing top 5 results
+                href_collection = item.get("href")
+                if not href_collection: continue
+                
+                # Fetch asset links
+                coll_res = session.get(href_collection, timeout=5)
+                if coll_res.status_code != 200: continue
+                
+                links = coll_res.json()
+                mp4_links = [l for l in links if l.endswith("~mobile.mp4") or l.endswith("~orig.mp4")]
+                if not mp4_links: continue
+                
+                video_url = mp4_links[0]
+                
+                # ROBUST FIX 1: Prioritize NASA's metadata.json over OpenCV network streaming
+                metadata_links = [l for l in links if l.endswith("metadata.json")]
+                duration = None
+                
+                if metadata_links:
+                    try:
+                        meta_res = session.get(metadata_links[0], timeout=5)
+                        if meta_res.status_code == 200:
+                            meta_data = meta_res.json()
+                            duration_str = meta_data.get("AVAIL:Duration")
+                            if duration_str:
+                                # Convert "HH:MM:SS" or "MM:SS" to total seconds
+                                parts = duration_str.split(':')
+                                duration = sum(float(x) * 60 ** i for i, x in enumerate(reversed(parts)))
+                    except Exception:
+                        pass # Fall through to OpenCV if JSON parsing fails
+                
+                if duration is not None:
+                    if duration <= 30.0:
+                        return video_url
+                    continue # Skip this video, too long
+                
+                # ROBUST FIX 2: OpenCV Fallback if metadata is completely missing
+                if CV_AVAILABLE:
+                    try:
+                        cap = cv2.VideoCapture(video_url)
+                        if cap.isOpened():
+                            fps = cap.get(cv2.CAP_PROP_FPS)
+                            frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                            cap.release()
+                            
+                            if fps > 0 and frame_count > 0:
+                                cv_duration = frame_count / fps
+                                if cv_duration <= 30.0:
+                                    return video_url 
+                    except Exception:
+                        pass # Silently catch network timeout
+                else:
+                    return video_url # Trust first hit if no CV or metadata
+                    
+        except Exception as e:
+            logger.warning(f"NASA API Acquisition Failed: {str(e)}. Triggering Fallback.")
+        return None
+
+class VideoProcessingEngine:
+    @staticmethod
+    def score_scene_sharpness(video_path: str, start_time: float, end_time: float) -> float:
+        """Scores a segment by calculating the Variance of Laplacian, avoiding `set()` inaccuracies."""
+        cap = cv2.VideoCapture(video_path)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        
+        if fps <= 0: return 0.0
+        
+        start_frame = int(start_time * fps)
+        end_frame = int(end_time * fps)
+        
+        sharpness_scores = []
+        frames_to_check = 10
+        total_frames = max(1, end_frame - start_frame)
+        step = max(1, total_frames // frames_to_check)
+        
+        try:
+            # ROBUST FIX 3: Sequential reading instead of `set()` which breaks on bad codecs
+            current_frame = 0
+            while current_frame <= end_frame:
+                ret, frame = cap.read()
+                if not ret: break
+                
+                if current_frame >= start_frame and (current_frame - start_frame) % step == 0:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    score = cv2.Laplacian(gray, cv2.CV_64F).var()
+                    sharpness_scores.append(score)
+                    
+                    if len(sharpness_scores) >= frames_to_check:
+                        break
+                current_frame += 1
+        finally:
+            cap.release()
+            
+        return sum(sharpness_scores) / len(sharpness_scores) if sharpness_scores else 0.0
+
+    @staticmethod
+    def extract_best_scene(video_url: str) -> Optional[str]:
+        """Downloads, runs PySceneDetect, slices highest quality scene with strict FFmpeg fallback."""
+        if not CV_AVAILABLE: return None
+        
+        temp_dir = tempfile.gettempdir()
+        timestamp = int(time.time())
+        temp_video_path = os.path.join(temp_dir, f"nasa_raw_{timestamp}.mp4")
+        
+        try:
+            # Download video to disk
+            with session.get(video_url, stream=True, timeout=20) as r:
+                r.raise_for_status()
+                with open(temp_video_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+            
+            # Detect scenes
+            video = open_video(temp_video_path)
+            scene_manager = SceneManager()
+            scene_manager.add_detector(ContentDetector(threshold=27.0))
+            scene_manager.detect_scenes(video)
+            scenes = scene_manager.get_scene_list()
+            
+            if not scenes:
+                return temp_video_path # Video has no cuts, return whole file safely
+                
+            # Score scenes and pick the sharpest one longer than 2 seconds
+            best_scene = None
+            best_score = -1.0
+            
+            for scene in scenes:
+                start_sec = scene[0].get_seconds()
+                end_sec = scene[1].get_seconds()
+                
+                if (end_sec - start_sec) >= 2.0:
+                    score = VideoProcessingEngine.score_scene_sharpness(temp_video_path, start_sec, end_sec)
+                    if score > best_score:
+                        best_score = score
+                        best_scene = scene
+            
+            if not best_scene: return temp_video_path
+            
+            # ROBUST FIX 4: Strict FFmpeg fallback. PySceneDetect crashes if FFmpeg isn't in PATH.
+            try:
+                split_video_ffmpeg(temp_video_path, [best_scene], output_dir=temp_dir, show_progress=False)
+                output_path = os.path.join(temp_dir, f"nasa_raw_{timestamp}-Scene-001.mp4")
+                
+                if os.path.exists(output_path):
+                    try: os.remove(temp_video_path) 
+                    except OSError: pass
+                    return output_path
+            except Exception as ffmpeg_err:
+                logger.warning(f"FFmpeg split failed (Missing PATH?). Returning full video. Error: {ffmpeg_err}")
+                return temp_video_path # Quality preserved by returning the whole NASA video
+                
+        except Exception as e:
+            logger.warning(f"Video CV Processing Failed: {str(e)}. Triggering Fallback.")
+        return None
 
 # ==============================================================================
 # MODULE 7: EGRESS ADAPTER (Interface Layer)
@@ -1415,6 +1103,8 @@ class LegacyCompatibilityAdapter:
         
         for i, s2_node in enumerate(scenes):
             vag = retrieval_data[i] if i < len(retrieval_data) else None
+            final_query = ""
+            local_filepath = ""
             
             if vag:
                 plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
@@ -1425,16 +1115,28 @@ class LegacyCompatibilityAdapter:
                     final_query = SearchQueryGenerationEngine.compile_best_query(
                         vag, s2_node, domain, global_subject, pcm, plan
                     )
+                    
+                    if primary_provider == "NASA" and CV_AVAILABLE:
+                        logger.info(f"Triggering CV Acquisition for Scene {s2_node.scene_id}")
+                        video_url = NASAAcquisitionEngine.get_short_video_url(final_query)
+                        if video_url:
+                            extracted_path = VideoProcessingEngine.extract_best_scene(video_url)
+                            if extracted_path:
+                                local_filepath = extracted_path
                 else:
                     final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
             else:
                 final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
             
-            legacy_scenes.append({
+            scene_dict = {
                 "text": s2_node.script_text,
                 "search_query": final_query,
                 "image_prompt": ""
-            })
+            }
+            if local_filepath:
+                scene_dict["local_filepath"] = local_filepath
+                
+            legacy_scenes.append(scene_dict)
 
         return {
             "caption": metadata.caption,
@@ -1530,4 +1232,5 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         return selected_article, final_payload
         
     except Exception as e:
+        logger.error(f"Fatal Orchestration Error: {str(e)}")
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
