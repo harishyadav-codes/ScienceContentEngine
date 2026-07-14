@@ -1,12 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.1 - CINEMATIC SCENEGRAPH & VLM PIPELINE
+# ELITE ENTERPRISE V86.1 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Local Vision-Language Model (CLIP) Validation & Timestamp Extraction.
-# Fix Applied: Robust HF Tensor Extraction for BaseModelOutputWithPooling compatibility.
+# CV Update: Coarse-to-Fine Robust Vision-Language Model Validation & Timestamp Localization.
 # ==============================================================================
 
 import os
@@ -900,7 +899,7 @@ class VLMEngine:
             from transformers import CLIPProcessor, CLIPModel
             
             if torch.cuda.is_available(): cls._device = "cuda"
-            elif torch.backends.mps.is_available(): cls._device = "mps"
+            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
             else: cls._device = "cpu"
             
             logger.info(f"Loading VLM (CLIP) on {cls._device}...")
@@ -908,87 +907,132 @@ class VLMEngine:
             cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
             cls._loaded = True
         except Exception as e:
-            logger.warning(f"VLM load failed ({e}). Reverting to Sharpness CV fallback.")
+            logger.warning(f"VLM load failed ({e}). Reverting to timestamp SceneDetect fallback.")
             cls._loaded = False
 
     @classmethod
     def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
         if not cls._loaded: cls.load()
         if not cls._loaded:
-            return True, 0.0, float(window_sec) # Fallback to standard flow if missing
+            return True, 0.0, float(window_sec)
 
         import cv2
         import torch
+        import torch.nn.functional as F
         from PIL import Image
 
-        cap = cv2.VideoCapture(video_path)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if fps <= 0: fps = 30.0
-        
-        frames, timestamps = [], []
-        frame_interval = max(1, int(fps)) 
-        
-        success, frame = cap.read()
-        count = 0
-        while success and count < int(fps * 120): 
-            if count % frame_interval == 0:
-                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                frames.append(Image.fromarray(frame_rgb))
-                timestamps.append(count / fps)
-            success, frame = cap.read()
-            count += 1
-        cap.release()
+        cap = None
+        try:
+            cap = cv2.VideoCapture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if fps <= 0: fps = 30.0
+            
+            duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
+            if duration_sec <= 0: return False, 0.0, 0.0
+            if duration_sec > 120.0: duration_sec = 120.0 # Strict memory cap
 
-        if not frames: return False, 0.0, 0.0
+            # --- Coarse Hierarchical Pass (Every 2s) ---
+            coarse_interval = 2.0
+            coarse_frames, coarse_times = [], []
+            t = 0.0
+            while t < duration_sec:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    coarse_times.append(t)
+                t += coarse_interval
+            
+            if not coarse_frames: return False, 0.0, 0.0
 
-        batch_size = 16
-        similarities = []
-        
-        # FIX: Robustly extracts the Tensor, handling BaseModelOutputWithPooling dynamically across HF versions
-        def extract_tensor(embeds, proj_name):
-            if isinstance(embeds, torch.Tensor): return embeds
-            if hasattr(embeds, "text_embeds"): return embeds.text_embeds
-            if hasattr(embeds, "image_embeds"): return embeds.image_embeds
-            if hasattr(embeds, "pooler_output"):
-                pooler = embeds.pooler_output
-                proj = getattr(cls._model, proj_name, None)
-                return proj(pooler) if proj is not None else pooler
-            if isinstance(embeds, (tuple, list)): return embeds[0]
-            return embeds
+            with torch.no_grad():
+                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True).to(cls._device)
+                t_feat = cls._model.get_text_features(**text_inputs)
+                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0] # Transformers compatibility
+                text_embeds = F.normalize(t_feat, p=2, dim=-1)
 
-        with torch.no_grad():
-            text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True).to(cls._device)
-            text_embeds_raw = cls._model.get_text_features(**text_inputs)
-            text_embeds = extract_tensor(text_embeds_raw, "text_projection")
-            text_embeds = text_embeds / text_embeds.norm(dim=-1, keepdim=True)
-
-            for i in range(0, len(frames), batch_size):
-                batch_frames = frames[i:i+batch_size]
-                image_inputs = cls._processor(images=batch_frames, return_tensors="pt").to(cls._device)
-                image_embeds_raw = cls._model.get_image_features(**image_inputs)
-                image_embeds = extract_tensor(image_embeds_raw, "visual_projection")
-                image_embeds = image_embeds / image_embeds.norm(dim=-1, keepdim=True)
+                coarse_embeds_list = []
+                bsz = 16
+                for i in range(0, len(coarse_frames), bsz):
+                    batch = coarse_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_feat = cls._model.get_image_features(**i_inputs)
+                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
+                    coarse_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
                 
-                cos_sim = (image_embeds @ text_embeds.T).squeeze(-1).cpu().numpy()
-                if cos_sim.ndim == 0: similarities.append(float(cos_sim))
-                else: similarities.extend(cos_sim.tolist())
+                coarse_embeds = torch.cat(coarse_embeds_list, dim=0)
+                cos_sim_coarse = (coarse_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
+                if not isinstance(cos_sim_coarse, list): cos_sim_coarse = [cos_sim_coarse]
 
-        if not similarities: return False, 0.0, 0.0
+            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
+            best_c_t = coarse_times[best_c_idx]
+            best_c_score = cos_sim_coarse[best_c_idx]
 
-        max_avg, best_start_idx = -1.0, 0
-        for i in range(len(similarities)):
-            end_idx = min(i + window_sec, len(similarities))
-            window_sims = similarities[i:end_idx]
-            avg_sim = sum(window_sims) / len(window_sims)
-            if avg_sim > max_avg:
-                max_avg, best_start_idx = avg_sim, i
+            # Fast semantic rejection to prevent wasted compute
+            if best_c_score < threshold * 0.7:
+                return False, 0.0, 0.0
+
+            # --- Fine Localization Pass (Around Coarse Peak) ---
+            fine_start = max(0.0, best_c_t - 4.0)
+            fine_end = min(duration_sec, best_c_t + 4.0)
+            fine_interval = 0.5
+            fine_frames, fine_times = [], []
+            
+            t = fine_start
+            while t <= fine_end:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    fine_times.append(t)
+                t += fine_interval
+            
+            if not fine_frames: return False, 0.0, 0.0
+
+            with torch.no_grad():
+                fine_embeds_list = []
+                for i in range(0, len(fine_frames), bsz):
+                    batch = fine_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_feat = cls._model.get_image_features(**i_inputs)
+                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
+                    fine_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
                 
-        if max_avg < threshold:
+                fine_embeds = torch.cat(fine_embeds_list, dim=0)
+                cos_sim_fine = (fine_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
+                if not isinstance(cos_sim_fine, list): cos_sim_fine = [cos_sim_fine]
+            
+            # Semantic continuous timestamp localization (Dense Segment Extractor)
+            max_avg = -1.0
+            best_start_idx = 0
+            frames_in_window = max(1, int(window_sec / fine_interval))
+            
+            for i in range(len(cos_sim_fine)):
+                end_idx = min(i + frames_in_window, len(cos_sim_fine))
+                window_sims = cos_sim_fine[i:end_idx]
+                avg = sum(window_sims) / len(window_sims)
+                if avg > max_avg:
+                    max_avg = avg
+                    best_start_idx = i
+            
+            if max_avg < threshold:
+                return False, 0.0, 0.0
+                
+            start_t = fine_times[best_start_idx]
+            end_t = min(start_t + window_sec, fine_times[-1] if fine_times else start_t + window_sec)
+            
+            return True, start_t, end_t
+            
+        except Exception as e:
+            logger.error(f"Localized VLM inference exception: {e}")
             return False, 0.0, 0.0
-
-        start_t = timestamps[best_start_idx]
-        end_t = min(start_t + window_sec, timestamps[-1] if timestamps else start_t + window_sec)
-        return True, start_t, end_t
+        finally:
+            if cap: cap.release()
+            try:
+                import torch
+                if torch.cuda.is_available(): torch.cuda.empty_cache()
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
+            except: pass
 
 class APIFetchers:
     @staticmethod
@@ -1016,7 +1060,7 @@ class APIFetchers:
                         "title": item.get("data", [{}])[0].get("title", ""),
                         "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
                         "description": item.get("data", [{}])[0].get("description", ""),
-                        "duration": 30.0 # Default assumption if JSON missing
+                        "duration": 30.0
                     })
         except Exception: pass
         return candidates
@@ -1128,6 +1172,7 @@ class VLMVideoRetrievalOrchestrator:
                     passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
+                        # Only use SceneDetect if VLM couldn't load but semantic validation passed by default
                         if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
                             try:
                                 video = open_video(temp_vid)
