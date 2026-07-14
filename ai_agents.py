@@ -1,11 +1,12 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.0 - CINEMATIC SCENEGRAPH & VLM PIPELINE
+# ELITE ENTERPRISE V86.1 - CINEMATIC SCENEGRAPH & VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
 # CV Update: Local Vision-Language Model (CLIP) Validation & Timestamp Extraction.
+# Fix Applied: Robust HF Tensor Extraction for BaseModelOutputWithPooling compatibility.
 # ==============================================================================
 
 import os
@@ -897,7 +898,6 @@ class VLMEngine:
         try:
             import torch
             from transformers import CLIPProcessor, CLIPModel
-            from PIL import Image
             
             if torch.cuda.is_available(): cls._device = "cuda"
             elif torch.backends.mps.is_available(): cls._device = "mps"
@@ -926,11 +926,11 @@ class VLMEngine:
         if fps <= 0: fps = 30.0
         
         frames, timestamps = [], []
-        frame_interval = max(1, int(fps)) # Extract 1 FPS for speed and safety
+        frame_interval = max(1, int(fps)) 
         
         success, frame = cap.read()
         count = 0
-        while success and count < int(fps * 120): # Hard cap at 120s to prevent OOM
+        while success and count < int(fps * 120): 
             if count % frame_interval == 0:
                 frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 frames.append(Image.fromarray(frame_rgb))
@@ -944,15 +944,29 @@ class VLMEngine:
         batch_size = 16
         similarities = []
         
+        # FIX: Robustly extracts the Tensor, handling BaseModelOutputWithPooling dynamically across HF versions
+        def extract_tensor(embeds, proj_name):
+            if isinstance(embeds, torch.Tensor): return embeds
+            if hasattr(embeds, "text_embeds"): return embeds.text_embeds
+            if hasattr(embeds, "image_embeds"): return embeds.image_embeds
+            if hasattr(embeds, "pooler_output"):
+                pooler = embeds.pooler_output
+                proj = getattr(cls._model, proj_name, None)
+                return proj(pooler) if proj is not None else pooler
+            if isinstance(embeds, (tuple, list)): return embeds[0]
+            return embeds
+
         with torch.no_grad():
             text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True).to(cls._device)
-            text_embeds = cls._model.get_text_features(**text_inputs)
+            text_embeds_raw = cls._model.get_text_features(**text_inputs)
+            text_embeds = extract_tensor(text_embeds_raw, "text_projection")
             text_embeds = text_embeds / text_embeds.norm(dim=-1, keepdim=True)
 
             for i in range(0, len(frames), batch_size):
                 batch_frames = frames[i:i+batch_size]
                 image_inputs = cls._processor(images=batch_frames, return_tensors="pt").to(cls._device)
-                image_embeds = cls._model.get_image_features(**image_inputs)
+                image_embeds_raw = cls._model.get_image_features(**image_inputs)
+                image_embeds = extract_tensor(image_embeds_raw, "visual_projection")
                 image_embeds = image_embeds / image_embeds.norm(dim=-1, keepdim=True)
                 
                 cos_sim = (image_embeds @ text_embeds.T).squeeze(-1).cpu().numpy()
@@ -1072,7 +1086,6 @@ class VLMVideoRetrievalOrchestrator:
 
     @staticmethod
     def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
-        """Subprocess FFmpeg for precise extraction, avoiding SceneDetect bloat."""
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         cmd = [
             "ffmpeg", "-y", "-i", video_path,
@@ -1091,7 +1104,6 @@ class VLMVideoRetrievalOrchestrator:
 
     @staticmethod
     def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, provider: str) -> Tuple[str, str]:
-        """Runs the complete VLM extraction pipeline independently for a scene."""
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
@@ -1100,18 +1112,15 @@ class VLMVideoRetrievalOrchestrator:
             for query in queries:
                 logger.info(f"[{provider}] VLM Search Stage {stage} | Query: '{query}'")
                 
-                # Fetch Phase
                 candidates = []
                 if provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, provider)
-                elif provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) # Coverr uses Pexels fallback
+                elif provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
                 elif provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
                 
-                # Pre-Rank Phase
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
                 
-                # Validate & Extract Phase
                 for cand in ranked_candidates:
                     temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
                     if not temp_vid: continue
@@ -1119,7 +1128,6 @@ class VLMVideoRetrievalOrchestrator:
                     passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
-                        # Ensure we always return CV Sharpness fallback if VLM wasn't strictly active
                         if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
                             try:
                                 video = open_video(temp_vid)
@@ -1176,14 +1184,12 @@ class LegacyCompatibilityAdapter:
                 pcm = ppe.get_provider_capability(primary_provider)
                 
                 if pcm:
-                    # Execute advanced VLM Pipeline for all providers
                     if primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
                         q, path = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
                         if path:
                             final_query = q
                             local_filepath = path
                             
-                    # Fallback if VLM Pipeline completely failed to find a match
                     if not final_query:
                         final_query = SearchQueryGenerationEngine.compile_best_query(vag, s2_node, domain, global_subject, pcm, plan)
                 else:
