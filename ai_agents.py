@@ -799,7 +799,10 @@ class VLMEngine:
             if cls._loaded: return
             try:
                 import torch
+                import transformers
                 from transformers import CLIPProcessor, CLIPModel
+                
+                logger.debug(f"Transformers Version: {transformers.__version__}")
                 
                 if torch.cuda.is_available(): cls._device = "cuda"
                 elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
@@ -814,6 +817,54 @@ class VLMEngine:
                 cls._loaded = False
 
     @classmethod
+    def _extract_valid_embeddings(cls, raw_output: Any, expected_dim: int = 2) -> 'torch.Tensor':
+        """Safely extracts pooled embeddings across different hugging face return types to avoid shape/pooling bugs."""
+        import torch
+        
+        embeds = None
+        # 1. Direct Tensor Return
+        if isinstance(raw_output, torch.Tensor):
+            embeds = raw_output
+        # 2. HF Output Objects
+        elif hasattr(raw_output, "text_embeds") and raw_output.text_embeds is not None:
+            embeds = raw_output.text_embeds
+        elif hasattr(raw_output, "image_embeds") and raw_output.image_embeds is not None:
+            embeds = raw_output.image_embeds
+        elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
+            embeds = raw_output.pooler_output
+        # 3. Tuple Fallback (e.g. some versions return (last_hidden_state, pooled_output))
+        elif isinstance(raw_output, (tuple, list)):
+            for item in raw_output:
+                if isinstance(item, torch.Tensor) and item.dim() == expected_dim:
+                    embeds = item
+                    break
+            if embeds is None and len(raw_output) > 0:
+                embeds = raw_output[0]
+        # 4. Dict Fallback
+        elif isinstance(raw_output, dict):
+            embeds = raw_output.get("text_embeds") or raw_output.get("image_embeds") or raw_output.get("pooler_output")
+            
+        if embeds is None:
+            raise ValueError(f"Failed to extract embeddings from {type(raw_output)}")
+
+        if not isinstance(embeds, torch.Tensor):
+            raise ValueError(f"Extracted object is not a tensor: {type(embeds)}")
+            
+        logger.debug(f"Raw VLM extracted tensor shape: {embeds.shape}")
+
+        # Ensure correct shape mapping
+        if embeds.dim() == 3:
+            logger.warning(f"3D tensor detected {embeds.shape}. Applying mean pooling to enforce 2D shape.")
+            embeds = embeds.mean(dim=1)
+        elif embeds.dim() == 1:
+            embeds = embeds.unsqueeze(0)
+        elif embeds.dim() > 3:
+            embeds = embeds.flatten(1)
+
+        logger.debug(f"Final VLM pooled tensor shape: {embeds.shape}")
+        return embeds
+
+    @classmethod
     def compute_text_similarity(cls, query: str, text: str) -> float:
         """Uses the unified Vision-Language embedding space for metadata ranking."""
         if not cls._loaded: cls.load()
@@ -824,21 +875,17 @@ class VLMEngine:
             import torch.nn.functional as F
             with torch.no_grad():
                 inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                t_feat = cls._model.get_text_features(**inputs)
-                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
+                raw_out = cls._model.get_text_features(**inputs)
                 
-                t_embeds = F.normalize(t_feat, p=2, dim=-1)
+                t_embeds = cls._extract_valid_embeddings(raw_out, expected_dim=2)
+                t_embeds = F.normalize(t_embeds, p=2, dim=-1)
                 
-                # Strict shape validation to prevent crash or false similarity
                 if t_embeds.dim() != 2 or t_embeds.shape[0] < 2:
-                    logger.error(f"VLM Text Similarity - Invalid tensor shape: {t_embeds.shape}")
+                    logger.error(f"VLM Text Similarity - Invalid normalized shape: {t_embeds.shape}")
                     return 0.0
                 
-                # Explicit extraction of matching dimensions into 2D tensors for cosine similarity
-                sim = F.cosine_similarity(t_embeds[0].unsqueeze(0), t_embeds[1].unsqueeze(0))
-                
-                # Safe scalar conversion (.item() only on explicitly 1D single-element tensors)
-                return float(sim.item())
+                sim = F.cosine_similarity(t_embeds[0:1], t_embeds[1:2], dim=-1)
+                return float(sim[0].item())
         except Exception as e:
             logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
@@ -862,20 +909,18 @@ class VLMEngine:
             
             duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
             if duration_sec <= 0: return False, 0.0, 0.0
-            if duration_sec > 120.0: duration_sec = 120.0 # Strict memory cap
+            if duration_sec > 120.0: duration_sec = 120.0
 
-            # --- Precompute Text Embedding ONCE ---
+            # --- Precompute Single Text Embedding ---
             text_embeds = None
             with torch.no_grad():
                 text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                t_feat = cls._model.get_text_features(**text_inputs)
-                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
-                text_embeds = F.normalize(t_feat, p=2, dim=-1)
+                raw_t_out = cls._model.get_text_features(**text_inputs)
+                text_embeds = cls._extract_valid_embeddings(raw_t_out, expected_dim=2)
+                text_embeds = F.normalize(text_embeds, p=2, dim=-1)
                 
-                logger.debug(f"VLM Text Embeds shape: {text_embeds.shape}")
-                if text_embeds.dim() != 2:
-                    logger.error(f"VLM Text Embeds invalid shape: {text_embeds.shape}")
-                    return False, 0.0, 0.0
+                if text_embeds.shape[0] > 1:
+                    text_embeds = text_embeds[0:1] # Guarantee strictly 1 query representation
 
             # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
             coarse_interval = 1.0
@@ -897,16 +942,18 @@ class VLMEngine:
                 for i in range(0, len(coarse_frames), bsz):
                     batch = coarse_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_feat = cls._model.get_image_features(**i_inputs)
-                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    i_embeds = F.normalize(i_feat, p=2, dim=-1)
+                    raw_i_out = cls._model.get_image_features(**i_inputs)
+                    
+                    i_embeds = cls._extract_valid_embeddings(raw_i_out, expected_dim=2)
+                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
 
                     if i_embeds.dim() == 2 and i_embeds.shape[1] == text_embeds.shape[1]:
-                        # Batch aggregation using F.cosine_similarity properly aligned
-                        batch_sims = F.cosine_similarity(i_embeds, text_embeds.expand(i_embeds.shape[0], -1))
+                        # Batch execution of Cosine Similarity
+                        batch_sims = F.cosine_similarity(i_embeds, text_embeds, dim=-1)
+                        # Extract list using tolist() explicitly, avoiding scalar .item() on tensor maps
                         cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
                     else:
-                        logger.error(f"VLM Coarse Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                        logger.error(f"VLM Coarse Batch - Mismatch shapes -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
                         cos_sim_coarse.extend([0.0] * len(batch))
 
             if not cos_sim_coarse: return False, 0.0, 0.0
@@ -941,15 +988,16 @@ class VLMEngine:
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_feat = cls._model.get_image_features(**i_inputs)
-                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    i_embeds = F.normalize(i_feat, p=2, dim=-1)
+                    raw_i_out = cls._model.get_image_features(**i_inputs)
+                    
+                    i_embeds = cls._extract_valid_embeddings(raw_i_out, expected_dim=2)
+                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
 
                     if i_embeds.dim() == 2 and i_embeds.shape[1] == text_embeds.shape[1]:
-                        batch_sims = F.cosine_similarity(i_embeds, text_embeds.expand(i_embeds.shape[0], -1))
+                        batch_sims = F.cosine_similarity(i_embeds, text_embeds, dim=-1)
                         cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
                     else:
-                        logger.error(f"VLM Fine Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                        logger.error(f"VLM Fine Batch - Mismatch shapes -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
                         cos_sim_fine.extend([0.0] * len(batch))
             
             if not cos_sim_fine: return False, 0.0, 0.0
