@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.1 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.2 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Coarse-to-Fine Robust Vision-Language Model Validation & Timestamp Localization.
+# CV Update: Unified VLM Embedding Space, Top-K Filtering, Coarse-to-Fine Extraction.
 # ==============================================================================
 
 import os
@@ -785,29 +785,191 @@ Respond ONLY in valid JSON matching this structure:
 # MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR (Vision-Language Pipeline)
 # ==============================================================================
 
-class SemanticRanker:
+class VLMEngine:
     _model = None
-    _model_loaded = False
+    _processor = None
+    _device = "cpu"
+    _loaded = False
+    _lock = threading.Lock()
 
+    @classmethod
+    def load(cls):
+        if cls._loaded: return
+        with cls._lock:
+            if cls._loaded: return
+            try:
+                import torch
+                from transformers import CLIPProcessor, CLIPModel
+                
+                if torch.cuda.is_available(): cls._device = "cuda"
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
+                else: cls._device = "cpu"
+                
+                logger.info(f"Loading VLM (CLIP) on {cls._device}...")
+                cls._model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(cls._device)
+                cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+                cls._loaded = True
+            except Exception as e:
+                logger.warning(f"VLM load failed ({e}). Reverting to fallback behaviors.")
+                cls._loaded = False
+
+    @classmethod
+    def compute_text_similarity(cls, query: str, text: str) -> float:
+        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
+        if not cls._loaded: cls.load()
+        if not cls._loaded: return 0.0
+        
+        try:
+            import torch
+            import torch.nn.functional as F
+            with torch.no_grad():
+                inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                t_feat = cls._model.get_text_features(**inputs)
+                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0] # Transformers compatibility
+                t_embeds = F.normalize(t_feat, p=2, dim=-1)
+                
+                # Cosine similarity between query[0] and text[1]
+                sim = (t_embeds[0] @ t_embeds[1].T).item()
+                return float(sim)
+        except Exception as e:
+            logger.error(f"Localized VLM text inference exception: {e}")
+            return 0.0
+
+    @classmethod
+    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
+        """Hierarchical Coarse-to-Fine VLM Timestamp Localization using unified embedding space."""
+        if not cls._loaded: cls.load()
+        if not cls._loaded: return True, 0.0, float(window_sec)
+
+        import cv2
+        import torch
+        import torch.nn.functional as F
+        from PIL import Image
+
+        cap = None
+        try:
+            cap = cv2.VideoCapture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if fps <= 0: fps = 30.0
+            
+            duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
+            if duration_sec <= 0: return False, 0.0, 0.0
+            if duration_sec > 120.0: duration_sec = 120.0 # Strict memory cap
+
+            # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
+            coarse_interval = 1.0
+            coarse_frames, coarse_times = [], []
+            t = 0.0
+            while t < duration_sec:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    coarse_times.append(t)
+                t += coarse_interval
+            
+            if not coarse_frames: return False, 0.0, 0.0
+
+            with torch.no_grad():
+                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                t_feat = cls._model.get_text_features(**text_inputs)
+                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
+                text_embeds = F.normalize(t_feat, p=2, dim=-1)
+
+                coarse_embeds_list = []
+                bsz = 16
+                for i in range(0, len(coarse_frames), bsz):
+                    batch = coarse_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_feat = cls._model.get_image_features(**i_inputs)
+                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
+                    coarse_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
+                
+                coarse_embeds = torch.cat(coarse_embeds_list, dim=0)
+                cos_sim_coarse = (coarse_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
+                if not isinstance(cos_sim_coarse, list): cos_sim_coarse = [cos_sim_coarse]
+
+            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
+            best_c_t = coarse_times[best_c_idx]
+            best_c_score = cos_sim_coarse[best_c_idx]
+
+            # Fast semantic rejection
+            if best_c_score < threshold * 0.7:
+                return False, 0.0, 0.0
+
+            # --- Stage 2: Dense Fine-Grained Semantic Evaluation (0.5s intervals) ---
+            fine_start = max(0.0, best_c_t - 5.0)
+            fine_end = min(duration_sec, best_c_t + 5.0)
+            fine_interval = 0.5
+            fine_frames, fine_times = [], []
+            
+            t = fine_start
+            while t <= fine_end:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    fine_times.append(t)
+                t += fine_interval
+            
+            if not fine_frames: return False, 0.0, 0.0
+
+            with torch.no_grad():
+                fine_embeds_list = []
+                for i in range(0, len(fine_frames), bsz):
+                    batch = fine_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_feat = cls._model.get_image_features(**i_inputs)
+                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
+                    fine_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
+                
+                fine_embeds = torch.cat(fine_embeds_list, dim=0)
+                cos_sim_fine = (fine_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
+                if not isinstance(cos_sim_fine, list): cos_sim_fine = [cos_sim_fine]
+            
+            # --- Stage 3: Temporal Score Curve Smoothing & Highest Confidence Segment Selection ---
+            max_avg = -1.0
+            best_start_idx = 0
+            frames_in_window = max(1, int(window_sec / fine_interval))
+            
+            for i in range(len(cos_sim_fine)):
+                end_idx = min(i + frames_in_window, len(cos_sim_fine))
+                window_sims = cos_sim_fine[i:end_idx]
+                avg = sum(window_sims) / len(window_sims)
+                if avg > max_avg:
+                    max_avg = avg
+                    best_start_idx = i
+            
+            if max_avg < threshold:
+                return False, 0.0, 0.0
+                
+            start_t = fine_times[best_start_idx]
+            end_t = min(start_t + window_sec, fine_times[-1] if fine_times else start_t + window_sec)
+            
+            return True, start_t, end_t
+            
+        except Exception as e:
+            logger.error(f"Localized VLM inference exception: {e}")
+            return False, 0.0, 0.0
+        finally:
+            if cap: cap.release()
+            try:
+                import torch
+                if torch.cuda.is_available(): torch.cuda.empty_cache()
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
+            except: pass
+
+class SemanticRanker:
     @classmethod
     def compute_similarity(cls, query: str, text: str) -> float:
         if not text: return 0.0
-        if not cls._model_loaded:
-            try:
-                from sentence_transformers import SentenceTransformer, util
-                cls._model = SentenceTransformer('all-MiniLM-L6-v2')
-            except Exception:
-                cls._model = None
-            cls._model_loaded = True
-
-        if cls._model:
-            try:
-                from sentence_transformers import util
-                emb1 = cls._model.encode(query, convert_to_tensor=True)
-                emb2 = cls._model.encode(text, convert_to_tensor=True)
-                return float(util.cos_sim(emb1, emb2)[0][0])
-            except Exception: pass
-
+        
+        # Unify embedding space: Utilize VLM for metadata semantic ranking
+        vlm_sim = VLMEngine.compute_text_similarity(query, text)
+        if vlm_sim > 0.0:
+            return vlm_sim
+            
+        # Standard fallback if VLM fails to load entirely
         import difflib
         return difflib.SequenceMatcher(None, query.lower(), text.lower()).ratio()
 
@@ -884,155 +1046,6 @@ class HierarchicalQueryEngine:
             return cleaned
 
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
-
-class VLMEngine:
-    _model = None
-    _processor = None
-    _device = "cpu"
-    _loaded = False
-
-    @classmethod
-    def load(cls):
-        if cls._loaded: return
-        try:
-            import torch
-            from transformers import CLIPProcessor, CLIPModel
-            
-            if torch.cuda.is_available(): cls._device = "cuda"
-            elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
-            else: cls._device = "cpu"
-            
-            logger.info(f"Loading VLM (CLIP) on {cls._device}...")
-            cls._model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(cls._device)
-            cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
-            cls._loaded = True
-        except Exception as e:
-            logger.warning(f"VLM load failed ({e}). Reverting to timestamp SceneDetect fallback.")
-            cls._loaded = False
-
-    @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
-        if not cls._loaded: cls.load()
-        if not cls._loaded:
-            return True, 0.0, float(window_sec)
-
-        import cv2
-        import torch
-        import torch.nn.functional as F
-        from PIL import Image
-
-        cap = None
-        try:
-            cap = cv2.VideoCapture(video_path)
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            if fps <= 0: fps = 30.0
-            
-            duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
-            if duration_sec <= 0: return False, 0.0, 0.0
-            if duration_sec > 120.0: duration_sec = 120.0 # Strict memory cap
-
-            # --- Coarse Hierarchical Pass (Every 2s) ---
-            coarse_interval = 2.0
-            coarse_frames, coarse_times = [], []
-            t = 0.0
-            while t < duration_sec:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-                ret, frame = cap.read()
-                if ret:
-                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-                    coarse_times.append(t)
-                t += coarse_interval
-            
-            if not coarse_frames: return False, 0.0, 0.0
-
-            with torch.no_grad():
-                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True).to(cls._device)
-                t_feat = cls._model.get_text_features(**text_inputs)
-                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0] # Transformers compatibility
-                text_embeds = F.normalize(t_feat, p=2, dim=-1)
-
-                coarse_embeds_list = []
-                bsz = 16
-                for i in range(0, len(coarse_frames), bsz):
-                    batch = coarse_frames[i:i+bsz]
-                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_feat = cls._model.get_image_features(**i_inputs)
-                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    coarse_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
-                
-                coarse_embeds = torch.cat(coarse_embeds_list, dim=0)
-                cos_sim_coarse = (coarse_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
-                if not isinstance(cos_sim_coarse, list): cos_sim_coarse = [cos_sim_coarse]
-
-            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
-            best_c_t = coarse_times[best_c_idx]
-            best_c_score = cos_sim_coarse[best_c_idx]
-
-            # Fast semantic rejection to prevent wasted compute
-            if best_c_score < threshold * 0.7:
-                return False, 0.0, 0.0
-
-            # --- Fine Localization Pass (Around Coarse Peak) ---
-            fine_start = max(0.0, best_c_t - 4.0)
-            fine_end = min(duration_sec, best_c_t + 4.0)
-            fine_interval = 0.5
-            fine_frames, fine_times = [], []
-            
-            t = fine_start
-            while t <= fine_end:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-                ret, frame = cap.read()
-                if ret:
-                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-                    fine_times.append(t)
-                t += fine_interval
-            
-            if not fine_frames: return False, 0.0, 0.0
-
-            with torch.no_grad():
-                fine_embeds_list = []
-                for i in range(0, len(fine_frames), bsz):
-                    batch = fine_frames[i:i+bsz]
-                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_feat = cls._model.get_image_features(**i_inputs)
-                    if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    fine_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
-                
-                fine_embeds = torch.cat(fine_embeds_list, dim=0)
-                cos_sim_fine = (fine_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
-                if not isinstance(cos_sim_fine, list): cos_sim_fine = [cos_sim_fine]
-            
-            # Semantic continuous timestamp localization (Dense Segment Extractor)
-            max_avg = -1.0
-            best_start_idx = 0
-            frames_in_window = max(1, int(window_sec / fine_interval))
-            
-            for i in range(len(cos_sim_fine)):
-                end_idx = min(i + frames_in_window, len(cos_sim_fine))
-                window_sims = cos_sim_fine[i:end_idx]
-                avg = sum(window_sims) / len(window_sims)
-                if avg > max_avg:
-                    max_avg = avg
-                    best_start_idx = i
-            
-            if max_avg < threshold:
-                return False, 0.0, 0.0
-                
-            start_t = fine_times[best_start_idx]
-            end_t = min(start_t + window_sec, fine_times[-1] if fine_times else start_t + window_sec)
-            
-            return True, start_t, end_t
-            
-        except Exception as e:
-            logger.error(f"Localized VLM inference exception: {e}")
-            return False, 0.0, 0.0
-        finally:
-            if cap: cap.release()
-            try:
-                import torch
-                if torch.cuda.is_available(): torch.cuda.empty_cache()
-                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
-            except: pass
 
 class APIFetchers:
     @staticmethod
@@ -1165,14 +1178,18 @@ class VLMVideoRetrievalOrchestrator:
                 
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
                 
-                for cand in ranked_candidates:
+                # Retrieve only the Top-K highest-ranked candidates to optimize downloads & inference
+                top_k_candidates = ranked_candidates[:5]
+                
+                for cand in top_k_candidates:
                     temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
                     if not temp_vid: continue
                     
                     passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
-                        # Only use SceneDetect if VLM couldn't load but semantic validation passed by default
+                        # Fail-safe logic: OpenCV SceneDetect is ONLY used as a timestamp fallback 
+                        # if VLM is completely disabled but SemanticRanker passed it.
                         if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
                             try:
                                 video = open_video(temp_vid)
