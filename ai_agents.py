@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V85.5 - CINEMATIC SCENEGRAPH, B-ROLL FALLBACK & CV PIPELINE
+# ELITE ENTERPRISE V86.0 - VLM SEMANTIC RETRIEVAL, FFMPEG CLIPPING & CV PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Integrated Hierarchical 3-Stage Retrieval & Semantic Ranking for Pexels/Pixabay.
+# CV Update: VLM Semantic Bounding, FFmpeg Precision Extraction, Multi-Candidate Loops.
 # ==============================================================================
 
 import os
@@ -16,6 +16,7 @@ import json
 import random
 import tempfile
 import threading
+import subprocess
 import concurrent.futures
 import logging
 import uuid
@@ -520,7 +521,6 @@ class SearchQueryGenerationEngine:
         provider_matrix: ProviderCapabilityMatrix,
         ppe_plan: ProviderPlan
     ) -> str:
-        # Legacy compat - Used as a broad fallback format if CV is disabled
         primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
         env = ValidationEngine.sanitize_abstract_words(vag.environment)
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
@@ -794,7 +794,7 @@ Respond ONLY in valid JSON matching this structure:
         )
 
 # ==============================================================================
-# MODULE 7.5: VIDEO PROCESSING ENGINE (CV Layer + Hierarchical API Engines)
+# MODULE 7.5: VIDEO PROCESSING ENGINE (VLM, OpenCV Tech, Hierarchical APIs)
 # ==============================================================================
 
 class SemanticRanker:
@@ -803,7 +803,6 @@ class SemanticRanker:
 
     @classmethod
     def compute_similarity(cls, query: str, text: str) -> float:
-        """Computes semantic overlap. Safely attempts transformer load, falling back to SequenceMatcher."""
         if not text: return 0.0
         
         if not cls._model_loaded:
@@ -823,14 +822,12 @@ class SemanticRanker:
             except Exception:
                 pass
 
-        # Robust standard string fallback
         import difflib
         return difflib.SequenceMatcher(None, query.lower(), text.lower()).ratio()
 
 class HierarchicalQueryEngine:
     @staticmethod
     def generate_queries(vag: VisualAssetGraphNode, global_subject: str) -> Dict[int, List[str]]:
-        """Generates a 3-Stage strict semantic query hierarchy for retrieval."""
         subj = ValidationEngine.sanitize_abstract_words(vag.primary_entity) or ValidationEngine.sanitize_abstract_words(global_subject)
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
         env = ValidationEngine.sanitize_abstract_words(vag.environment)
@@ -867,7 +864,6 @@ class HierarchicalQueryEngine:
             for q in q_list:
                 words = q.split()
                 if not words: continue
-                # Max 5 words strictly enforced
                 unique_words = list(dict.fromkeys(words))[:5]
                 final_q = " ".join(unique_words)
                 if final_q not in seen:
@@ -883,25 +879,48 @@ class HierarchicalQueryEngine:
 
 class PexelsPixabayAcquisitionEngine:
     @staticmethod
-    def get_short_video_url(vag: VisualAssetGraphNode, global_subject: str, provider: str) -> Optional[str]:
-        """Executes the 3-stage search strategy and strictly ranks findings using metadata semantics."""
-        queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject)
+    def get_candidate_urls(query: str, provider: str) -> List[str]:
+        videos = PexelsPixabayAcquisitionEngine._fetch_from_api(query, provider)
+        if not videos: return []
         
-        for stage in [1, 2, 3]:
-            queries = queries_by_stage.get(stage, [])
-            logger.info(f"[{provider}] Stage {stage} Hierarchical Search | Queries: {queries}")
+        for v in videos:
+            title = v.get("title", "")
+            desc = v.get("description", "")
+            tags = v.get("tags", "")
+            if isinstance(tags, list): tags = " ".join(tags)
             
-            for query in queries:
-                videos = PexelsPixabayAcquisitionEngine._fetch_from_api(query, provider)
-                if not videos:
-                    continue
-                    
-                best_video = PexelsPixabayAcquisitionEngine.rank_videos(query, videos)
-                if best_video and best_video.get("url"):
-                    logger.info(f"[{provider}] Semantic Match Found | Stage: {stage} | Query: '{query}' | Final Score: {best_video['final_score']:.2f}")
-                    return best_video["url"]
-        
-        return None
+            combined_text = f"{title} {desc} {tags}".strip().lower()
+            query_lower = query.lower()
+            
+            sem_score = SemanticRanker.compute_similarity(query_lower, combined_text)
+            query_words = set(re.findall(r'\w+', query_lower))
+            text_words = set(re.findall(r'\w+', combined_text))
+            kw_score = len(query_words & text_words) / len(query_words) if query_words else 0.0
+            
+            res = max(v.get("width", 0), v.get("height", 0))
+            if res >= 2160: res_score = 1.0
+            elif res >= 1080: res_score = 0.8
+            elif res >= 720: res_score = 0.5
+            else: res_score = 0.2
+            
+            duration = v.get("duration", 0)
+            if 10 <= duration <= 30: dur_score = 1.0
+            elif 5 <= duration < 10 or 30 < duration <= 60: dur_score = 0.7
+            else: dur_score = 0.3
+            
+            views = v.get("views", 0)
+            pop_score = min(1.0, views / 100000.0)
+            
+            width, height = v.get("width", 0), v.get("height", 0)
+            if width < height: ori_score = 1.0
+            elif width == height: ori_score = 0.7
+            else: ori_score = 0.4
+            
+            v["final_score"] = (0.50 * sem_score + 0.20 * kw_score + 0.10 * res_score + 
+                                0.10 * dur_score + 0.05 * pop_score + 0.05 * ori_score)
+
+        sorted_videos = sorted(videos, key=lambda x: x["final_score"], reverse=True)
+        return [v["url"] for v in sorted_videos[:3]] # Return top 3 candidates
 
     @staticmethod
     def _fetch_from_api(query: str, provider: str) -> List[Dict]:
@@ -922,10 +941,8 @@ class PexelsPixabayAcquisitionEngine:
                                 "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
                                 "tags": "", 
                                 "description": v.get("user", {}).get("name", ""),
-                                "width": v.get("width", 0),
-                                "height": v.get("height", 0),
-                                "duration": v.get("duration", 0),
-                                "views": 0 
+                                "width": v.get("width", 0), "height": v.get("height", 0),
+                                "duration": v.get("duration", 0), "views": 0 
                             })
             except Exception: pass
 
@@ -941,86 +958,19 @@ class PexelsPixabayAcquisitionEngine:
                         v_data = v.get("videos", {}).get("large") or v.get("videos", {}).get("medium")
                         if v_data and v_data.get("url"):
                             results.append({
-                                "url": v_data.get("url"),
-                                "title": "",
-                                "tags": v.get("tags", ""),
-                                "description": "",
-                                "width": v_data.get("width", 0),
-                                "height": v_data.get("height", 0),
-                                "duration": v.get("duration", 0),
+                                "url": v_data.get("url"), "title": "", "tags": v.get("tags", ""),
+                                "description": "", "width": v_data.get("width", 0),
+                                "height": v_data.get("height", 0), "duration": v.get("duration", 0),
                                 "views": v.get("views", 0)
                             })
             except Exception: pass
-        
         return results
-
-    @staticmethod
-    def rank_videos(query: str, videos: List[Dict]) -> Optional[Dict]:
-        """Calculates final score: 50% Semantic, 20% Keyword, 10% Res, 10% Dur, 5% Pop, 5% Ori."""
-        best_video = None
-        best_score = -1.0
-        
-        for v in videos:
-            title = v.get("title", "")
-            desc = v.get("description", "")
-            tags = v.get("tags", "")
-            if isinstance(tags, list): tags = " ".join(tags)
-            
-            combined_text = f"{title} {desc} {tags}".strip().lower()
-            query_lower = query.lower()
-            
-            # 1. Semantic (50%)
-            sem_score = SemanticRanker.compute_similarity(query_lower, combined_text)
-            
-            # 2. Keyword Overlap (20%)
-            query_words = set(re.findall(r'\w+', query_lower))
-            text_words = set(re.findall(r'\w+', combined_text))
-            kw_score = len(query_words & text_words) / len(query_words) if query_words else 0.0
-            
-            # 3. Resolution (10%)
-            res = max(v.get("width", 0), v.get("height", 0))
-            if res >= 2160: res_score = 1.0
-            elif res >= 1080: res_score = 0.8
-            elif res >= 720: res_score = 0.5
-            else: res_score = 0.2
-            
-            # 4. Duration (10%)
-            duration = v.get("duration", 0)
-            if 10 <= duration <= 30: dur_score = 1.0
-            elif 5 <= duration < 10 or 30 < duration <= 60: dur_score = 0.7
-            else: dur_score = 0.3
-            
-            # 5. Popularity (5%)
-            views = v.get("views", 0)
-            pop_score = min(1.0, views / 100000.0)
-            
-            # 6. Orientation (5%) - Portrait Ideal for Shorts
-            width, height = v.get("width", 0), v.get("height", 0)
-            if width < height: ori_score = 1.0
-            elif width == height: ori_score = 0.7
-            else: ori_score = 0.4
-            
-            final_score = (
-                0.50 * sem_score +
-                0.20 * kw_score +
-                0.10 * res_score +
-                0.10 * dur_score +
-                0.05 * pop_score +
-                0.05 * ori_score
-            )
-            
-            if final_score > best_score:
-                best_score = final_score
-                v["final_score"] = final_score
-                best_video = v
-                
-        return best_video
-
 
 class InstitutionalAcquisitionEngine:
     @staticmethod
-    def get_short_video_url(search_query: str, agency: str) -> Optional[str]:
-        if not search_query: return None
+    def get_candidate_urls(search_query: str, agency: str) -> List[str]:
+        urls = []
+        if not search_query: return urls
         try:
             clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', search_query).strip()
             if agency in ["NOAA", "USGS", "ESA"]:
@@ -1028,7 +978,7 @@ class InstitutionalAcquisitionEngine:
 
             url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
             res = session.get(url, timeout=10)
-            if res.status_code != 200: return None
+            if res.status_code != 200: return urls
             
             items = res.json().get("collection", {}).get("items", [])
             for item in items[:10]: 
@@ -1051,15 +1001,16 @@ class InstitutionalAcquisitionEngine:
                     try:
                         meta_res = session.get(metadata_links[0], timeout=5)
                         if meta_res.status_code == 200:
-                            meta_data = meta_res.json()
-                            duration_str = meta_data.get("AVAIL:Duration")
+                            duration_str = meta_res.json().get("AVAIL:Duration")
                             if duration_str:
                                 parts = duration_str.split(':')
                                 duration = sum(float(x) * 60 ** i for i, x in enumerate(reversed(parts)))
                     except Exception: pass
                 
                 if duration is not None:
-                    if duration <= 120.0: return video_url
+                    if duration <= 120.0:
+                        urls.append(video_url)
+                        if len(urls) >= 3: break
                     continue 
                 
                 if CV_AVAILABLE:
@@ -1068,128 +1019,241 @@ class InstitutionalAcquisitionEngine:
                         if cap.isOpened():
                             fps, frame_count = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
                             cap.release()
-                            if fps > 0 and frame_count > 0 and (frame_count / fps) <= 120.0: return video_url 
+                            if fps > 0 and frame_count > 0 and (frame_count / fps) <= 120.0:
+                                urls.append(video_url)
+                                if len(urls) >= 3: break
                     except Exception: pass
-                else: return video_url 
-                    
+                else: 
+                    urls.append(video_url)
+                    if len(urls) >= 3: break
         except Exception: pass
-        return None
+        return urls
 
 class CoverrAcquisitionEngine:
     @staticmethod
-    def get_short_video_url(search_query: str) -> Optional[str]:
-        if not search_query: return None
+    def get_candidate_urls(search_query: str) -> List[str]:
+        if not search_query: return []
         try:
             clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', search_query).strip()
+            urls = []
             
             pexels_key = os.getenv("PEXELS_API_KEY")
             if pexels_key:
                 url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(clean_query)}&per_page=3"
                 res = session.get(url, headers={"Authorization": pexels_key}, timeout=10)
                 if res.status_code == 200:
-                    videos = res.json().get("videos", [])
-                    if videos and videos[0].get("video_files"):
-                        files = sorted(videos[0]["video_files"], key=lambda x: x.get("width", 0), reverse=True)
-                        return files[0].get("link")
+                    for v in res.json().get("videos", []):
+                        if v.get("video_files"):
+                            files = sorted(v["video_files"], key=lambda x: x.get("width", 0), reverse=True)
+                            urls.append(files[0].get("link"))
+                if urls: return urls
             
             pixabay_key = os.getenv("PIXABAY_API_KEY")
             if pixabay_key:
-                url = f"https://pixabay.com/api/videos/?key={pixabay_key}&q={requests.utils.quote(clean_query)}"
+                url = f"https://pixabay.com/api/videos/?key={pixabay_key}&q={requests.utils.quote(clean_query)}&per_page=3"
                 res = session.get(url, timeout=10)
                 if res.status_code == 200:
-                    hits = res.json().get("hits", [])
-                    if hits and hits[0].get("videos", {}).get("medium", {}).get("url"):
-                        return hits[0]["videos"]["medium"]["url"]
-                        
-            return None
+                    for v in res.json().get("hits", []):
+                        v_data = v.get("videos", {}).get("large") or v.get("videos", {}).get("medium")
+                        if v_data and v_data.get("url"):
+                            urls.append(v_data.get("url"))
+            return urls
         except Exception: pass
-        return None
+        return []
 
-
-class VideoProcessingEngine:
+class OpenCVTechnicalAnalyzer:
     @staticmethod
-    def score_scene_sharpness(video_path: str, start_time: float, end_time: float) -> float:
-        cap = cv2.VideoCapture(video_path)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if fps <= 0: fps = 30.0
-        
-        start_frame = int(start_time * fps)
-        end_frame = int(end_time * fps)
-        
-        sharpness_scores = []
-        frames_to_check = 5
-        total_frames = max(1, end_frame - start_frame)
-        step = max(1, total_frames // frames_to_check)
-        
+    def analyze(video_path: str) -> Tuple[bool, List[Dict]]:
+        """Strictly for technical analysis: shot detection and blur/sharpness calculation."""
+        if not CV_AVAILABLE: return False, []
         try:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-            frames_read = 0
-            
-            while frames_read < frames_to_check:
-                ret, frame = cap.read()
-                if not ret: break
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                sharpness_scores.append(cv2.Laplacian(gray, cv2.CV_64F).var())
-                frames_read += 1
-                
-                current = cap.get(cv2.CAP_PROP_POS_FRAMES)
-                cap.set(cv2.CAP_PROP_POS_FRAMES, current + step - 1)
-        finally:
-            cap.release()
-            
-        return sum(sharpness_scores) / len(sharpness_scores) if sharpness_scores else 0.0
-
-    @staticmethod
-    def extract_best_scene(video_url: str) -> Optional[str]:
-        if not CV_AVAILABLE: return None
-        
-        temp_dir = tempfile.gettempdir()
-        file_id = uuid.uuid4().hex[:8] 
-        temp_video_path = os.path.join(temp_dir, f"cv_raw_{file_id}.mp4")
-        
-        try:
-            with session.get(video_url, stream=True, timeout=20) as r:
-                r.raise_for_status()
-                with open(temp_video_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            
-            video = open_video(temp_video_path)
+            video = open_video(video_path)
             scene_manager = SceneManager()
             scene_manager.add_detector(ContentDetector(threshold=27.0))
             scene_manager.detect_scenes(video)
-            scenes = scene_manager.get_scene_list()
+            cuts = scene_manager.get_scene_list()
             
-            if not scenes: return temp_video_path 
+            tech_data = []
+            cap = cv2.VideoCapture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            
+            if not cuts:
+                total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                duration = total_frames / fps if fps else 10.0
+                cuts = [(0.0, duration)] 
+            
+            max_sharpness = 0.0
+            for idx, scene in enumerate(cuts):
+                start_sec = scene[0].get_seconds() if hasattr(scene[0], 'get_seconds') else 0.0
+                end_sec = scene[1].get_seconds() if hasattr(scene[1], 'get_seconds') else scene[1]
                 
-            best_scene = None
-            best_score = -1.0
-            
-            for scene in scenes:
-                start_sec, end_sec = scene[0].get_seconds(), scene[1].get_seconds()
-                if (end_sec - start_sec) >= 2.0:
-                    score = VideoProcessingEngine.score_scene_sharpness(temp_video_path, start_sec, end_sec)
-                    if score > best_score:
-                        best_score, best_scene = score, scene
-            
-            if not best_scene: return temp_video_path
-            
-            try:
-                split_video_ffmpeg(temp_video_path, [best_scene], output_dir=temp_dir, show_progress=False)
-                expected_output = os.path.join(temp_dir, f"cv_raw_{file_id}-Scene-001.mp4")
-                if os.path.exists(expected_output):
-                    try: os.remove(temp_video_path) 
-                    except OSError: pass
-                    return expected_output
+                mid_sec = start_sec + (end_sec - start_sec) / 2.0
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(mid_sec * fps))
+                ret, frame = cap.read()
+                sharpness = 0.0
+                if ret:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    sharpness = cv2.Laplacian(gray, cv2.CV_64F).var()
+                    
+                if sharpness > max_sharpness: max_sharpness = sharpness
+                
+                tech_data.append({
+                    "scene_index": idx,
+                    "start": round(start_sec, 2),
+                    "end": round(end_sec, 2),
+                    "sharpness": round(sharpness, 2)
+                })
+                
+            cap.release()
+            is_usable = max_sharpness > 5.0 # Reject solidly blurry clips entirely
+            return is_usable, tech_data
+        except Exception as e:
+            logger.warning(f"OpenCV Technical Analysis Failed: {e}")
+            return False, []
+
+class VLMSemanticRanker:
+    @staticmethod
+    def evaluate_video(video_path: str, script: str, vag: VisualAssetGraphNode, query: str, tech_data: List[Dict]) -> Optional[Dict]:
+        """Uses VLM to assess semantic similarity and extract exact timestamp boundaries."""
+        if not client: return None
+        
+        prompt = f"""You are a Principal AI Video Editor. Evaluate this candidate video against the following scene requirements.
+
+        SCENE SCRIPT: "{script}"
+        PRIMARY SUBJECT: "{vag.primary_entity}"
+        VISIBLE ACTIONS: {vag.visible_actions}
+        ENVIRONMENT: "{vag.environment}"
+        SEARCH QUERY USED: "{query}"
+        
+        TECHNICAL ANALYSIS (OpenCV Scene Boundaries & Sharpness):
+        {json.dumps(tech_data, indent=2)}
+        
+        TASK:
+        1. Determine if this video semantically matches the scene requirements.
+        2. If it does, specify the exact start and end timestamps (in seconds) of the best continuous segment. Use the technical boundaries to help you find clean cuts without blurry frames.
+        3. Assign a match_score from 0.0 to 1.0. A score > 0.70 means it is usable.
+        
+        Return ONLY valid JSON:
+        {{
+            "match_score": 0.85,
+            "is_valid": true,
+            "start_time": 1.2,
+            "end_time": 5.4,
+            "reasoning": "Brief explanation of why this segment matches semantically."
+        }}
+        """
+        video_file = None
+        try:
+            video_file = client.files.upload(file=video_path)
+            while True:
+                video_file = client.files.get(name=video_file.name)
+                state_str = str(video_file.state).upper()
+                if "PROCESSING" in state_str:
+                    time.sleep(2)
+                elif "FAILED" in state_str:
+                    raise ValueError("Gemini Video Processing Failed")
                 else:
-                    for f in os.listdir(temp_dir):
-                        if f.startswith(f"cv_raw_{file_id}-Scene") and f.endswith(".mp4"):
-                            return os.path.join(temp_dir, f)
-                    return temp_video_path
-            except Exception: return temp_video_path 
-                
-        except Exception: pass
+                    break
+                    
+            response = client.models.generate_content(
+                model='gemini-1.5-flash',
+                contents=[video_file, prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json")
+            )
+            
+            try: client.files.delete(name=video_file.name)
+            except: pass
+            
+            res_dict = ValidationEngine.parse_native_json(response.text)
+            return res_dict
+        except Exception as e:
+            logger.warning(f"VLM Analysis Error: {e}")
+            if video_file:
+                try: client.files.delete(name=video_file.name)
+                except: pass
+            return None
+
+class VideoClippingEngine:
+    @staticmethod
+    def extract(video_path: str, start: float, end: float) -> Optional[str]:
+        """Uses raw FFmpeg to precisely extract the semantic segment."""
+        temp_dir = tempfile.gettempdir()
+        out_path = os.path.join(temp_dir, f"clip_{uuid.uuid4().hex[:8]}.mp4")
+        try:
+            cmd = [
+                "ffmpeg", "-y", 
+                "-ss", str(start), 
+                "-i", video_path, 
+                "-t", str(end - start), 
+                "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+                "-c:a", "aac",
+                out_path
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            if os.path.exists(out_path):
+                return out_path
+        except Exception as e:
+            logger.warning(f"FFmpeg Clipping Failed: {e}")
         return None
+
+class VideoRetrievalOrchestrator:
+    @staticmethod
+    def fallback_sharpest_extraction(video_path: str, tech_data: List[Dict]) -> Optional[str]:
+        if not tech_data: return video_path
+        best_scene = max(tech_data, key=lambda x: x["sharpness"])
+        if best_scene["end"] - best_scene["start"] < 1.0: return video_path
+        return VideoClippingEngine.extract(video_path, best_scene["start"], best_scene["end"]) or video_path
+
+    @staticmethod
+    def find_best_video(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, provider: str) -> Tuple[str, str]:
+        queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject)
+        temp_dir = tempfile.gettempdir()
+        
+        for stage in [1, 2, 3]:
+            queries = queries_by_stage.get(stage, [])
+            for query in queries:
+                candidates = []
+                if provider in ["NASA", "NOAA", "USGS", "ESA"]:
+                    candidates = InstitutionalAcquisitionEngine.get_candidate_urls(query, provider)
+                elif provider == "Coverr":
+                    candidates = CoverrAcquisitionEngine.get_candidate_urls(query)
+                elif provider in ["Pexels", "Pixabay"]:
+                    candidates = PexelsPixabayAcquisitionEngine.get_candidate_urls(query, provider)
+
+                for cand_url in candidates:
+                    temp_path = os.path.join(temp_dir, f"raw_{uuid.uuid4().hex[:8]}.mp4")
+                    try:
+                        with session.get(cand_url, stream=True, timeout=20) as r:
+                            r.raise_for_status()
+                            with open(temp_path, 'wb') as f:
+                                for chunk in r.iter_content(chunk_size=8192):
+                                    f.write(chunk)
+                                    
+                        is_usable, tech_data = OpenCVTechnicalAnalyzer.analyze(temp_path)
+                        if not is_usable:
+                            os.remove(temp_path)
+                            continue
+                            
+                        vlm_res = VLMSemanticRanker.evaluate_video(temp_path, s2_node.script_text, vag, query, tech_data)
+                        
+                        if vlm_res and vlm_res.get("is_valid") and vlm_res.get("match_score", 0.0) >= 0.70:
+                            out_path = VideoClippingEngine.extract(temp_path, vlm_res["start_time"], vlm_res["end_time"])
+                            os.remove(temp_path)
+                            if out_path:
+                                return query, out_path
+                        
+                        elif not vlm_res:
+                            # Graceful degradation if VLM API fails (e.g. rate limit, connection)
+                            out_path = VideoRetrievalOrchestrator.fallback_sharpest_extraction(temp_path, tech_data)
+                            os.remove(temp_path)
+                            if out_path:
+                                return query, out_path
+                                
+                        if os.path.exists(temp_path): os.remove(temp_path)
+                    except Exception as e:
+                        if os.path.exists(temp_path): os.remove(temp_path)
+                        continue
+        return "", ""
 
 # ==============================================================================
 # MODULE 7: EGRESS ADAPTER (Interface Layer)
@@ -1226,29 +1290,15 @@ class LegacyCompatibilityAdapter:
                 pcm = ppe.get_provider_capability(primary_provider)
                 
                 if pcm:
-                    # Original single-query compiler to preserve legacy JSON schema string fields
-                    final_query = SearchQueryGenerationEngine.compile_best_query(
-                        vag, s2_node, domain, global_subject, pcm, plan
-                    )
-                    
-                    # Intercept institutional APIs, Coverr, AND Pexels/Pixabay before passing downstream
-                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"] and CV_AVAILABLE:
-                        target_query = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
-                        if not target_query: 
-                            target_query = ValidationEngine.sanitize_abstract_words(global_subject)
+                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
+                        logger.info(f"Triggering Orchestrated Search for Scene {s2_node.scene_id} [Provider: {primary_provider}]")
+                        final_query, local_filepath = VideoRetrievalOrchestrator.find_best_video(vag, s2_node, global_subject, primary_provider)
                         
-                        video_url = None
-                        if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]:
-                            video_url = InstitutionalAcquisitionEngine.get_short_video_url(target_query, primary_provider)
-                        elif primary_provider == "Coverr":
-                            video_url = CoverrAcquisitionEngine.get_short_video_url(target_query)
-                        elif primary_provider in ["Pexels", "Pixabay"]:
-                            video_url = PexelsPixabayAcquisitionEngine.get_short_video_url(vag, global_subject, primary_provider)
-
-                        if video_url:
-                            extracted_path = VideoProcessingEngine.extract_best_scene(video_url)
-                            if extracted_path:
-                                local_filepath = extracted_path
+                        # Fallback if the full 3-stage loop found absolutely nothing
+                        if not final_query:
+                            final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
+                    else:
+                        final_query = SearchQueryGenerationEngine.compile_best_query(vag, s2_node, domain, global_subject, pcm, plan)
                 else:
                     final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
             else:
