@@ -1,12 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.1 - CINEMATIC SCENEGRAPH & VLM PIPELINE
+# ELITE ENTERPRISE V86.4 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Local Vision-Language Model (CLIP) Validation & Timestamp Extraction.
-# Fix Applied: Robust HF Tensor Extraction for BaseModelOutputWithPooling compatibility.
+# CV Update: Strict Hugging Face Transformers compatibility, correct pooled embeddings.
 # ==============================================================================
 
 import os
@@ -519,7 +518,6 @@ class SearchQueryGenerationEngine:
         provider_matrix: ProviderCapabilityMatrix,
         ppe_plan: ProviderPlan
     ) -> str:
-        # Preserved for fallback schemas
         primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
         env = ValidationEngine.sanitize_abstract_words(vag.environment)
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
@@ -786,29 +784,269 @@ Respond ONLY in valid JSON matching this structure:
 # MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR (Vision-Language Pipeline)
 # ==============================================================================
 
-class SemanticRanker:
+class VLMEngine:
     _model = None
-    _model_loaded = False
+    _processor = None
+    _device = "cpu"
+    _loaded = False
+    _lock = threading.Lock()
+    _hf_version = "unknown"
 
+    @classmethod
+    def load(cls):
+        if cls._loaded: return
+        with cls._lock:
+            if cls._loaded: return
+            try:
+                import torch
+                import transformers
+                from transformers import CLIPProcessor, CLIPModel
+                
+                cls._hf_version = transformers.__version__
+                logger.info(f"Transformers Version Detected: {cls._hf_version}")
+                
+                if torch.cuda.is_available(): cls._device = "cuda"
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
+                else: cls._device = "cpu"
+                
+                logger.info(f"Loading VLM (CLIPModel) on {cls._device}...")
+                cls._model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(cls._device)
+                cls._model.eval()
+                cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+                cls._loaded = True
+            except Exception as e:
+                logger.warning(f"VLM load failed ({e}). Reverting to fallback behaviors.")
+                cls._loaded = False
+
+    @classmethod
+    def _get_text_features_safely(cls, inputs) -> 'torch.Tensor':
+        import torch
+        raw_out = cls._model.get_text_features(**inputs)
+        logger.debug(f"VLM Text Raw Output Type: {type(raw_out)}")
+        
+        if isinstance(raw_out, torch.Tensor):
+            embeds = raw_out
+        elif hasattr(raw_out, "text_embeds") and isinstance(raw_out.text_embeds, torch.Tensor):
+            embeds = raw_out.text_embeds
+        elif isinstance(raw_out, tuple) and len(raw_out) > 0 and isinstance(raw_out[0], torch.Tensor):
+            embeds = raw_out[0]
+        else:
+            raise ValueError(f"Unrecognized CLIP text output format: {type(raw_out)}")
+
+        if embeds.dim() == 1:
+            embeds = embeds.unsqueeze(0)
+        elif embeds.dim() == 3:
+            logger.warning(f"VLM Text expected 2D tensor, got 3D {embeds.shape}. Extracting CLS token.")
+            embeds = embeds[:, 0, :]
+            
+        if embeds.dim() != 2:
+            raise ValueError(f"Failed to normalize text tensor to 2D. Final shape: {embeds.shape}")
+
+        logger.debug(f"VLM Text Extracted Embedding Shape: {embeds.shape}")
+        return embeds
+
+    @classmethod
+    def _get_image_features_safely(cls, inputs) -> 'torch.Tensor':
+        import torch
+        raw_out = cls._model.get_image_features(**inputs)
+        
+        if isinstance(raw_out, torch.Tensor):
+            embeds = raw_out
+        elif hasattr(raw_out, "image_embeds") and isinstance(raw_out.image_embeds, torch.Tensor):
+            embeds = raw_out.image_embeds
+        elif isinstance(raw_out, tuple) and len(raw_out) > 0 and isinstance(raw_out[0], torch.Tensor):
+            embeds = raw_out[0]
+        else:
+            raise ValueError(f"Unrecognized CLIP image output format: {type(raw_out)}")
+
+        if embeds.dim() == 1:
+            embeds = embeds.unsqueeze(0)
+        elif embeds.dim() == 3:
+            logger.warning(f"VLM Image expected 2D tensor, got 3D {embeds.shape}. Extracting CLS token.")
+            embeds = embeds[:, 0, :]
+
+        if embeds.dim() != 2:
+            raise ValueError(f"Failed to normalize image tensor to 2D. Final shape: {embeds.shape}")
+
+        return embeds
+
+    @classmethod
+    def compute_text_similarity(cls, query: str, text: str) -> float:
+        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
+        if not cls._loaded: cls.load()
+        if not cls._loaded: return 0.0
+        
+        try:
+            import torch
+            import torch.nn.functional as F
+            with torch.no_grad():
+                inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                t_embeds = cls._get_text_features_safely(inputs)
+                t_embeds = F.normalize(t_embeds, p=2, dim=-1)
+                
+                logger.debug(f"VLM Text Similarity - Normalized shape: {t_embeds.shape}")
+                if t_embeds.shape[0] < 2: return 0.0
+                
+                q_emb = t_embeds[0:1]
+                d_emb = t_embeds[1:2]
+                
+                sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
+                logger.debug(f"VLM Text Similarity - Cosine output shape: {sim.shape}")
+                
+                return float(sim[0].item())
+        except Exception as e:
+            logger.error(f"Localized VLM text inference exception: {e}")
+            return 0.0
+
+    @classmethod
+    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
+        """Hierarchical Coarse-to-Fine VLM Timestamp Localization using unified embedding space."""
+        if not cls._loaded: cls.load()
+        if not cls._loaded: return True, 0.0, float(window_sec)
+
+        import cv2
+        import torch
+        import torch.nn.functional as F
+        from PIL import Image
+
+        cap = None
+        try:
+            cap = cv2.VideoCapture(video_path)
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if fps <= 0: fps = 30.0
+            
+            duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
+            if duration_sec <= 0: return False, 0.0, 0.0
+            if duration_sec > 120.0: duration_sec = 120.0
+
+            # --- Precompute Single Text Embedding ---
+            text_embeds = None
+            with torch.no_grad():
+                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                t_emb_raw = cls._get_text_features_safely(text_inputs)
+                text_embeds = F.normalize(t_emb_raw, p=2, dim=-1)
+                
+                if text_embeds.shape[0] > 1:
+                    text_embeds = text_embeds[0:1]
+                
+                logger.debug(f"VLM Target Text Embed Shape: {text_embeds.shape}")
+
+            # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
+            coarse_interval = 1.0
+            coarse_frames, coarse_times = [], []
+            t = 0.0
+            while t < duration_sec:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    coarse_times.append(t)
+                t += coarse_interval
+            
+            if not coarse_frames: return False, 0.0, 0.0
+
+            cos_sim_coarse = []
+            with torch.no_grad():
+                bsz = 16
+                for i in range(0, len(coarse_frames), bsz):
+                    batch = coarse_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_emb_raw = cls._get_image_features_safely(i_inputs)
+                    i_embeds = F.normalize(i_emb_raw, p=2, dim=-1)
+
+                    if i_embeds.shape[1] == text_embeds.shape[1]:
+                        target_emb = text_embeds.expand(i_embeds.shape[0], -1)
+                        batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
+                        cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
+                    else:
+                        logger.error(f"VLM Coarse Batch - Shape mismatch -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
+                        cos_sim_coarse.extend([0.0] * len(batch))
+
+            if not cos_sim_coarse: return False, 0.0, 0.0
+            
+            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
+            best_c_t = coarse_times[best_c_idx]
+            best_c_score = cos_sim_coarse[best_c_idx]
+
+            if best_c_score < threshold * 0.7:
+                return False, 0.0, 0.0
+
+            # --- Stage 2: Dense Fine-Grained Semantic Evaluation (0.5s intervals) ---
+            fine_start = max(0.0, best_c_t - 5.0)
+            fine_end = min(duration_sec, best_c_t + 5.0)
+            fine_interval = 0.5
+            fine_frames, fine_times = [], []
+            
+            t = fine_start
+            while t <= fine_end:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    fine_times.append(t)
+                t += fine_interval
+            
+            if not fine_frames: return False, 0.0, 0.0
+
+            cos_sim_fine = []
+            with torch.no_grad():
+                for i in range(0, len(fine_frames), bsz):
+                    batch = fine_frames[i:i+bsz]
+                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                    i_emb_raw = cls._get_image_features_safely(i_inputs)
+                    i_embeds = F.normalize(i_emb_raw, p=2, dim=-1)
+
+                    if i_embeds.shape[1] == text_embeds.shape[1]:
+                        target_emb = text_embeds.expand(i_embeds.shape[0], -1)
+                        batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
+                        cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
+                    else:
+                        logger.error(f"VLM Fine Batch - Shape mismatch -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
+                        cos_sim_fine.extend([0.0] * len(batch))
+            
+            if not cos_sim_fine: return False, 0.0, 0.0
+
+            # --- Stage 3: Temporal Score Curve Smoothing & Segment Selection ---
+            max_avg = -1.0
+            best_start_idx = 0
+            frames_in_window = max(1, int(window_sec / fine_interval))
+            
+            for i in range(len(cos_sim_fine)):
+                end_idx = min(i + frames_in_window, len(cos_sim_fine))
+                window_sims = cos_sim_fine[i:end_idx]
+                avg = sum(window_sims) / len(window_sims)
+                if avg > max_avg:
+                    max_avg = avg
+                    best_start_idx = i
+            
+            if max_avg < threshold:
+                return False, 0.0, 0.0
+                
+            start_t = fine_times[best_start_idx]
+            end_t = min(start_t + window_sec, fine_times[-1] if fine_times else start_t + window_sec)
+            
+            return True, start_t, end_t
+            
+        except Exception as e:
+            logger.error(f"Localized VLM extraction exception: {e}")
+            return False, 0.0, 0.0
+        finally:
+            if cap: cap.release()
+            try:
+                import torch
+                if torch.cuda.is_available(): torch.cuda.empty_cache()
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
+            except: pass
+
+class SemanticRanker:
     @classmethod
     def compute_similarity(cls, query: str, text: str) -> float:
         if not text: return 0.0
-        if not cls._model_loaded:
-            try:
-                from sentence_transformers import SentenceTransformer, util
-                cls._model = SentenceTransformer('all-MiniLM-L6-v2')
-            except Exception:
-                cls._model = None
-            cls._model_loaded = True
-
-        if cls._model:
-            try:
-                from sentence_transformers import util
-                emb1 = cls._model.encode(query, convert_to_tensor=True)
-                emb2 = cls._model.encode(text, convert_to_tensor=True)
-                return float(util.cos_sim(emb1, emb2)[0][0])
-            except Exception: pass
-
+        
+        vlm_sim = VLMEngine.compute_text_similarity(query, text)
+        if vlm_sim > 0.0:
+            return vlm_sim
+            
         import difflib
         return difflib.SequenceMatcher(None, query.lower(), text.lower()).ratio()
 
@@ -886,110 +1124,6 @@ class HierarchicalQueryEngine:
 
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
 
-class VLMEngine:
-    _model = None
-    _processor = None
-    _device = "cpu"
-    _loaded = False
-
-    @classmethod
-    def load(cls):
-        if cls._loaded: return
-        try:
-            import torch
-            from transformers import CLIPProcessor, CLIPModel
-            
-            if torch.cuda.is_available(): cls._device = "cuda"
-            elif torch.backends.mps.is_available(): cls._device = "mps"
-            else: cls._device = "cpu"
-            
-            logger.info(f"Loading VLM (CLIP) on {cls._device}...")
-            cls._model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(cls._device)
-            cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
-            cls._loaded = True
-        except Exception as e:
-            logger.warning(f"VLM load failed ({e}). Reverting to Sharpness CV fallback.")
-            cls._loaded = False
-
-    @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
-        if not cls._loaded: cls.load()
-        if not cls._loaded:
-            return True, 0.0, float(window_sec) # Fallback to standard flow if missing
-
-        import cv2
-        import torch
-        from PIL import Image
-
-        cap = cv2.VideoCapture(video_path)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if fps <= 0: fps = 30.0
-        
-        frames, timestamps = [], []
-        frame_interval = max(1, int(fps)) 
-        
-        success, frame = cap.read()
-        count = 0
-        while success and count < int(fps * 120): 
-            if count % frame_interval == 0:
-                frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                frames.append(Image.fromarray(frame_rgb))
-                timestamps.append(count / fps)
-            success, frame = cap.read()
-            count += 1
-        cap.release()
-
-        if not frames: return False, 0.0, 0.0
-
-        batch_size = 16
-        similarities = []
-        
-        # FIX: Robustly extracts the Tensor, handling BaseModelOutputWithPooling dynamically across HF versions
-        def extract_tensor(embeds, proj_name):
-            if isinstance(embeds, torch.Tensor): return embeds
-            if hasattr(embeds, "text_embeds"): return embeds.text_embeds
-            if hasattr(embeds, "image_embeds"): return embeds.image_embeds
-            if hasattr(embeds, "pooler_output"):
-                pooler = embeds.pooler_output
-                proj = getattr(cls._model, proj_name, None)
-                return proj(pooler) if proj is not None else pooler
-            if isinstance(embeds, (tuple, list)): return embeds[0]
-            return embeds
-
-        with torch.no_grad():
-            text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True).to(cls._device)
-            text_embeds_raw = cls._model.get_text_features(**text_inputs)
-            text_embeds = extract_tensor(text_embeds_raw, "text_projection")
-            text_embeds = text_embeds / text_embeds.norm(dim=-1, keepdim=True)
-
-            for i in range(0, len(frames), batch_size):
-                batch_frames = frames[i:i+batch_size]
-                image_inputs = cls._processor(images=batch_frames, return_tensors="pt").to(cls._device)
-                image_embeds_raw = cls._model.get_image_features(**image_inputs)
-                image_embeds = extract_tensor(image_embeds_raw, "visual_projection")
-                image_embeds = image_embeds / image_embeds.norm(dim=-1, keepdim=True)
-                
-                cos_sim = (image_embeds @ text_embeds.T).squeeze(-1).cpu().numpy()
-                if cos_sim.ndim == 0: similarities.append(float(cos_sim))
-                else: similarities.extend(cos_sim.tolist())
-
-        if not similarities: return False, 0.0, 0.0
-
-        max_avg, best_start_idx = -1.0, 0
-        for i in range(len(similarities)):
-            end_idx = min(i + window_sec, len(similarities))
-            window_sims = similarities[i:end_idx]
-            avg_sim = sum(window_sims) / len(window_sims)
-            if avg_sim > max_avg:
-                max_avg, best_start_idx = avg_sim, i
-                
-        if max_avg < threshold:
-            return False, 0.0, 0.0
-
-        start_t = timestamps[best_start_idx]
-        end_t = min(start_t + window_sec, timestamps[-1] if timestamps else start_t + window_sec)
-        return True, start_t, end_t
-
 class APIFetchers:
     @staticmethod
     def fetch_institutional(query: str, agency: str) -> List[Dict]:
@@ -1016,7 +1150,7 @@ class APIFetchers:
                         "title": item.get("data", [{}])[0].get("title", ""),
                         "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
                         "description": item.get("data", [{}])[0].get("description", ""),
-                        "duration": 30.0 # Default assumption if JSON missing
+                        "duration": 30.0
                     })
         except Exception: pass
         return candidates
@@ -1120,8 +1254,9 @@ class VLMVideoRetrievalOrchestrator:
                 if not candidates: continue
                 
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
+                top_k_candidates = ranked_candidates[:5]
                 
-                for cand in ranked_candidates:
+                for cand in top_k_candidates:
                     temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
                     if not temp_vid: continue
                     
