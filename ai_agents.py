@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.2 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.3 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Unified VLM Embedding Space, Top-K Filtering, Coarse-to-Fine Extraction.
+# CV Update: Strict Tensor Shape Validation, Batch Aggregation, and Optimized VLM Inference.
 # ==============================================================================
 
 import os
@@ -815,7 +815,7 @@ class VLMEngine:
 
     @classmethod
     def compute_text_similarity(cls, query: str, text: str) -> float:
-        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
+        """Uses the unified Vision-Language embedding space for metadata ranking."""
         if not cls._loaded: cls.load()
         if not cls._loaded: return 0.0
         
@@ -825,12 +825,20 @@ class VLMEngine:
             with torch.no_grad():
                 inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
                 t_feat = cls._model.get_text_features(**inputs)
-                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0] # Transformers compatibility
+                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
+                
                 t_embeds = F.normalize(t_feat, p=2, dim=-1)
                 
-                # Cosine similarity between query[0] and text[1]
-                sim = (t_embeds[0] @ t_embeds[1].T).item()
-                return float(sim)
+                # Strict shape validation to prevent crash or false similarity
+                if t_embeds.dim() != 2 or t_embeds.shape[0] < 2:
+                    logger.error(f"VLM Text Similarity - Invalid tensor shape: {t_embeds.shape}")
+                    return 0.0
+                
+                # Explicit extraction of matching dimensions into 2D tensors for cosine similarity
+                sim = F.cosine_similarity(t_embeds[0].unsqueeze(0), t_embeds[1].unsqueeze(0))
+                
+                # Safe scalar conversion (.item() only on explicitly 1D single-element tensors)
+                return float(sim.item())
         except Exception as e:
             logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
@@ -856,6 +864,19 @@ class VLMEngine:
             if duration_sec <= 0: return False, 0.0, 0.0
             if duration_sec > 120.0: duration_sec = 120.0 # Strict memory cap
 
+            # --- Precompute Text Embedding ONCE ---
+            text_embeds = None
+            with torch.no_grad():
+                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                t_feat = cls._model.get_text_features(**text_inputs)
+                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
+                text_embeds = F.normalize(t_feat, p=2, dim=-1)
+                
+                logger.debug(f"VLM Text Embeds shape: {text_embeds.shape}")
+                if text_embeds.dim() != 2:
+                    logger.error(f"VLM Text Embeds invalid shape: {text_embeds.shape}")
+                    return False, 0.0, 0.0
+
             # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
             coarse_interval = 1.0
             coarse_frames, coarse_times = [], []
@@ -870,25 +891,26 @@ class VLMEngine:
             
             if not coarse_frames: return False, 0.0, 0.0
 
+            cos_sim_coarse = []
             with torch.no_grad():
-                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                t_feat = cls._model.get_text_features(**text_inputs)
-                if not isinstance(t_feat, torch.Tensor): t_feat = t_feat[0]
-                text_embeds = F.normalize(t_feat, p=2, dim=-1)
-
-                coarse_embeds_list = []
                 bsz = 16
                 for i in range(0, len(coarse_frames), bsz):
                     batch = coarse_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
                     i_feat = cls._model.get_image_features(**i_inputs)
                     if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    coarse_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
-                
-                coarse_embeds = torch.cat(coarse_embeds_list, dim=0)
-                cos_sim_coarse = (coarse_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
-                if not isinstance(cos_sim_coarse, list): cos_sim_coarse = [cos_sim_coarse]
+                    i_embeds = F.normalize(i_feat, p=2, dim=-1)
 
+                    if i_embeds.dim() == 2 and i_embeds.shape[1] == text_embeds.shape[1]:
+                        # Batch aggregation using F.cosine_similarity properly aligned
+                        batch_sims = F.cosine_similarity(i_embeds, text_embeds.expand(i_embeds.shape[0], -1))
+                        cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
+                    else:
+                        logger.error(f"VLM Coarse Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                        cos_sim_coarse.extend([0.0] * len(batch))
+
+            if not cos_sim_coarse: return False, 0.0, 0.0
+            
             best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
             best_c_t = coarse_times[best_c_idx]
             best_c_score = cos_sim_coarse[best_c_idx]
@@ -914,19 +936,24 @@ class VLMEngine:
             
             if not fine_frames: return False, 0.0, 0.0
 
+            cos_sim_fine = []
             with torch.no_grad():
-                fine_embeds_list = []
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
                     i_feat = cls._model.get_image_features(**i_inputs)
                     if not isinstance(i_feat, torch.Tensor): i_feat = i_feat[0]
-                    fine_embeds_list.append(F.normalize(i_feat, p=2, dim=-1))
-                
-                fine_embeds = torch.cat(fine_embeds_list, dim=0)
-                cos_sim_fine = (fine_embeds @ text_embeds.T).squeeze(-1).cpu().numpy().tolist()
-                if not isinstance(cos_sim_fine, list): cos_sim_fine = [cos_sim_fine]
+                    i_embeds = F.normalize(i_feat, p=2, dim=-1)
+
+                    if i_embeds.dim() == 2 and i_embeds.shape[1] == text_embeds.shape[1]:
+                        batch_sims = F.cosine_similarity(i_embeds, text_embeds.expand(i_embeds.shape[0], -1))
+                        cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
+                    else:
+                        logger.error(f"VLM Fine Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                        cos_sim_fine.extend([0.0] * len(batch))
             
+            if not cos_sim_fine: return False, 0.0, 0.0
+
             # --- Stage 3: Temporal Score Curve Smoothing & Highest Confidence Segment Selection ---
             max_avg = -1.0
             best_start_idx = 0
@@ -949,7 +976,7 @@ class VLMEngine:
             return True, start_t, end_t
             
         except Exception as e:
-            logger.error(f"Localized VLM inference exception: {e}")
+            logger.error(f"Localized VLM extraction exception: {e}")
             return False, 0.0, 0.0
         finally:
             if cap: cap.release()
