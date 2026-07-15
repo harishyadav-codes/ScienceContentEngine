@@ -480,16 +480,6 @@ class ProviderPlanningEngine:
 
 class SearchQueryGenerationEngine:
     @staticmethod
-    def _is_institutional(domain: str) -> bool:
-        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
-
-    @staticmethod
-    def _clamp_length(query: str) -> str:
-        words = [w for w in query.split() if w.strip()]
-        unique_words = list(dict.fromkeys(words))
-        return " ".join(unique_words[:5])
-
-    @staticmethod
     def _format_dialect(query: str, dialect: str) -> str:
         if not query: return ""
         if dialect == "BOOLEAN_LUCENE":
@@ -504,8 +494,10 @@ class SearchQueryGenerationEngine:
 
     @staticmethod
     def get_negative_constraints(provider_name: str, domain: str) -> str:
-        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
+        # Stock APIs (Pexels, Pixabay, Coverr) break if standard boolean negatives are attached.
+        if provider_name.lower() not in ["archive"]:
             return ""
+            
         if domain.lower() in ["space", "biology", "geology"]:
              return " -3d -animation -illustration -abstract -render"
         return " -3d -animation"
@@ -524,7 +516,7 @@ class SearchQueryGenerationEngine:
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
-        is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
+        is_inst = provider_matrix.provider_name.lower() in ["nasa", "esa", "noaa", "usgs"]
         
         candidates = []
         if is_inst:
@@ -532,18 +524,19 @@ class SearchQueryGenerationEngine:
                 candidates.append(f"{primary_entity} {actions[0]} {env}")
             candidates.append(f"{primary_entity} {env}")
             candidates.append(f"{global_subject} background")
+            words = candidates[0].split()
+            best = " ".join(list(dict.fromkeys(words))[:4])
         else:
-            # Stock APIs favor visual descriptors
+            # Stock APIs rely completely on simple exact tagging keywords, max 2 terms.
             if search_tags:
                 candidates.append(search_tags[0])
-            if actions:
-                candidates.append(f"{primary_entity} {actions[0]} {env}")
-            candidates.append(f"{primary_entity} {env}")
-            candidates.append(f"{global_subject} background")
-        
-        # Clamp length to avoid over-constraining stock APIs
-        words = candidates[0].split()
-        best = " ".join(list(dict.fromkeys(words))[:4])
+            candidates.append(primary_entity)
+            if env:
+                candidates.append(env)
+            candidates.append(global_subject)
+            
+            words = candidates[0].split()
+            best = " ".join(list(dict.fromkeys(words))[:2]) # Strictly clamped for Commercial Stock Engines
         
         best_query = SearchQueryGenerationEngine._format_dialect(best, provider_matrix.syntax_dialect)
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
@@ -836,9 +829,7 @@ class VLMEngine:
 
     @classmethod
     def _extract_valid_embeddings(cls, raw_output: Any) -> 'torch.Tensor':
-        """Safely extracts pooled embeddings strictly conforming to 2D [batch, dim]."""
         import torch
-        
         embeds = None
         if isinstance(raw_output, torch.Tensor):
             embeds = raw_output
@@ -929,7 +920,6 @@ class VLMEngine:
             if duration_sec <= 0: return False, 0.0, 0.0
             if duration_sec > 120.0: duration_sec = 120.0
 
-            # --- Precompute Single Text Embedding ---
             text_embeds = None
             with torch.no_grad():
                 text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
@@ -941,7 +931,6 @@ class VLMEngine:
                 if text_embeds.shape[0] > 1:
                     text_embeds = text_embeds[0].unsqueeze(0)
                 
-            # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
             coarse_interval = 1.0
             coarse_frames, coarse_times = [], []
             t = 0.0
@@ -972,10 +961,8 @@ class VLMEngine:
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
                             cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
                         else:
-                            logger.error(f"VLM Coarse Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
                             cos_sim_coarse.extend([0.0] * len(batch))
                     except Exception as e:
-                        logger.error(f"VLM Coarse Batch Error: {e}")
                         cos_sim_coarse.extend([0.0] * len(batch))
 
             if not cos_sim_coarse: return False, 0.0, 0.0
@@ -987,7 +974,6 @@ class VLMEngine:
             if best_c_score < threshold * 0.7:
                 return False, 0.0, 0.0
 
-            # --- Stage 2: Dense Fine-Grained Semantic Evaluation (0.5s intervals) ---
             fine_start = max(0.0, best_c_t - 5.0)
             fine_end = min(duration_sec, best_c_t + 5.0)
             fine_interval = 0.5
@@ -1020,15 +1006,12 @@ class VLMEngine:
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
                             cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
                         else:
-                            logger.error(f"VLM Fine Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
                             cos_sim_fine.extend([0.0] * len(batch))
                     except Exception as e:
-                        logger.error(f"VLM Fine Batch Error: {e}")
                         cos_sim_fine.extend([0.0] * len(batch))
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
-            # --- Stage 3: Temporal Score Curve Smoothing & Validated Selection ---
             max_avg = -1.0
             best_start_idx = 0
             frames_in_window = max(1, int(window_sec / fine_interval))
@@ -1048,7 +1031,6 @@ class VLMEngine:
             start_t = fine_times[best_start_idx]
             end_t = min(duration_sec, start_t + window_sec)
             
-            # Robust FFmpeg clamping check
             start_t = max(0.0, start_t)
             if end_t - start_t < 1.0:
                 end_t = min(duration_sec, start_t + window_sec)
@@ -1056,7 +1038,6 @@ class VLMEngine:
                     start_t = max(0.0, end_t - window_sec)
 
             if end_t <= start_t:
-                logger.error("VLM localization produced invalid timestamp range.")
                 return False, 0.0, 0.0
             
             return True, start_t, end_t
@@ -1129,8 +1110,7 @@ class HierarchicalQueryEngine:
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
         stage_1, stage_2, stage_3 = [], [], []
-
-        is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
+        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -1140,37 +1120,31 @@ class HierarchicalQueryEngine:
             for a in actions: stage_2.append(f"{subj} {a}")
             stage_3.append(subj)
         else:
+            # Stock APIs (Pexels, Pixabay, Coverr) rely on pure nouns and basic descriptors
             if search_tags:
-                stage_1.append(search_tags[0])
-                if len(search_tags) > 1:
-                    stage_1.append(search_tags[1])
-
-            if actions:
-                for a in actions:
-                    if env: stage_1.append(f"{subj} {a} {env}")
-                    if secs: stage_1.append(f"{subj} {a} {secs[0]}")
-                    stage_2.append(f"{subj} {a}")
-            if secs and env: stage_1.append(f"{subj} {secs[0]} {env}")
-            if env: stage_2.append(f"{subj} {env}")
+                stage_1.extend(search_tags[:3])
+                
+            stage_2.append(subj)
+            if env:
+                stage_2.append(f"{subj} {env}")
+                stage_2.append(env)
             if secs:
-                for s in secs: stage_2.append(f"{subj} {s}")
-
-            if search_tags:
-                for t in search_tags: stage_2.append(t)
-
-            stage_3.append(subj)
-            if env: stage_3.append(env)
+                stage_2.append(f"{subj} {secs[0]}")
+                stage_2.append(secs[0])
+                
             global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
-            if global_subj_clean: stage_3.append(global_subj_clean)
+            if global_subj_clean:
+                stage_3.append(global_subj_clean)
+            stage_3.append(subj)
 
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
+            max_words = 4 if is_inst else 2 # Critically clamp stock queries to 2 words
             for q in q_list:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                # Clamp to 4 visual words for maximum recall on Pexels/Pixabay
-                final_q = " ".join(list(dict.fromkeys(words))[:4])
+                final_q = " ".join(list(dict.fromkeys(words))[:max_words])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
@@ -1262,6 +1236,32 @@ class APIFetchers:
             logger.warning(f"Pixabay API Fetch Error: {e}")
         return candidates
 
+    @staticmethod
+    def fetch_coverr(query: str) -> List[Dict]:
+        key = os.getenv("COVERR_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
+            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("hits", []):
+                    mp4_url = v.get("urls", {}).get("mp4")
+                    if mp4_url:
+                        candidates.append({
+                            "url": mp4_url,
+                            "title": v.get("title", ""),
+                            "tags": "", 
+                            "description": v.get("description", ""),
+                            "width": 1920, 
+                            "height": 1080,
+                            "duration": v.get("duration", 15),
+                            "views": v.get("views", 0)
+                        })
+        except Exception as e: 
+            logger.warning(f"Coverr API Fetch Error: {e}")
+        return candidates
+
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
     def _download_lazy(url: str) -> Optional[str]:
@@ -1290,9 +1290,11 @@ class VLMVideoRetrievalOrchestrator:
             return None
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
+        
+        # Performance Fix: -ss placed before -i for rapid seek, swapped -to for precise -t duration
         cmd = [
-            "ffmpeg", "-y", "-i", video_path,
-            "-ss", f"{start_t:.3f}", "-to", f"{end_t:.3f}",
+            "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
+            "-t", f"{end_t - start_t:.3f}",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output_path
         ]
@@ -1319,8 +1321,9 @@ class VLMVideoRetrievalOrchestrator:
                 
                 candidates = []
                 if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
                 elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
+                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query)
                 
                 if not candidates: continue
                 
