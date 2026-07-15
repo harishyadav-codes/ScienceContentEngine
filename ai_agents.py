@@ -5,7 +5,7 @@
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Dynamic Saliency Auto-Framing, Hard-Boundary Logo Stripping, Continuation Fallbacks.
+# CV Update: Accelerated Parallel Downloading, Auto-Framing, Logo Stripping, Fallbacks.
 # ==============================================================================
 
 import os
@@ -997,7 +997,6 @@ class VLMEngine:
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
                     
-                    # --- ACTIVE MASKING: TEXT/LOGO STRIPPING ---
                     text_penalties = []
                     if CV_AVAILABLE:
                         for frame_img in batch:
@@ -1015,7 +1014,6 @@ class VLMEngine:
                         text_penalties = [0.0] * len(batch)
                         
                     text_penalties_full.extend(text_penalties)
-                    # -------------------------------------------
 
                     try:
                         i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
@@ -1028,7 +1026,6 @@ class VLMEngine:
                             target_emb = text_embeds.expand(i_embeds.shape[0], -1)
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1).cpu().numpy()
                             
-                            # Force VLM to reject any frames containing massive title cards or logos
                             for j in range(len(batch_sims)):
                                 if text_penalties[j] > 0.04:
                                     batch_sims[j] = 0.0 
@@ -1041,7 +1038,6 @@ class VLMEngine:
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
-            # --- HARD-BOUNDARY TEXT & LOGO STRIPPING ---
             best_fine_idx = max(range(len(cos_sim_fine)), key=cos_sim_fine.__getitem__)
             peak_score = cos_sim_fine[best_fine_idx]
             peak_t = fine_times[best_fine_idx]
@@ -1049,7 +1045,6 @@ class VLMEngine:
             if peak_score < threshold:
                 return False, 0.0, 0.0
 
-            # Isolate the segment entirely free of text/logo slates
             safe_left_idx = best_fine_idx
             while safe_left_idx > 0 and text_penalties_full[safe_left_idx - 1] <= 0.04:
                 safe_left_idx -= 1
@@ -1064,7 +1059,6 @@ class VLMEngine:
             start_t = -1.0
             end_t = -1.0
 
-            # --- DYNAMIC SCENE BOUNDARY SNAPPING ---
             if CV_AVAILABLE:
                 try:
                     from scenedetect import open_video, SceneManager
@@ -1085,7 +1079,6 @@ class VLMEngine:
                 except Exception as e:
                     logger.warning(f"VLM Scene Synchronization failed: {e}")
             
-            # Semantic decay boundary (If 1 continuous shot or CV unavailable)
             if start_t == -1.0 or end_t == -1.0:
                 left_idx = best_fine_idx
                 while left_idx > 0 and cos_sim_fine[left_idx - 1] >= threshold * 0.85:
@@ -1096,14 +1089,12 @@ class VLMEngine:
                 start_t = fine_times[left_idx]
                 end_t = fine_times[right_idx]
 
-            # CLAMP TO HARD SAFE BOUNDARIES (Absolute Text Removal)
             start_t = max(0.0, max(start_t, safe_start_t))
             end_t = min(duration_sec, min(end_t, safe_end_t))
             
             if end_t <= start_t:
                 return False, 0.0, 0.0
                 
-            # Guarantee minimum FFmpeg extraction chunk
             if end_t - start_t < 1.0:
                 end_t = min(duration_sec, start_t + 2.0)
                 if end_t - start_t < 1.0:
@@ -1249,13 +1240,13 @@ class APIFetchers:
                 if coll_res.status_code != 200: continue
                 links = coll_res.json()
                 
-                # High-Quality NASA Retrieval
                 mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
-                mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else 2))
+                # Sort: orig -> large -> medium -> mobile. This structured array enables graceful fallback downloading.
+                mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else (2 if "~medium.mp4" in x else 3)))
                 
                 if mp4s:
                     candidates.append({
-                        "url": mp4s[0], 
+                        "url": mp4s, # Passing the ordered list of URL tiers
                         "title": item.get("data", [{}])[0].get("title", ""),
                         "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
                         "description": item.get("data", [{}])[0].get("description", ""),
@@ -1275,11 +1266,10 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
-                    # Sort by max resolution (width * height) to guarantee high quality
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
-                            "url": files[0].get("link"),
+                            "url": [f.get("link") for f in files[:3]], # Top 3 resolutions
                             "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
                             "tags": "", 
                             "description": v.get("user", {}).get("name", ""),
@@ -1302,15 +1292,18 @@ class APIFetchers:
             res = session.get(url, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
-                    v_data = v.get("videos", {}).get("large") or v.get("videos", {}).get("medium")
-                    if v_data and v_data.get("url"):
+                    urls = []
+                    if v.get("videos", {}).get("large", {}).get("url"): urls.append(v["videos"]["large"]["url"])
+                    if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
+                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
+                    if urls:
                         candidates.append({
-                            "url": v_data.get("url"),
+                            "url": urls,
                             "title": "",
                             "tags": v.get("tags", ""),
                             "description": "",
-                            "width": v_data.get("width", 0),
-                            "height": v_data.get("height", 0),
+                            "width": v.get("videos", {}).get("large", {}).get("width", 0),
+                            "height": v.get("videos", {}).get("large", {}).get("height", 0),
                             "duration": v.get("duration", 0),
                             "views": v.get("views", 0)
                         })
@@ -1320,27 +1313,80 @@ class APIFetchers:
 
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
-    def _download_lazy(url: str) -> Optional[str]:
-        try:
-            temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
-            with session.get(url, stream=True, timeout=20) as r:
-                r.raise_for_status()
-                with open(temp_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            if os.path.getsize(temp_path) == 0:
-                return None
-            return temp_path
-        except Exception as e:
-            logger.warning(f"Download Error: {e}")
-            return None
+    def _download_lazy(urls: Any) -> Optional[str]:
+        """
+        Accelerated Parallel Chunk Downloader.
+        Supports URL tiering, Pre-flight size checking, and global 60-second timeouts to prevent hanging.
+        """
+        if isinstance(urls, str): urls = [urls]
+        temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
+        
+        for url in urls:
+            try:
+                head_resp = session.head(url, timeout=10, allow_redirects=True)
+                if head_resp.status_code not in [200, 206]:
+                    head_resp = session.get(url, stream=True, timeout=10)
+                    head_resp.close()
+                
+                size = int(head_resp.headers.get('content-length', 0))
+                accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
+                
+                # Strict 400MB threshold. Archival orig.mp4 files larger than this are skipped if a fallback tier exists.
+                if size > 400 * 1024 * 1024 and url != urls[-1]:
+                    logger.debug(f"Skipping oversized file ({size//1048576}MB), falling back to lower quality tier.")
+                    continue
+                    
+                logger.info(f"Downloading stream ({size//1048576}MB) via accelerated parallel pipeline...")
+                start_t = time.time()
+                
+                if size > 0 and accept_ranges:
+                    num_threads = min(8, max(4, size // (15 * 1024 * 1024)))
+                    chunk_size = size // num_threads
+                    
+                    def download_chunk(i):
+                        start = i * chunk_size
+                        end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
+                        headers = {'Range': f'bytes={start}-{end}'}
+                        with session.get(url, headers=headers, stream=True, timeout=20) as r:
+                            r.raise_for_status()
+                            return i, r.content
+
+                    # Cross-platform safe file pre-allocation
+                    with open(temp_path, "wb") as f:
+                        f.seek(max(0, size - 1))
+                        f.write(b'\0')
+                        
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+                        futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
+                        # 60 Second Strict Deadline
+                        for future in concurrent.futures.as_completed(futures, timeout=60):
+                            i, chunk_data = future.result()
+                            with open(temp_path, "r+b") as f:
+                                f.seek(i * chunk_size)
+                                f.write(chunk_data)
+                else:
+                    with session.get(url, stream=True, timeout=20) as r:
+                        r.raise_for_status()
+                        with open(temp_path, 'wb') as f:
+                            for chunk in r.iter_content(chunk_size=131072):
+                                if time.time() - start_t > 60:
+                                    raise TimeoutError("Stream download timed out")
+                                if chunk: f.write(chunk)
+                                
+                if os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
+                    return temp_path
+                    
+            except Exception as e:
+                logger.warning(f"Accelerated download failed for tier: {str(e)[:60]}")
+                if os.path.exists(temp_path):
+                    try: os.remove(temp_path)
+                    except: pass
+                continue 
+                
+        return None
 
     @staticmethod
     def calculate_dynamic_smart_crop(video_path: str, start_t: float, end_t: float, target_w: int = 1080, target_h: int = 1920) -> str:
-        """
-        DYNAMIC AUTO-FRAMING: Scans video to find the center of mass of edge/text objects,
-        tracking the optimal horizontal slice to prevent cutting off text/logos on sides.
-        """
         try:
             import cv2
             import numpy as np
@@ -1351,12 +1397,11 @@ class VLMVideoRetrievalOrchestrator:
             fps = cap.get(cv2.CAP_PROP_FPS)
             if fps <= 0: fps = 30.0
             
-            # Fast seek to the start of the evaluated clip
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(start_t * fps))
             width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             
-            if width <= target_w or height == 0:
+            if width == 0 or height == 0:
                 cap.release()
                 return f"scale=-1:{target_h},crop={target_w}:{target_h}"
                 
@@ -1393,7 +1438,6 @@ class VLMVideoRetrievalOrchestrator:
                 
             optimal_center_x = int(np.median(x_centers))
             
-            # Since FFmpeg scales height up to target_h first, we scale our crop_x proportionally
             scale_ratio = target_h / height
             scaled_width = int(width * scale_ratio)
             scaled_center_x = int(optimal_center_x * scale_ratio)
@@ -1402,7 +1446,6 @@ class VLMVideoRetrievalOrchestrator:
             crop_x = scaled_center_x - half_crop
             crop_x = max(0, min(scaled_width - target_w, crop_x))
             
-            # Safely return the pre-scaled dynamic offset filter
             return f"scale=-1:{target_h},crop={target_w}:{target_h}:{crop_x}:0"
             
         except Exception as e:
@@ -1423,7 +1466,6 @@ class VLMVideoRetrievalOrchestrator:
         
         crop_filter = VLMVideoRetrievalOrchestrator.calculate_dynamic_smart_crop(video_path, start_t, end_t)
         
-        # MAXIMUM SPEED & HIGH QUALITY RENDERING (-preset ultrafast, -crf 18)
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
@@ -1435,7 +1477,6 @@ class VLMVideoRetrievalOrchestrator:
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                # Deliberately NOT removing video_path here so we can reuse it for continuations
                 return output_path
             return None
         except subprocess.CalledProcessError as e:
@@ -1481,7 +1522,6 @@ class VLMVideoRetrievalOrchestrator:
                     else:
                         logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence or text slate density.")
                     
-                    # Remove the temp video if we are rejecting it
                     try: os.remove(temp_vid) 
                     except OSError: pass
                     
