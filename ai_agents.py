@@ -1,12 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.9 - MAX-SPEED CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.6 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Extreme VLM Stability, CPU Optimization, Strict Shape/Memory Management, 
-#            Top-K Candidate Evaluation, Rigorous Validation, Independent APIs.
+# CV Update: Crash-proof VLM extraction, rigorous FFmpeg bounds, optimized stock queries.
 # ==============================================================================
 
 import os
@@ -21,7 +20,6 @@ import concurrent.futures
 import logging
 import uuid
 import subprocess
-import gc
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Any
@@ -390,7 +388,7 @@ class ValidationEngine:
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
             "concept", "theory", "illustration", "abstract", "3d", "animation",
-            "concept art", "cgi", "render", "rendering", "simulated", "art"
+            "concept art", "cgi", "render"
         }
         words = text.lower().split()
         return " ".join([w for w in words if w not in banned])
@@ -793,7 +791,6 @@ class VLMEngine:
     _device = "cpu"
     _loaded = False
     _lock = threading.Lock()
-    _inference_lock = threading.Lock()
     _hf_version = "unknown"
 
     @classmethod
@@ -830,22 +827,26 @@ class VLMEngine:
         embeds = None
         if isinstance(raw_output, torch.Tensor):
             embeds = raw_output
-        elif hasattr(raw_output, "text_embeds") and getattr(raw_output, "text_embeds") is not None:
+        elif hasattr(raw_output, "text_embeds") and raw_output.text_embeds is not None:
             embeds = raw_output.text_embeds
-        elif hasattr(raw_output, "image_embeds") and getattr(raw_output, "image_embeds") is not None:
+        elif hasattr(raw_output, "image_embeds") and raw_output.image_embeds is not None:
             embeds = raw_output.image_embeds
-        elif hasattr(raw_output, "pooler_output") and getattr(raw_output, "pooler_output") is not None:
+        elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
             embeds = raw_output.pooler_output
-        elif hasattr(raw_output, "last_hidden_state") and getattr(raw_output, "last_hidden_state") is not None:
-            embeds = raw_output.last_hidden_state[:, 0, :]  # CLS token fallback for CLIP
+        elif hasattr(raw_output, "last_hidden_state") and raw_output.last_hidden_state is not None:
+            embeds = raw_output.last_hidden_state.mean(dim=1)
         elif isinstance(raw_output, dict):
             if "text_embeds" in raw_output: embeds = raw_output["text_embeds"]
             elif "image_embeds" in raw_output: embeds = raw_output["image_embeds"]
         elif isinstance(raw_output, (tuple, list)) and len(raw_output) > 0:
             for item in raw_output:
                 if isinstance(item, torch.Tensor):
-                    embeds = item
-                    break
+                    if item.dim() == 2:
+                        embeds = item
+                        break
+                    elif item.dim() == 3:
+                        embeds = item.mean(dim=1)
+                        break
                         
         if embeds is None or not isinstance(embeds, torch.Tensor):
             raise ValueError(f"Failed to extract tensor from CLIP output of type {type(raw_output)}")
@@ -853,7 +854,7 @@ class VLMEngine:
         if embeds.dim() == 1:
             embeds = embeds.unsqueeze(0)
         elif embeds.dim() == 3:
-            embeds = embeds[:, 0, :] # Use CLS token, prevents incorrect mean pooling
+            embeds = embeds.mean(dim=1)
         elif embeds.dim() > 3:
             embeds = embeds.view(embeds.size(0), -1)
 
@@ -864,36 +865,33 @@ class VLMEngine:
 
     @classmethod
     def compute_text_similarity(cls, query: str, text: str) -> float:
-        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
         if not cls._loaded: cls.load()
         if not cls._loaded: return 0.0
         
         try:
             import torch
             import torch.nn.functional as F
-            with cls._inference_lock:
-                with torch.no_grad():
-                    inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                    raw_out = cls._model.get_text_features(**inputs)
-                    
-                    t_embeds = cls._extract_valid_embeddings(raw_out)
-                    t_embeds = F.normalize(t_embeds, p=2, dim=-1, eps=1e-8)
-                    
-                    if t_embeds.shape[0] < 2: 
-                        return 0.0
-                    
-                    q_emb = t_embeds[0].unsqueeze(0)
-                    d_emb = t_embeds[1].unsqueeze(0)
-                    
-                    sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
-                    return float(sim.view(-1)[0].item()) # Safe scalar conversion
+            with torch.no_grad():
+                inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                raw_out = cls._model.get_text_features(**inputs)
+                
+                t_embeds = cls._extract_valid_embeddings(raw_out)
+                t_embeds = F.normalize(t_embeds, p=2, dim=-1, eps=1e-8)
+                
+                if t_embeds.shape[0] < 2: 
+                    return 0.0
+                
+                q_emb = t_embeds[0].unsqueeze(0)
+                d_emb = t_embeds[1].unsqueeze(0)
+                
+                sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
+                return float(sim.item())
         except Exception as e:
             logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
 
     @classmethod
     def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
-        """Extremely fast, robust single-pass continuous VLM segment locator."""
         if not cls._loaded: cls.load()
         if not cls._loaded: return True, 0.0, float(window_sec)
 
@@ -914,75 +912,115 @@ class VLMEngine:
             
             duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
             if duration_sec <= 0: return False, 0.0, 0.0
-            
-            # OPTIMIZATION: Cap evaluation at 60s max to prevent long hangs on CPU
-            if duration_sec > 60.0: duration_sec = 60.0
+            if duration_sec > 120.0: duration_sec = 120.0
 
-            with cls._inference_lock:
-                # --- Precompute Single Text Embedding ---
-                text_embeds = None
-                with torch.no_grad():
-                    text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                    raw_t_out = cls._model.get_text_features(**text_inputs)
-                    
-                    text_embeds = cls._extract_valid_embeddings(raw_t_out)
-                    text_embeds = F.normalize(text_embeds, p=2, dim=-1, eps=1e-8)
-                    
-                    if text_embeds.shape[0] > 1:
-                        text_embeds = text_embeds[0].unsqueeze(0)
-                    
-                # --- Single Optimized Pass: Coarse extraction scaled for CPU ---
-                eval_interval = 2.0
-                frames, times = [], []
-                t = 0.0
-                while t < duration_sec:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-                    ret, frame = cap.read()
-                    if ret:
-                        # CPU Optimization: Resize heavily before PIL and CLIP transforms
-                        frame_resized = cv2.resize(frame, (224, 224), interpolation=cv2.INTER_LINEAR)
-                        frames.append(Image.fromarray(cv2.cvtColor(frame_resized, cv2.COLOR_BGR2RGB)))
-                        times.append(t)
-                    t += eval_interval
+            # --- Precompute Single Text Embedding ---
+            text_embeds = None
+            with torch.no_grad():
+                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
+                raw_t_out = cls._model.get_text_features(**text_inputs)
                 
-                if not frames: return False, 0.0, 0.0
+                text_embeds = cls._extract_valid_embeddings(raw_t_out)
+                text_embeds = F.normalize(text_embeds, p=2, dim=-1, eps=1e-8)
+                
+                if text_embeds.shape[0] > 1:
+                    text_embeds = text_embeds[0].unsqueeze(0)
+                
+            # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
+            coarse_interval = 1.0
+            coarse_frames, coarse_times = [], []
+            t = 0.0
+            while t < duration_sec:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    coarse_times.append(t)
+                t += coarse_interval
+            
+            if not coarse_frames: return False, 0.0, 0.0
 
-                cos_sims = []
-                with torch.no_grad():
-                    bsz = 16
-                    for i in range(0, len(frames), bsz):
-                        batch = frames[i:i+bsz]
-                        try:
-                            i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                            raw_i_out = cls._model.get_image_features(**i_inputs)
-                            
-                            i_embeds = cls._extract_valid_embeddings(raw_i_out)
-                            i_embeds = F.normalize(i_embeds, p=2, dim=-1, eps=1e-8)
+            cos_sim_coarse = []
+            with torch.no_grad():
+                bsz = 16
+                for i in range(0, len(coarse_frames), bsz):
+                    batch = coarse_frames[i:i+bsz]
+                    try:
+                        i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                        raw_i_out = cls._model.get_image_features(**i_inputs)
+                        
+                        i_embeds = cls._extract_valid_embeddings(raw_i_out)
+                        i_embeds = F.normalize(i_embeds, p=2, dim=-1, eps=1e-8)
 
-                            if i_embeds.shape[1] == text_embeds.shape[1]:
-                                target_emb = text_embeds.expand(i_embeds.shape[0], -1)
-                                batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                                cos_sims.extend(batch_sims.cpu().numpy().flatten().tolist())
-                            else:
-                                logger.error(f"VLM Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
-                                cos_sims.extend([0.0] * len(batch))
-                        except Exception as e:
-                            logger.error(f"VLM Batch Error: {e}")
-                            cos_sims.extend([0.0] * len(batch))
-                        finally:
-                            if 'i_inputs' in locals(): del i_inputs
-                            if 'raw_i_out' in locals(): del raw_i_out
+                        if i_embeds.shape[1] == text_embeds.shape[1]:
+                            target_emb = text_embeds.expand(i_embeds.shape[0], -1)
+                            batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
+                            cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
+                        else:
+                            logger.error(f"VLM Coarse Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                            cos_sim_coarse.extend([0.0] * len(batch))
+                    except Exception as e:
+                        logger.error(f"VLM Coarse Batch Error: {e}")
+                        cos_sim_coarse.extend([0.0] * len(batch))
 
-            if not cos_sims: return False, 0.0, 0.0
+            if not cos_sim_coarse: return False, 0.0, 0.0
+            
+            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
+            best_c_t = coarse_times[best_c_idx]
+            best_c_score = cos_sim_coarse[best_c_idx]
 
-            # --- Temporal Score Curve Smoothing & Validated Selection ---
+            if best_c_score < threshold * 0.7:
+                return False, 0.0, 0.0
+
+            # --- Stage 2: Dense Fine-Grained Semantic Evaluation (0.5s intervals) ---
+            fine_start = max(0.0, best_c_t - 5.0)
+            fine_end = min(duration_sec, best_c_t + 5.0)
+            fine_interval = 0.5
+            fine_frames, fine_times = [], []
+            
+            t = fine_start
+            while t <= fine_end:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
+                ret, frame = cap.read()
+                if ret:
+                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+                    fine_times.append(t)
+                t += fine_interval
+            
+            if not fine_frames: return False, 0.0, 0.0
+
+            cos_sim_fine = []
+            with torch.no_grad():
+                for i in range(0, len(fine_frames), bsz):
+                    batch = fine_frames[i:i+bsz]
+                    try:
+                        i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
+                        raw_i_out = cls._model.get_image_features(**i_inputs)
+                        
+                        i_embeds = cls._extract_valid_embeddings(raw_i_out)
+                        i_embeds = F.normalize(i_embeds, p=2, dim=-1, eps=1e-8)
+
+                        if i_embeds.shape[1] == text_embeds.shape[1]:
+                            target_emb = text_embeds.expand(i_embeds.shape[0], -1)
+                            batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
+                            cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
+                        else:
+                            logger.error(f"VLM Fine Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
+                            cos_sim_fine.extend([0.0] * len(batch))
+                    except Exception as e:
+                        logger.error(f"VLM Fine Batch Error: {e}")
+                        cos_sim_fine.extend([0.0] * len(batch))
+            
+            if not cos_sim_fine: return False, 0.0, 0.0
+
+            # --- Stage 3: Temporal Score Curve Smoothing & Validated Selection ---
             max_avg = -1.0
             best_start_idx = 0
-            frames_in_window = max(1, int(window_sec / eval_interval))
+            frames_in_window = max(1, int(window_sec / fine_interval))
             
-            for i in range(len(cos_sims)):
-                end_idx = min(i + frames_in_window, len(cos_sims))
-                window_sims = cos_sims[i:end_idx]
+            for i in range(len(cos_sim_fine)):
+                end_idx = min(i + frames_in_window, len(cos_sim_fine))
+                window_sims = cos_sim_fine[i:end_idx]
                 if not window_sims: continue
                 avg = sum(window_sims) / len(window_sims)
                 if avg > max_avg:
@@ -992,15 +1030,15 @@ class VLMEngine:
             if max_avg < threshold:
                 return False, 0.0, 0.0
                 
-            start_t = float(times[best_start_idx])
-            end_t = min(float(duration_sec), start_t + float(window_sec))
+            start_t = fine_times[best_start_idx]
+            end_t = min(duration_sec, start_t + window_sec)
             
             # Robust FFmpeg clamping check
             start_t = max(0.0, start_t)
             if end_t - start_t < 1.0:
-                end_t = min(float(duration_sec), start_t + float(window_sec))
+                end_t = min(duration_sec, start_t + window_sec)
                 if end_t - start_t < 1.0:
-                    start_t = max(0.0, end_t - float(window_sec))
+                    start_t = max(0.0, end_t - window_sec)
 
             if end_t <= start_t:
                 logger.error("VLM localization produced invalid timestamp range.")
@@ -1017,7 +1055,6 @@ class VLMEngine:
                 import torch
                 if torch.cuda.is_available(): torch.cuda.empty_cache()
                 elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
-                gc.collect() # Aggressive memory cleanup after large tensor ops
             except: pass
 
 class SemanticRanker:
@@ -1076,11 +1113,13 @@ class HierarchicalQueryEngine:
         sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
         
         stage_1, stage_2, stage_3 = [], [], []
+
         is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
                 stage_1.append(f"{subj} {sci_tags[0]}")
+                stage_1.append(f"{sci_tags[0]}")
             stage_1.append(f"{subj} {env}")
             for a in actions: stage_2.append(f"{subj} {a}")
             stage_3.append(subj)
@@ -1088,16 +1127,16 @@ class HierarchicalQueryEngine:
             if actions:
                 for a in actions:
                     if env: stage_1.append(f"{subj} {a} {env}")
+                    if secs: stage_1.append(f"{subj} {a} {secs[0]}")
                     stage_2.append(f"{subj} {a}")
+            if secs and env: stage_1.append(f"{subj} {secs[0]} {env}")
             if env: stage_2.append(f"{subj} {env}")
-            
-            # Expand stages 2 & 3 with highly visual search tags for better recall on Pixabay/Pexels
-            for t in vag.search_tags:
-                sanitized_tag = ValidationEngine.sanitize_abstract_words(t)
-                if sanitized_tag:
-                    stage_2.append(f"{subj} {sanitized_tag}")
-            
+            if secs:
+                for s in secs: stage_2.append(f"{subj} {s}")
+
             stage_3.append(subj)
+            if env: stage_3.append(env)
+            for t in vag.search_tags: stage_3.append(ValidationEngine.sanitize_abstract_words(t))
 
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
@@ -1105,41 +1144,16 @@ class HierarchicalQueryEngine:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
+                # Clamp to 4 visual words for better stock hits
                 final_q = " ".join(list(dict.fromkeys(words))[:4])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
-            return cleaned[:3] # Increased to 3 queries per stage for better recall
+            return cleaned
 
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
 
 class APIFetchers:
-    @staticmethod
-    def fetch_archive(query: str) -> List[Dict]:
-        candidates = []
-        try:
-            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            url = f"https://archive.org/advancedsearch.php?q={requests.utils.quote(clean_query)}+AND+mediatype:movies&fl[]=identifier,title,description,downloads,format&sort[]=downloads+desc&rows=15&output=json"
-            res = session.get(url, timeout=10)
-            if res.status_code == 200:
-                docs = res.json().get("response", {}).get("docs", [])
-                for doc in docs:
-                    identifier = doc.get("identifier")
-                    if not identifier: continue
-                    # Robust assumption for Archive.org h.264 mp4 links
-                    dl_url = f"https://archive.org/download/{identifier}/{identifier}.mp4"
-                    candidates.append({
-                        "url": dl_url,
-                        "title": doc.get("title", ""),
-                        "tags": "",
-                        "description": doc.get("description", ""),
-                        "duration": 30.0,
-                        "views": doc.get("downloads", 0)
-                    })
-        except Exception as e:
-            logger.warning(f"Archive API Fetch Error: {e}")
-        return candidates
-
     @staticmethod
     def fetch_institutional(query: str, agency: str) -> List[Dict]:
         candidates = []
@@ -1228,73 +1242,44 @@ class VLMVideoRetrievalOrchestrator:
     def _download_lazy(url: str) -> Optional[str]:
         try:
             temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
-            with session.get(url, stream=True, timeout=15) as r:
+            with session.get(url, stream=True, timeout=20) as r:
                 r.raise_for_status()
                 with open(temp_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=16384):
+                    for chunk in r.iter_content(chunk_size=8192):
                         f.write(chunk)
-            
-            # Robust Download Validation
-            if os.path.getsize(temp_path) < 1024:
+            if os.path.getsize(temp_path) == 0:
                 return None
-            
-            cap = cv2.VideoCapture(temp_path)
-            if not cap.isOpened():
-                try: os.remove(temp_path)
-                except OSError: pass
-                return None
-            
-            ret, _ = cap.read()
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-            cap.release()
-            
-            if not ret or fps <= 0 or frames <= 0:
-                try: os.remove(temp_path)
-                except OSError: pass
-                return None
-                
             return temp_path
         except Exception as e:
             logger.warning(f"Download Error: {e}")
-            if 'temp_path' in locals() and os.path.exists(temp_path):
-                try: os.remove(temp_path)
-                except OSError: pass
             return None
 
     @staticmethod
     def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
         if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
+            logger.error("FFmpeg Input Corrupted or Empty.")
             return None
+            
         if end_t <= start_t:
+            logger.error(f"FFmpeg Invalid Range: {start_t}s to {end_t}s")
             return None
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
-        duration = end_t - start_t
         cmd = [
-            "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
-            "-t", f"{duration:.3f}",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "24",
-            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", output_path
+            "ffmpeg", "-y", "-i", video_path,
+            "-ss", f"{start_t:.3f}", "-to", f"{end_t:.3f}",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output_path
         ]
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            
-            # Robust Extraction Validation
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 1024:
-                cap = cv2.VideoCapture(output_path)
-                if cap.isOpened():
-                    ret, _ = cap.read()
-                    cap.release()
-                    if ret:
-                        try: os.remove(video_path) 
-                        except OSError: pass
-                        return output_path
-                        
-                try: os.remove(output_path)
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                try: os.remove(video_path) 
                 except OSError: pass
+                return output_path
             return None
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as e:
+            logger.error(f"FFmpeg extraction failed: {e}")
             return None
 
     @staticmethod
@@ -1302,82 +1287,53 @@ class VLMVideoRetrievalOrchestrator:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
-        fallback_video_path = None
-        fallback_query = ""
-        
         for stage in [1, 2, 3]:
             queries = queries_by_stage.get(stage, [])
             for query in queries:
                 logger.info(f"[{primary_provider}] VLM Search Stage {stage} | Query: '{query}'")
                 
                 candidates = []
-                if primary_provider == "NASA": 
-                    candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider == "ESA": 
-                    candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider in ["NOAA", "USGS", "Archive"]: 
-                    candidates = APIFetchers.fetch_archive(query)
-                elif primary_provider in ["Pexels", "Coverr"]: 
-                    candidates = APIFetchers.fetch_pexels(query) 
-                elif primary_provider == "Pixabay": 
-                    candidates = APIFetchers.fetch_pixabay(query)
+                if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
+                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
                 
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
-                # Evaluate Top-3 candidates to increase temporal alignment chances without overloading CPU
-                top_k_candidates = ranked_candidates[:3] 
+                top_k_candidates = ranked_candidates[:5]
                 
                 for cand in top_k_candidates:
                     logger.info(f"[{primary_provider}] Evaluating Candidate | MetaScore: {cand.get('final_score', 0.0):.2f}")
                     temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
                     if not temp_vid: 
+                        logger.warning(f"[{primary_provider}] Candidate download failed or empty. Skipping.")
                         continue
-                        
-                    # Save best downloaded candidate safely for general CV fallback if VLM fails completely
-                    if not fallback_video_path and CV_AVAILABLE:
-                        fallback_video_path = temp_vid
-                        fallback_query = query
                     
                     passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
-                        logger.info(f"[{primary_provider}] High-Speed VLM Match Found! Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
+                        if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
+                            try:
+                                video = open_video(temp_vid)
+                                scene_manager = SceneManager()
+                                scene_manager.add_detector(ContentDetector(threshold=27.0))
+                                scene_manager.detect_scenes(video)
+                                scenes = scene_manager.get_scene_list()
+                                if scenes:
+                                    best_scene = max(scenes, key=lambda s: (s[1].get_seconds() - s[0].get_seconds()))
+                                    start_t, end_t = best_scene[0].get_seconds(), best_scene[1].get_seconds()
+                            except Exception: pass
+
+                        logger.info(f"[{primary_provider}] Match! Score Threshold Passed. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                         final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
-                        if final_path:
-                            # Cleanup fallback if unused
-                            if fallback_video_path and fallback_video_path != temp_vid:
-                                try: os.remove(fallback_video_path)
-                                except OSError: pass
-                            return query, final_path
+                        if final_path: return query, final_path
+                        else: logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
+                    else:
+                        logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence.")
                     
-                    # Cleanup current unless it's stored as fallback
-                    if temp_vid != fallback_video_path:
-                        try: os.remove(temp_vid) 
-                        except OSError: pass
-
-        # General Final Fallback: If VLM completely failed to find a valid segment across ALL top candidates, 
-        # but we managed to download at least one valid video, use SceneDetect to extract the longest static scene.
-        if fallback_video_path and CV_AVAILABLE:
-            logger.info(f"[{primary_provider}] VLM rejected all candidates. Falling back to SceneDetect on best available video.")
-            try:
-                video = open_video(fallback_video_path)
-                scene_manager = SceneManager()
-                scene_manager.add_detector(ContentDetector(threshold=27.0))
-                scene_manager.detect_scenes(video)
-                scenes = scene_manager.get_scene_list()
-                if scenes:
-                    best_scene = max(scenes, key=lambda s: (s[1].get_seconds() - s[0].get_seconds()))
-                    start_t, end_t = best_scene[0].get_seconds(), best_scene[1].get_seconds()
-                    final_path = VLMVideoRetrievalOrchestrator._extract_segment(fallback_video_path, start_t, end_t)
-                    if final_path:
-                        return fallback_query, final_path
-            except Exception as e:
-                logger.warning(f"SceneDetect general fallback failed: {e}")
-            finally:
-                try: os.remove(fallback_video_path)
-                except OSError: pass
-
+                    try: os.remove(temp_vid) 
+                    except OSError: pass
+                    
         return "", ""
 
 # ==============================================================================
@@ -1411,6 +1367,7 @@ class LegacyCompatibilityAdapter:
             
             if vag:
                 plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
+                
                 providers_to_try = []
                 for p_list in [plan.tier_1_parallel, plan.tier_2_fallback]:
                     for p in p_list:
@@ -1421,8 +1378,7 @@ class LegacyCompatibilityAdapter:
                     
                 for primary_provider in providers_to_try:
                     pcm = ppe.get_provider_capability(primary_provider)
-                    if pcm and primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay", "Archive"]:
-                        logger.info(f"Iterating Provider Plan: Trying {primary_provider} for Scene {s2_node.scene_id}")
+                    if pcm and primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
                         q, path = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
                         if path:
                             final_query = q
@@ -1446,12 +1402,6 @@ class LegacyCompatibilityAdapter:
             }
             if local_filepath:
                 scene_dict["local_filepath"] = local_filepath
-                scene_dict["video_url"] = local_filepath
-                scene_dict["video_path"] = local_filepath
-                scene_dict["source_url"] = local_filepath
-                scene_dict["file_path"] = local_filepath
-                scene_dict["media_path"] = local_filepath
-                scene_dict["downloaded"] = True
                 
             legacy_scenes.append(scene_dict)
 
@@ -1503,6 +1453,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         
     random.shuffle(candidates)
     candidates = candidates[:12]
+    
     analytics = NetworkClient.get_youtube_growth_analytics()
     
     try:
