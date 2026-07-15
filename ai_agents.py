@@ -387,7 +387,7 @@ class ValidationEngine:
         banned = {
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
-            "concept", "theory", "illustration", "abstract", "3d", "animation"
+            "concept", "theory", "concept", "abstract", "illustration", "3d", "animation"
         }
         words = text.lower().split()
         return " ".join([w for w in words if w not in banned])
@@ -820,7 +820,7 @@ class VLMEngine:
 
     @classmethod
     def _extract_valid_embeddings(cls, raw_output: Any) -> 'torch.Tensor':
-        """Safely extracts pooled embeddings strictly conforming to 2D [batch, dim]."""
+        """Safely extracts pooled embeddings strictly conforming to [batch, dim]."""
         import torch
         
         embeds = None
@@ -832,30 +832,22 @@ class VLMEngine:
             embeds = raw_output.image_embeds
         elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
             embeds = raw_output.pooler_output
-        elif hasattr(raw_output, "last_hidden_state") and raw_output.last_hidden_state is not None:
-            embeds = raw_output.last_hidden_state.mean(dim=1)
-        elif isinstance(raw_output, dict):
-            if "text_embeds" in raw_output: embeds = raw_output["text_embeds"]
-            elif "image_embeds" in raw_output: embeds = raw_output["image_embeds"]
         elif isinstance(raw_output, (tuple, list)) and len(raw_output) > 0:
             for item in raw_output:
                 if isinstance(item, torch.Tensor):
-                    if item.dim() == 2:
-                        embeds = item
-                        break
-                    elif item.dim() == 3:
-                        embeds = item.mean(dim=1)
-                        break
-                        
+                    embeds = item
+                    break
+                    
         if embeds is None or not isinstance(embeds, torch.Tensor):
             raise ValueError(f"Failed to extract tensor from CLIP output of type {type(raw_output)}")
 
         if embeds.dim() == 1:
             embeds = embeds.unsqueeze(0)
         elif embeds.dim() == 3:
-            embeds = embeds.mean(dim=1)
+            logger.debug(f"Extracting CLS token from 3D output {embeds.shape}")
+            embeds = embeds[:, 0, :]
         elif embeds.dim() > 3:
-            embeds = embeds.view(embeds.size(0), -1)
+            embeds = embeds.flatten(1)
 
         if embeds.dim() != 2:
             raise ValueError(f"Extracted tensor has invalid shape after processing: {embeds.shape}")
@@ -1110,11 +1102,10 @@ class HierarchicalQueryEngine:
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
             for q in q_list:
-                sanitized_q = ValidationEngine.sanitize_abstract_words(q)
-                words = sanitized_q.split()
+                words = q.split()
                 if not words: continue
                 final_q = " ".join(list(dict.fromkeys(words))[:5])
-                if final_q and final_q not in seen:
+                if final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
             return cleaned
@@ -1313,6 +1304,7 @@ class LegacyCompatibilityAdapter:
             if vag:
                 plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
                 
+                # Robust Provider Iteration: Check all planned providers sequentially
                 providers_to_try = []
                 for p_list in [plan.tier_1_parallel, plan.tier_2_fallback]:
                     for p in p_list:
@@ -1328,8 +1320,9 @@ class LegacyCompatibilityAdapter:
                         if path:
                             final_query = q
                             local_filepath = path
-                            break
+                            break # Found a valid VLM match, stop searching providers
                             
+                # Total VLM failure fallback string generation
                 if not final_query:
                     fallback_provider = providers_to_try[0]
                     pcm = ppe.get_provider_capability(fallback_provider)
