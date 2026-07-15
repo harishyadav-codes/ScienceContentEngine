@@ -1,1448 +1,956 @@
-# ==============================================================================
-# PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.5 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
-# ==============================================================================
-# Paradigm: Clean Architecture, Domain-Driven Design (DDD)
-# Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
-# Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Strict Hugging Face Transformers compatibility, correct pooled embeddings, and provider iteration.
-# ==============================================================================
+# ===========================
+# PRO CONTENT CREATOR ENGINE
+# ELITE ENTERPRISE V77.0 (INDESTRUCTIBLE XFADE BUILD)
+# AUDIT-HARDENED BUILD
+# ===========================
 
 import os
+import warnings
+
+# =========================================================
+# ENVIRONMENT VARIABLES FOR SILENCING NOISY LOGS
+# =========================================================
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "0"
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+warnings.filterwarnings("ignore")
+
 import re
+import gc
 import sys
-import time
 import json
+import time
+import math
+import glob
+import queue
+import psutil
+import signal
+import shutil
 import random
-import tempfile
-import threading
-import concurrent.futures
 import logging
-import uuid
+import asyncio 
+import platform
+import threading
+import traceback
 import subprocess
+import concurrent.futures
+import urllib.parse
+from dataclasses import dataclass
+from typing import List, Optional
+
+from pathlib import Path
 from datetime import datetime
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Tuple, Any
+from contextlib import contextmanager
 
 import requests
 import feedparser
+
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from googleapiclient.discovery import build
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-from google import genai
-from google.genai import types
 
-# --- NEW CV DEPENDENCIES ---
+# TLS Verification Fallback
 try:
-    import cv2
-    from scenedetect import open_video, SceneManager, split_video_ffmpeg
-    from scenedetect.detectors import ContentDetector
-    CV_AVAILABLE = True
+    import certifi
+    _SSL_VERIFY = certifi.where()
 except ImportError:
-    CV_AVAILABLE = False
-# ---------------------------
+    _SSL_VERIFY = True
 
-# Attempt to import config safely
+# =========================================================
+# STRUCTURED TELEMETRY & CLEAN LOGGING
+# =========================================================
+
+# Suppress 3rd party loggers completely
+for noisy_logger in ['urllib3', 'requests', 'httpx', 'moviepy', 'imageio', 'PIL', 'matplotlib', 'asyncio', 'instagrapi', 'googleapiclient', 'sentence_transformers', 'filelock', 'fsspec']:
+    logging.getLogger(noisy_logger).setLevel(logging.CRITICAL)
+
+# Remove default root handlers
+for handler in logging.root.handlers[:]:
+    logging.root.removeHandler(handler)
+
+class CleanFormatter(logging.Formatter):
+    def format(self, record):
+        return f"{record.getMessage()}"
+
+logger = logging.getLogger("V77_ENGINE")
+logger.setLevel(logging.INFO)
+console_handler = logging.StreamHandler(sys.stdout)
+console_handler.setFormatter(CleanFormatter())
+logger.addHandler(console_handler)
+logger.propagate = False
+
+def format_error_log(e, module_name, function_name, scene=None, article=None, provider=None, query=None):
+    logger.error("--------------------------------------------------")
+    logger.error(f"[ERROR] Exception in {module_name}.{function_name}")
+    if scene is not None:
+        logger.error(f"Scene       : {scene}")
+    if article is not None:
+        logger.error(f"Article     : {article}")
+    if provider is not None:
+        logger.error(f"Provider    : {provider}")
+    if query is not None:
+        logger.error(f"Search Query: {query}")
+    logger.error(f"Type        : {type(e).__name__}")
+    logger.error(f"Message     : {str(e)}")
+    logger.error("Stack Trace :")
+    for line in traceback.format_exc().splitlines():
+        logger.error(f"  {line}")
+    logger.error("--------------------------------------------------")
+
+# =========================================================
+# OPTIONAL ML IMPORTS
+# =========================================================
+
+SEMANTIC_MODEL = None
+SEMANTIC_FALLBACK = None
+
 try:
-    from config import (
-        GITHUB_TOKEN, GEMINI_KEY, MAX_DAILY_CALLS, USAGE_FILE, SCIENCE_FEEDS
-    )
-except ImportError:
-    GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-    GEMINI_KEY = os.getenv("GEMINI_KEY", "")
-    MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
-    USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    SCIENCE_FEEDS =[
-        "http://export.arxiv.org/rss/astro-ph", 
-        "https://www.sciencedaily.com/rss/space_time.xml",
-        "https://www.sciencedaily.com/rss/matter_energy.xml",
-        "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml"
-    ]
+    from sentence_transformers import SentenceTransformer, util
+    logger.info("[INFO] Loading semantic transformer model...")
+    start_load = time.time()
+    SEMANTIC_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    logger.info(f"[SUCCESS] Semantic model loaded in {time.time() - start_load:.2f}s")
+except Exception as e:
+    logger.warning(f"[WARNING] Semantic model unavailable: {e}")
+    import difflib
+    SEMANTIC_FALLBACK = difflib.SequenceMatcher
 
-if GEMINI_KEY:
-    client = genai.Client(api_key=GEMINI_KEY)
-else:
-    client = None
+# =========================================================
+# LOCAL IMPORTS (Microservices)
+# =========================================================
 
-# ==============================================================================
-# MODULE 0: TELEMETRY & LOGGING (PRODUCTION DIAGNOSTICS)
-# ==============================================================================
+from config import *
+from uploaders import upload_to_youtube, upload_to_instagram
+from ai_agents import generate_unified_content
+from audio_engine import (
+    generate_perfect_sync_audio,
+    get_audio_duration,
+    create_ass_subtitles
+)
 
-logger = logging.getLogger("ai_agents")
-if not logger.handlers:
-    handler = logging.StreamHandler(sys.stdout)
-    formatter = logging.Formatter('%(asctime)s | %(levelname)s | [AI_AGENTS] %(message)s')
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
+# =========================================================
+# GLOBALS & LOCKS
+# =========================================================
 
-# ==============================================================================
-# MODULE 1: DOMAIN MODELS (Data Layer)
-# ==============================================================================
+MEDIA_LOCK = threading.Lock()
+POST_LOCK = threading.Lock()
+TEMP_LOCK = threading.Lock()
+CACHE_LOCK = threading.Lock()
 
-@dataclass(frozen=True)
-class EntityGraph:
-    selected_index: int
-    global_subject: str
-    scientific_domain: str
-    viral_angle: str
-    global_visual_ontology: str
-    entities: List[str] = field(default_factory=list)
+USED_MEDIA_URLS = set()
+TEMP_FILES = set()
+LOCAL_MEDIA_CACHE = {} 
 
-@dataclass(frozen=True)
-class SceneMemory:
-    scene_id: int
-    script_text: str
-    primary_visual_subject: str
-    visual_scale: str
-    previous_subject: str
-    validated_subject: str = ""
-    ideal_stock_search_query: str = ""
-    b_roll_fallback_query: str = ""
+ENGINE_START_TIME = time.time()
 
-@dataclass(frozen=True)
-class VisualAssetGraphNode:
-    scene_id: int
-    primary_entity: str
-    secondary_entities: List[str]
-    visible_actions: List[str]
-    relationships: str
-    environment: str
-    camera_intent: str
-    shot_type: str
-    search_tags: List[str]
-    scientific_tags: List[str]
-    commercial_tags: List[str]
-    provider_hints: List[str]
-    priority: int
-    confidence: float
+MAX_FFMPEG_THREADS = 2
+MAX_RENDER_WORKERS = 2
+PROVIDER_WORKERS = 10 
 
-@dataclass(frozen=True)
-class ProviderCapabilityMatrix:
-    provider_name: str
-    supported_domains: List[str] = field(default_factory=list)
-    banned_terms: List[str] = field(default_factory=list)
-    syntax_dialect: str = "REST_LITERAL"
-    base_reliability_score: float = 0.80
+TRANSITION_DURATION = 0.35
+MINIMUM_CLIP_DURATION = 1.15
+FFMPEG_TIMEOUT = 420
 
-@dataclass(frozen=True)
-class ProviderPlan:
-    scene_id: int
-    tier_1_parallel: List[str] = field(default_factory=list)
-    tier_2_fallback: List[str] = field(default_factory=list)
+# =========================================================
+# HTTP ADAPTER
+# =========================================================
 
-@dataclass(frozen=True)
-class RetrievalMetadata:
-    youtube_title: str
-    caption: str
-    youtube_tags: List[str] = field(default_factory=list)
+class TimeoutHTTPAdapter(HTTPAdapter):
+    _CONNECT_TIMEOUT = 10   
+    _READ_TIMEOUT    = 45   
 
-    def __post_init__(self):
-        clean_title = self.youtube_title.replace("#shorts", "").strip()[:85]
-        object.__setattr__(self, 'youtube_title', f"{clean_title} #shorts")
-        if not self.youtube_tags:
-            object.__setattr__(self, 'youtube_tags', ["science", "education", "shorts", "learning", "facts"])
-        if len(self.youtube_tags) < 3:
-             object.__setattr__(self, 'youtube_tags', self.youtube_tags + ["science", "shorts", "education"][:(3-len(self.youtube_tags))])
-
-# ==============================================================================
-# MODULE 2: STATE MANAGEMENT (Infrastructure Layer)
-# ==============================================================================
-
-USAGE_LOCK = threading.Lock()
-API_ROUTER_LOCK = threading.Lock()
-LAST_CALL_TIME = 0.0
-
-class UsageTracker:
-    @staticmethod
-    def check_daily_limit() -> None:
-        today = datetime.now().strftime("%Y-%m-%d")
-        with USAGE_LOCK:
-            usage = {"date": today, "calls": 0}
-            if os.path.exists(USAGE_FILE):
-                try:
-                    with open(USAGE_FILE, "r", encoding="utf-8") as f:
-                        saved = json.load(f)
-                        if saved.get("date") == today: 
-                            usage = saved
-                except Exception:
-                    pass 
-                    
-            if usage["calls"] >= MAX_DAILY_CALLS:
-                sys.exit(0)
-                
-            usage["calls"] += 1
-            
-            temp_path = None
-            try:
-                fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(USAGE_FILE)))
-                with os.fdopen(fd, 'w', encoding="utf-8") as f:
-                    json.dump(usage, f)
-                os.replace(temp_path, USAGE_FILE)
-            except Exception as e:
-                if temp_path and os.path.exists(temp_path):
-                    try: os.remove(temp_path)
-                    except OSError: pass
-
-    @staticmethod
-    def wait_for_rate_limit() -> None:
-        global LAST_CALL_TIME
-        with API_ROUTER_LOCK:
-            now = time.time()
-            elapsed = now - LAST_CALL_TIME
-            if elapsed < 6.5: 
-                time.sleep(6.5 - elapsed)
-            LAST_CALL_TIME = time.time()
-
-# ==============================================================================
-# MODULE 3: NETWORK CLIENT & TELEMETRY (Infrastructure Layer)
-# ==============================================================================
+    def send(self, *args, **kwargs):
+        kwargs.setdefault("timeout", (self._CONNECT_TIMEOUT, self._READ_TIMEOUT))
+        return super().send(*args, **kwargs)
 
 session = requests.Session()
-_retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
-session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=_retries))
+session.verify = _SSL_VERIFY
 
-try:
-    from bs4 import BeautifulSoup
-    def clean_html_summary(raw_html: str) -> str:
-        if not raw_html: return ""
-        text = BeautifulSoup(raw_html, "html.parser").get_text(separator=" ", strip=True)
-        return re.sub(r'\s+', ' ', text).strip()
-except ImportError:
-    def clean_html_summary(raw_html: str) -> str:
-        if not raw_html: return ""
-        text = re.sub(r'<[^>]+>', ' ', raw_html)
-        return re.sub(r'\s+', ' ', text).strip()
+retry_strategy = Retry(
+    total=4,
+    backoff_factor=1.5,
+    status_forcelist=[429, 500, 502, 503, 504],
+    allowed_methods=["GET", "POST"]
+)
+adapter = TimeoutHTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retry_strategy)
+session.mount("https://", adapter)
+session.mount("http://", adapter)
 
-class NetworkClient:
-    @staticmethod
-    def fetch_feed_task(url: str) -> List[Dict[str, str]]:
-        try: 
-            xml_data = session.get(url, timeout=10).content
-            entries = feedparser.parse(xml_data).entries[:5]
-            valid_entries = []
-            for e in entries:
-                clean_summary = clean_html_summary(e.get('summary', ''))
-                if len(clean_summary) > 100:
-                    valid_entries.append({
-                        "title": e.title,
-                        "link": e.link,
-                        "summary": clean_summary[:800] 
-                    })
-            return valid_entries
-        except Exception:
-            return []
+# =========================================================
+# MEMORY & PROCESS UTILS
+# =========================================================
 
-    @staticmethod
-    def get_youtube_growth_analytics() -> str:
-        if not os.path.exists("youtube_token.json"): return ""
-        try:
-            creds = Credentials.from_authorized_user_file('youtube_token.json')
-            if creds and creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-                with open('youtube_token.json', 'w') as tf: 
-                    tf.write(creds.to_json())
-                    
-            youtube = build('youtube', 'v3', credentials=creds)
-            res = youtube.channels().list(mine=True, part='contentDetails').execute()
-            pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-            pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=30).execute()
-            
-            video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
-            if not video_ids: return ""
-            
-            vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-            topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
-            
-            if topics:
-                return f"CRITICAL GROWTH DATA - Past viral topics: [{', '.join(topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
-        except Exception: 
-            pass
-        return ""
+def get_memory_mb():
+    process = psutil.Process(os.getpid())
+    return round(process.memory_info().rss / 1024 / 1024, 2)
 
-    @staticmethod
-    def ask_llm_with_retry(prompt_text: str, agent_name: str, expect_json: bool = True) -> Optional[str]:
-        UsageTracker.check_daily_limit()
-        UsageTracker.wait_for_rate_limit()
-        
-        prompt_size = len(prompt_text)
-        if prompt_size > 25000:
-            prompt_text = prompt_text[:25000] + "\n[CONTENT TRUNCATED]"
-            
-        start_time = time.time()
-        retries = 0
+def log_memory_delta(stage_name, before_mb):
+    after_mb = get_memory_mb()
+    logger.debug(f"[DEBUG] [MEMORY] {stage_name} | Delta={round(after_mb - before_mb, 2)}MB")
 
-        def log_telemetry(provider: str, model: str, completion_size: int, status: str) -> None:
-            latency_ms = int((time.time() - start_time) * 1000)
-            token_estimate = (prompt_size + completion_size) // 4
-            telemetry = {
-                "event": "AI_Inference_Telemetry",
-                "agent": agent_name,
-                "provider": provider,
-                "model": model,
-                "latency_ms": latency_ms,
-                "retries": retries,
-                "token_estimate": token_estimate,
-                "prompt_size": prompt_size,
-                "completion_size": completion_size,
-                "status": status
-            }
-            logger.info(json.dumps(telemetry))
+def register_temp_file(path):
+    if not path: return path
+    with TEMP_LOCK: TEMP_FILES.add(path)
+    return path
 
-        if GITHUB_TOKEN:
-            github_url = "https://models.inference.ai.azure.com/chat/completions"
-            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {GITHUB_TOKEN}"}
-            payload = {
-                "model": "gpt-4o",
-                "messages": [{"role": "user", "content": prompt_text}],
-                "temperature": 0.7
-            }
-            if expect_json:
-                payload["response_format"] = {"type": "json_object"}
-                
-            for _ in range(2):
-                try:
-                    res = session.post(github_url, headers=headers, json=payload, timeout=45)
-                    if res.status_code == 200:
-                        data = res.json()
-                        if 'choices' in data and data['choices']:
-                            content = data['choices'][0]['message']['content'].strip()
-                            log_telemetry("Azure GitHub", "gpt-4o", len(content), "200 OK")
-                            return content
-                    elif res.status_code == 429:
-                        retries += 1
-                        time.sleep(5)
-                    else:
-                        retries += 1
-                        time.sleep(3)
-                except Exception:
-                    retries += 1
-                    time.sleep(3)
+def safe_delete(path):
+    try:
+        if path and os.path.exists(path): os.remove(path)
+    except Exception: pass
 
-        if client:
-            model_name = "gemini-3.5-flash"
-            config = types.GenerateContentConfig(
-                temperature=0.7,
-                response_mime_type="application/json" if expect_json else "text/plain"
-            )
-            
-            for _ in range(2):
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt_text,
-                        config=config
-                    )
-                    if response and response.text:
-                        content = response.text.strip()
-                        log_telemetry("Google", model_name, len(content), "200 OK")
-                        return content
-                except Exception as e:
-                    retries += 1
-                    if "429" in str(e):
-                        time.sleep(5)
-                        model_name = "gemini-3.1-flash-lite"
-        
-        log_telemetry("All", "Cascade", 0, "Failed")
-        return None
+def cleanup_temp_files():
+    with TEMP_LOCK:
+        for f in list(TEMP_FILES): safe_delete(f)
+        TEMP_FILES.clear()
 
-# ==============================================================================
-# MODULE 4: VALIDATION ENGINE (Application Layer)
-# ==============================================================================
+def aggressive_gc(stage_name=""):
+    try: gc.collect()
+    except Exception: pass
 
-class ValidationEngine:
-    @staticmethod
-    def parse_native_json(raw_text: Optional[str]) -> Optional[Dict[str, Any]]:
-        if not raw_text: return None
-        cleaned = raw_text.strip()
-        
-        match = re.search(r'```json\s*(.*?)\s*```', cleaned, re.DOTALL | re.IGNORECASE)
-        if match:
-            cleaned = match.group(1).strip()
-        else:
-            match = re.search(r'```\s*(.*?)\s*```', cleaned, re.DOTALL)
-            if match: 
-                cleaned = match.group(1).strip()
-                
-        if not cleaned.startswith("{") and "{" in cleaned:
-            cleaned = cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]
-            
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            if cleaned.count("[") > cleaned.count("]"): cleaned += "]"
-            if cleaned.count("{") > cleaned.count("}"): cleaned += "}"
-            try:
-                return json.loads(cleaned)
-            except json.JSONDecodeError:
-                return None
+def terminate_process_tree(pid):
+    try:
+        parent = psutil.Process(pid)
+        children = parent.children(recursive=True)
+        for child in children:
+            try: child.kill()
+            except Exception: pass
+        for child in children:
+            try: child.wait(timeout=3)
+            except Exception: pass
+        try: parent.kill()
+        except Exception: pass
+        try: parent.wait(timeout=5)
+        except Exception: pass
+    except Exception: pass
 
-    @staticmethod
-    def sanitize_abstract_words(text: str) -> str:
-        if not text: return ""
-        text = re.sub(r'[^\w\s-]', '', str(text))
-        banned = {
-            "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
-            "mysterious", "secret", "incredible", "fascinating", "shocking", 
-            "concept", "theory", "illustration", "abstract", "3d", "animation"
-        }
-        words = text.lower().split()
-        return " ".join([w for w in words if w not in banned])
+# =========================================================
+# VALIDATION 
+# =========================================================
 
-    @staticmethod
-    def validate_vag_node(node: Dict[str, Any], global_subject: str) -> Dict[str, Any]:
-        if not isinstance(node, dict):
-            return {"primary_entity": global_subject, "visible_actions": ["moving"]}
-            
-        if not node.get("primary_entity") or str(node["primary_entity"]).strip() == "":
-            node["primary_entity"] = global_subject
-            
-        for list_key in ["secondary_entities", "visible_actions", "search_tags", "scientific_tags", "commercial_tags", "provider_hints"]:
-            if not isinstance(node.get(list_key), list):
-                node[list_key] = []
-                
-        if not node.get("visible_actions"):
-            node["visible_actions"] = ["moving"]
-            
-        return node
+def ensure_file_exists(path, minimum_bytes=1024):
+    if not path or not os.path.exists(path): raise FileNotFoundError(path)
+    size = os.path.getsize(path)
+    if size < minimum_bytes: raise ValueError(f"File too small/corrupt: {path}")
+    return True
 
-class ContinuityEngine:
-    @staticmethod
-    def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
-        prev = str(scene.get("previous_subject", "")).lower()
-        curr = str(scene.get("primary_visual_subject", "")).lower()
-        
-        if prev and prev != "none" and curr and curr != "none":
-            if not any(word in curr for word in prev.split()):
-                return f"{global_subject} {curr}"
-        return curr if curr else global_subject
-
-# ==============================================================================
-# MODULE 5: DETERMINISTIC ENGINES (Application Layer)
-# ==============================================================================
-
-class ProviderPlanningEngine:
-    _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
-    
-    def __init__(self) -> None:
-        matrix_list = [
-            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
-            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
-            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
-            ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
+def validate_media_integrity(path):
+    ensure_file_exists(path)
+    try:
+        cmd = [
+            "ffprobe", "-hide_banner", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,duration",
+            "-of", "json", path
         ]
-        self._matrix = matrix_list
-        self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        if result.returncode != 0: return False
+        info = json.loads(result.stdout)
+        streams = info.get("streams", [])
+        if not streams: return False
+        if float(streams[0].get("duration", 0)) <= 0: return False
+        return True
+    except Exception:
+        return False
 
-    def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
-        return self._provider_map.get(provider_name.lower())
-
-    def generate_provider_plan(self, scene_id: int, domain: str, target_entity: str) -> ProviderPlan:
-        domain = domain.lower()
-        word_count = len(target_entity.split())
-        length_penalty = max(0.0, (word_count - 2) * 0.15)
-        
-        domain_baselines = {"space": 0.85, "geology": 0.75, "biology": 0.60, "technology": 0.90, "general": 0.95}
-        aggregate_score = max(0.0, min(1.0, float(domain_baselines.get(domain, 0.50) - length_penalty)))
-        requires_parallel = aggregate_score < 0.75
-        
-        scored = []
-        for p in self._matrix:
-            if domain in p.supported_domains and not any(bt in target_entity.lower() for bt in p.banned_terms):
-                bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
-                scored.append((p.provider_name, p.base_reliability_score + bonus))
-                
-        ranked = sorted(scored, key=lambda x: x[1], reverse=True)
-        
-        if requires_parallel and len(ranked) >= 2:
-            t1 = [ranked[0][0], ranked[1][0]]
-            t2 = [p[0] for p in ranked[2:]]
-        elif ranked:
-            t1 = [ranked[0][0]]
-            t2 = [p[0] for p in ranked[1:]]
-        else:
-            t1 = []
-            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)
-            
-        if not t1:
-            t1 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[:1]
-            t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[1:]
-            
-        return ProviderPlan(scene_id, t1, t2)
-
-class SearchQueryGenerationEngine:
-    @staticmethod
-    def _is_institutional(domain: str) -> bool:
-        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
-
-    @staticmethod
-    def _clamp_length(query: str) -> str:
-        words = [w for w in query.split() if w.strip()]
-        unique_words = list(dict.fromkeys(words))
-        return " ".join(unique_words[:5])
-
-    @staticmethod
-    def _format_dialect(query: str, dialect: str) -> str:
-        if not query: return ""
-        if dialect == "BOOLEAN_LUCENE":
-            words = query.split()
-            if not words: return ""
-            subject = " ".join(words[:2])
-            modifiers = " ".join(words[2:])
-            lucene_query = f'subject:"{subject}"'
-            if modifiers: lucene_query += f' AND ({modifiers})'
-            return f"{lucene_query} AND mediatype:movies"
-        return query
-
-    @staticmethod
-    def get_negative_constraints(provider_name: str, domain: str) -> str:
-        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
-            return ""
-        if domain.lower() in ["space", "biology", "geology"]:
-             return " -3d -animation -illustration -abstract -render"
-        return " -3d -animation"
-
-    @staticmethod
-    def compile_best_query(
-        vag: VisualAssetGraphNode, 
-        s2_node: SceneMemory, 
-        global_domain: str, 
-        global_subject: str, 
-        provider_matrix: ProviderCapabilityMatrix,
-        ppe_plan: ProviderPlan
-    ) -> str:
-        primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
-        env = ValidationEngine.sanitize_abstract_words(vag.environment)
-        actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
-        
-        candidates = []
-        if actions:
-            candidates.append(f"{primary_entity} {actions[0]} {env}")
-        candidates.append(f"{primary_entity} {env}")
-        candidates.append(f"{global_subject} background")
-        
-        best = SearchQueryGenerationEngine._clamp_length(candidates[0])
-        best_query = SearchQueryGenerationEngine._format_dialect(best, provider_matrix.syntax_dialect)
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
-        
-        return f"{best_query}{negatives}".strip()
-
-# ==============================================================================
-# MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
-# ==============================================================================
-
-class AgentWorkflows:
-    @staticmethod
-    def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
-        formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
-        prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
-Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
-
-<CONTEXT>
-Viral Analytics: {analytics}
-Candidates:
-{formatted_cands}
-</CONTEXT>
-
-<RULES>
-1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
-2. Visual Exclusivity: You only care about literal, physical B-roll.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
-4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
-5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
-</RULES>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "visual_justification": "Why this article has abundant physical b-roll.",
-  "selected_index": 0,
-  "scientific_domain": "space | biology | geology | technology | general",
-  "global_subject": "core physical noun",
-  "viral_angle": "The core hook, phrased visually",
-  "global_visual_ontology": "Strict rules for lighting, scale, and composition."
-}}
-</OUTPUT_SCHEMA>"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Knowledge Agent"))
-        if not raw_json or 'selected_index' not in raw_json: return None
-        
-        return EntityGraph(
-            selected_index=int(raw_json.get('selected_index', 0)),
-            global_subject=str(raw_json.get('global_subject', 'Science object')),
-            scientific_domain=str(raw_json.get('scientific_domain', 'general')).lower(),
-            viral_angle=str(raw_json.get('viral_angle', 'Fascinating science.')),
-            global_visual_ontology=str(raw_json.get('global_visual_ontology', 'Cinematic realism.'))
-        )
-
-    @staticmethod
-    def run_scriptwriter_agent(article: Dict, graph: EntityGraph) -> List[str]:
-        prompt = f"""You are the Head Writer for YouTube Shorts at a world-class science documentary studio.
-        
-        Your only responsibility is to transform a verified science article into an irresistible spoken narration that maximizes audience retention while remaining scientifically accurate.
-        
-        The narration will later be converted into cinematic documentary scenes by another AI agent, so your job is ONLY to write compelling spoken dialogue.
-        
-        <CONTEXT>
-        Title: {article['title']}
-        Summary: {article['summary']}
-        Primary Viral Angle: {graph.viral_angle}
-        Global Subject: {graph.global_subject}
-        Scientific Domain: {graph.scientific_domain}
-        </CONTEXT>
-        
-        <PRIMARY_OBJECTIVE>
-        Write a narration that causes viewers to watch until the final sentence.
-        The narration must naturally create highly visual moments that another SceneGraph agent can later transform into cinematic documentary shots.
-        Do NOT describe visuals. Do NOT mention cameras. Do NOT describe editing.
-        Simply write spoken narration that naturally evokes strong visual events.
-        </PRIMARY_OBJECTIVE>
-        
-        <WRITING_RULES>
-        • Use short spoken sentences (10–18 words).
-        • Produce exactly 7–9 spoken lines.
-        • Every line must contain exactly one complete spoken sentence.
-        • Prefer active voice.
-        </WRITING_RULES>
-        
-        <OUTPUT_SCHEMA>
-        Return ONLY valid JSON.
-        {{
-          "hook_analysis":"One concise sentence explaining why the opening hook maximizes viewer retention.",
-          "script_lines":[
-            "Sentence 1.",
-            "Sentence 2.",
-            "Sentence 3.",
-            "Sentence 4.",
-            "Sentence 5.",
-            "Sentence 6.",
-            "Sentence 7."
-          ]
-        }}
-        </OUTPUT_SCHEMA>"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scriptwriter Agent"))
-        if raw_json and 'script_lines' in raw_json and isinstance(raw_json['script_lines'], list):
-            return [str(line) for line in raw_json['script_lines']]
-        return []
-
-    @staticmethod
-    def run_scenegraph_agent(script_lines: List[str], graph: EntityGraph) -> List[SceneMemory]:
-        prompt = f"""You are the SceneGraph Agent inside an autonomous AI documentary pipeline.
-
-Your ONLY responsibility is to convert each narration sentence into the highest-confidence REAL-WORLD STOCK FOOTAGE EVENT.
-
-<CONTEXT>
-Global Subject: {graph.global_subject}
-Narration: {json.dumps(script_lines)}
-</CONTEXT>
-
-<PRIMARY OBJECTIVE>
-For EVERY narration sentence determine the ONE visual event that has the highest probability of existing as real stock footage.
-Always maximize retrieval precision and visual clarity.
-
-<OUTPUT>
-Return ONLY valid JSON. Return exactly ONE scene for EVERY narration sentence.
-{{
-  "scenes":[
-    {{
-      "script_text":"Exact narration",
-      "cinematic_event_title":"Short literal documentary shot title",
-      "primary_visual_subject":"Main visible subject",
-      "hero_action":"Single visible action",
-      "environment":"Literal environment",
-      "camera_motion":"static | pan | tilt | tracking | drone | handheld",
-      "ideal_stock_search_query":"subject action environment",
-      "b_roll_fallback_query":"environment only",
-      "previous_subject":"none or previous subject",
-      "continuity_reasoning":"One short sentence.",
-      "visual_scale":"macro | close_up | medium | wide | aerial | orbital"
-    }}
-  ]
-}}"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Scene Graph Agent"))
-        scenes_data = []
-        if raw_json and 'scenes' in raw_json and isinstance(raw_json['scenes'], list):
-            scenes_data = raw_json['scenes']
-
-        scenes = []
-        prev_subj = "none"
-
-        for i, line in enumerate(script_lines):
-            s_data = scenes_data[i] if i < len(scenes_data) else {}
-            vis_subj = str(s_data.get("primary_visual_subject", graph.global_subject)).strip()
-            if not vis_subj: vis_subj = graph.global_subject
-            validated = ContinuityEngine.evaluate_spatial_delta({"previous_subject": prev_subj, "primary_visual_subject": vis_subj}, graph.global_subject)
-            
-            scenes.append(SceneMemory(
-                scene_id=i + 1,
-                script_text=str(line), 
-                primary_visual_subject=vis_subj,
-                visual_scale=str(s_data.get("visual_scale", "medium")),
-                previous_subject=prev_subj,
-                validated_subject=validated,
-                ideal_stock_search_query=str(s_data.get("ideal_stock_search_query", "")),
-                b_roll_fallback_query=str(s_data.get("b_roll_fallback_query", ""))
-            ))
-            prev_subj = vis_subj
-        return scenes
-
-    @staticmethod
-    def run_retrieval_agent(scenes: List[SceneMemory], ontology: str, global_subj: str) -> List[VisualAssetGraphNode]:
-        minified = json.dumps([{"id": s.scene_id, "text": s.script_text} for s in scenes])
-        prompt = f"""You are a Professional Stock-Video Editor & Semantic Video Retrieval Parser.
-Translate a narrative scene into a highly granular, multi-dimensional Visual Asset Graph (VAG). Do NOT generate search queries. Extract isolated variables.
-
-<CONTEXT>
-Global Ontology: {ontology}
-Scenes: {minified}
-</CONTEXT>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "visual_asset_graph": [
-    {{
-      "scene_id": 1,
-      "primary_entity": "literal noun",
-      "secondary_entities": ["noun 1", "noun 2"],
-      "visible_actions": ["verb 1", "verb 2"],
-      "relationships": "physical interaction",
-      "environment": "geographic setting",
-      "camera_intent": "camera movement",
-      "shot_type": "framing scale",
-      "search_tags": ["broad tag 1", "broad tag 2"],
-      "scientific_tags": ["taxonomy 1"],
-      "commercial_tags": ["aesthetic 1"],
-      "provider_hints": ["commercial_folksonomy", "institutional_taxonomy", "archival_index"],
-      "priority": 100,
-      "confidence": 0.95
-    }}
-  ]
-}}
-</OUTPUT_SCHEMA>"""
-
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Retrieval Agent"))
-        if not raw_json or 'visual_asset_graph' not in raw_json: return []
-        
-        facets = []
-        for node in raw_json.get('visual_asset_graph', []):
-            validated_node = ValidationEngine.validate_vag_node(node, global_subj)
-            facets.append(VisualAssetGraphNode(
-                scene_id=int(validated_node.get("scene_id", 0)),
-                primary_entity=str(validated_node.get("primary_entity", "")),
-                secondary_entities=validated_node.get("secondary_entities", []),
-                visible_actions=validated_node.get("visible_actions", []),
-                relationships=str(validated_node.get("relationships", "")),
-                environment=str(validated_node.get("environment", "")),
-                camera_intent=str(validated_node.get("camera_intent", "")),
-                shot_type=str(validated_node.get("shot_type", "")),
-                search_tags=validated_node.get("search_tags", []),
-                scientific_tags=validated_node.get("scientific_tags", []),
-                commercial_tags=validated_node.get("commercial_tags", []),
-                provider_hints=validated_node.get("provider_hints", []),
-                priority=int(validated_node.get("priority", 50)),
-                confidence=float(validated_node.get("confidence", 0.5))
-            ))
-        return facets
-
-    @staticmethod
-    def run_metadata_agent(title: str, script_full: str) -> RetrievalMetadata:
-        prompt = f"""You are a Post-Production Coordinator publishing a short-form documentary.
-Produce final retrieval metadata, SEO tags, and viewer captions based ONLY on the literal visual reality of the generated timeline.
-
-<CONTEXT>
-Title Context: {title}
-Full Script: {script_full}
-</CONTEXT>
-
-<OUTPUT_SCHEMA>
-Respond ONLY in valid JSON matching this structure:
-{{
-  "youtube_title": "Visceral Title Here! #shorts",
-  "caption": "Engaging hook and brief summary mapping to the visuals. #science #shorts",
-  "youtube_tags": ["visual_tag1", "visual_tag2", "visual_tag3", "visual_tag4", "visual_tag5"]
-}}
-</OUTPUT_SCHEMA>"""
-        raw_json = ValidationEngine.parse_native_json(NetworkClient.ask_llm_with_retry(prompt, "Metadata Agent"))
-        if not raw_json: return RetrievalMetadata("Fascinating Science", "Mind blowing facts!", ["science"])
-        return RetrievalMetadata(
-            youtube_title=str(raw_json.get("youtube_title", "Science #shorts")),
-            caption=str(raw_json.get("caption", "#science #shorts")),
-            youtube_tags=raw_json.get("youtube_tags", ["science", "facts"])
-        )
-
-# ==============================================================================
-# MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR (Vision-Language Pipeline)
-# ==============================================================================
-
-class VLMEngine:
-    _model = None
-    _processor = None
-    _device = "cpu"
-    _loaded = False
-    _lock = threading.Lock()
-    _hf_version = "unknown"
-
-    @classmethod
-    def load(cls):
-        if cls._loaded: return
-        with cls._lock:
-            if cls._loaded: return
-            try:
-                import torch
-                import transformers
-                from transformers import CLIPProcessor, CLIPModel
-                
-                cls._hf_version = transformers.__version__
-                logger.info(f"Transformers Version Detected: {cls._hf_version}")
-                
-                if torch.cuda.is_available(): cls._device = "cuda"
-                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
-                else: cls._device = "cpu"
-                
-                logger.info(f"Loading VLM (CLIPModel) on {cls._device}...")
-                cls._model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(cls._device)
-                cls._model.eval()
-                cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
-                cls._loaded = True
-            except Exception as e:
-                logger.warning(f"VLM load failed ({e}). Reverting to fallback behaviors.")
-                cls._loaded = False
-
-    @classmethod
-    def _extract_valid_embeddings(cls, raw_output: Any) -> 'torch.Tensor':
-        """Safely extracts pooled embeddings strictly conforming to 2D [batch, dim]."""
-        import torch
-        
-        embeds = None
-        if isinstance(raw_output, torch.Tensor):
-            embeds = raw_output
-        elif hasattr(raw_output, "text_embeds") and raw_output.text_embeds is not None:
-            embeds = raw_output.text_embeds
-        elif hasattr(raw_output, "image_embeds") and raw_output.image_embeds is not None:
-            embeds = raw_output.image_embeds
-        elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
-            embeds = raw_output.pooler_output
-        elif hasattr(raw_output, "last_hidden_state") and raw_output.last_hidden_state is not None:
-            embeds = raw_output.last_hidden_state.mean(dim=1)
-        elif isinstance(raw_output, dict):
-            if "text_embeds" in raw_output: embeds = raw_output["text_embeds"]
-            elif "image_embeds" in raw_output: embeds = raw_output["image_embeds"]
-        elif isinstance(raw_output, (tuple, list)) and len(raw_output) > 0:
-            for item in raw_output:
-                if isinstance(item, torch.Tensor):
-                    if item.dim() == 2:
-                        embeds = item
-                        break
-                    elif item.dim() == 3:
-                        embeds = item.mean(dim=1)
-                        break
-                        
-        if embeds is None or not isinstance(embeds, torch.Tensor):
-            raise ValueError(f"Failed to extract tensor from CLIP output of type {type(raw_output)}")
-
-        if embeds.dim() == 1:
-            embeds = embeds.unsqueeze(0)
-        elif embeds.dim() == 3:
-            embeds = embeds.mean(dim=1)
-        elif embeds.dim() > 3:
-            embeds = embeds.view(embeds.size(0), -1)
-
-        if embeds.dim() != 2:
-            raise ValueError(f"Extracted tensor has invalid shape after processing: {embeds.shape}")
-            
-        return embeds
-
-    @classmethod
-    def compute_text_similarity(cls, query: str, text: str) -> float:
-        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
-        if not cls._loaded: cls.load()
-        if not cls._loaded: return 0.0
-        
+def get_exact_video_duration(path):
+    ensure_file_exists(path)
+    try:
+        cmd = ["ffprobe", "-hide_banner", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "json", path]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+        return float(json.loads(res.stdout)["streams"][0]["duration"])
+    except Exception:
         try:
-            import torch
-            import torch.nn.functional as F
-            with torch.no_grad():
-                inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                raw_out = cls._model.get_text_features(**inputs)
-                
-                t_embeds = cls._extract_valid_embeddings(raw_out)
-                t_embeds = F.normalize(t_embeds, p=2, dim=-1)
-                
-                if t_embeds.shape[0] < 2: 
-                    return 0.0
-                
-                q_emb = t_embeds[0].unsqueeze(0)
-                d_emb = t_embeds[1].unsqueeze(0)
-                
-                sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
-                return float(sim.item())
-        except Exception as e:
-            logger.error(f"Localized VLM text inference exception: {e}")
+            cmd2 = ["ffprobe", "-hide_banner", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path]
+            return float(subprocess.run(cmd2, stdout=subprocess.PIPE, text=True, timeout=10).stdout.strip())
+        except Exception:
             return 0.0
 
-    @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
-        """Hierarchical Coarse-to-Fine VLM Timestamp Localization using unified embedding space."""
-        if not cls._loaded: cls.load()
-        if not cls._loaded: return True, 0.0, float(window_sec)
+# =========================================================
+# FFMPEG WATCHDOG & HELPERS
+# =========================================================
 
-        import cv2
-        import torch
-        import torch.nn.functional as F
-        from PIL import Image
+class FFmpegExecutionError(Exception): pass
+class FFmpegTimeoutError(Exception): pass
 
-        cap = None
-        try:
-            cap = cv2.VideoCapture(video_path)
-            fps = cap.get(cv2.CAP_PROP_FPS)
-            if fps <= 0: fps = 30.0
-            
-            duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
-            if duration_sec <= 0: return False, 0.0, 0.0
-            if duration_sec > 120.0: duration_sec = 120.0
+def stream_reader(pipe, q):
+    try:
+        for line in iter(pipe.readline, ''): q.put(line)
+    finally: pipe.close()
 
-            # --- Precompute Single Text Embedding ---
-            text_embeds = None
-            with torch.no_grad():
-                text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                raw_t_out = cls._model.get_text_features(**text_inputs)
-                
-                text_embeds = cls._extract_valid_embeddings(raw_t_out)
-                text_embeds = F.normalize(text_embeds, p=2, dim=-1)
-                
-                if text_embeds.shape[0] > 1:
-                    text_embeds = text_embeds[0].unsqueeze(0)
-                
-            # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
-            coarse_interval = 1.0
-            coarse_frames, coarse_times = [], []
-            t = 0.0
-            while t < duration_sec:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-                ret, frame = cap.read()
-                if ret:
-                    coarse_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-                    coarse_times.append(t)
-                t += coarse_interval
-            
-            if not coarse_frames: return False, 0.0, 0.0
-
-            cos_sim_coarse = []
-            with torch.no_grad():
-                bsz = 16
-                for i in range(0, len(coarse_frames), bsz):
-                    batch = coarse_frames[i:i+bsz]
-                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    raw_i_out = cls._model.get_image_features(**i_inputs)
-                    
-                    i_embeds = cls._extract_valid_embeddings(raw_i_out)
-                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
-
-                    if i_embeds.shape[1] == text_embeds.shape[1]:
-                        target_emb = text_embeds.expand(i_embeds.shape[0], -1)
-                        batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                        cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
-                    else:
-                        logger.error(f"VLM Coarse Batch - Shape mismatch -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
-                        cos_sim_coarse.extend([0.0] * len(batch))
-
-            if not cos_sim_coarse: return False, 0.0, 0.0
-            
-            best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
-            best_c_t = coarse_times[best_c_idx]
-            best_c_score = cos_sim_coarse[best_c_idx]
-
-            if best_c_score < threshold * 0.7:
-                return False, 0.0, 0.0
-
-            # --- Stage 2: Dense Fine-Grained Semantic Evaluation (0.5s intervals) ---
-            fine_start = max(0.0, best_c_t - 5.0)
-            fine_end = min(duration_sec, best_c_t + 5.0)
-            fine_interval = 0.5
-            fine_frames, fine_times = [], []
-            
-            t = fine_start
-            while t <= fine_end:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(t * fps))
-                ret, frame = cap.read()
-                if ret:
-                    fine_frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
-                    fine_times.append(t)
-                t += fine_interval
-            
-            if not fine_frames: return False, 0.0, 0.0
-
-            cos_sim_fine = []
-            with torch.no_grad():
-                for i in range(0, len(fine_frames), bsz):
-                    batch = fine_frames[i:i+bsz]
-                    i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    raw_i_out = cls._model.get_image_features(**i_inputs)
-                    
-                    i_embeds = cls._extract_valid_embeddings(raw_i_out)
-                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
-
-                    if i_embeds.shape[1] == text_embeds.shape[1]:
-                        target_emb = text_embeds.expand(i_embeds.shape[0], -1)
-                        batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                        cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
-                    else:
-                        logger.error(f"VLM Fine Batch - Shape mismatch -> Image: {i_embeds.shape}, Text: {text_embeds.shape}")
-                        cos_sim_fine.extend([0.0] * len(batch))
-            
-            if not cos_sim_fine: return False, 0.0, 0.0
-
-            # --- Stage 3: Temporal Score Curve Smoothing & Segment Selection ---
-            max_avg = -1.0
-            best_start_idx = 0
-            frames_in_window = max(1, int(window_sec / fine_interval))
-            
-            for i in range(len(cos_sim_fine)):
-                end_idx = min(i + frames_in_window, len(cos_sim_fine))
-                window_sims = cos_sim_fine[i:end_idx]
-                avg = sum(window_sims) / len(window_sims)
-                if avg > max_avg:
-                    max_avg = avg
-                    best_start_idx = i
-            
-            if max_avg < threshold:
-                return False, 0.0, 0.0
-                
-            start_t = fine_times[best_start_idx]
-            end_t = min(start_t + window_sec, fine_times[-1] if fine_times else start_t + window_sec)
-            
-            return True, start_t, end_t
-            
-        except Exception as e:
-            logger.error(f"Localized VLM extraction exception: {e}")
-            return False, 0.0, 0.0
-        finally:
-            if cap: cap.release()
+def execute_ffmpeg(command, timeout=FFMPEG_TIMEOUT, validate_output=None, stage_name="ffmpeg"):
+    start_time = time.time()
+    process = subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1, universal_newlines=True
+    )
+    stderr_queue = queue.Queue()
+    threading.Thread(target=stream_reader, args=(process.stderr, stderr_queue), daemon=True).start()
+    
+    line_counter = 0
+    critical = ["error", "invalid", "failed", "corrupt", "cannot", "broken pipe"]
+    try:
+        while True:
+            if process.poll() is not None: break
             try:
-                import torch
-                if torch.cuda.is_available(): torch.cuda.empty_cache()
-                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): torch.mps.empty_cache()
-            except: pass
-
-class SemanticRanker:
-    @classmethod
-    def compute_similarity(cls, query: str, text: str) -> float:
-        if not text: return 0.0
-        
-        vlm_sim = VLMEngine.compute_text_similarity(query, text)
-        if vlm_sim > 0.0:
-            return vlm_sim
-            
-        import difflib
-        return difflib.SequenceMatcher(None, query.lower(), text.lower()).ratio()
-
-    @staticmethod
-    def rank_candidates(query: str, videos: List[Dict]) -> List[Dict]:
-        for v in videos:
-            combined_text = f"{v.get('title', '')} {v.get('description', '')} {v.get('tags', '')}".strip().lower()
-            query_lower = query.lower()
-            
-            sem_score = SemanticRanker.compute_similarity(query_lower, combined_text)
-            
-            query_words = set(re.findall(r'\w+', query_lower))
-            text_words = set(re.findall(r'\w+', combined_text))
-            kw_score = len(query_words & text_words) / len(query_words) if query_words else 0.0
-            
-            res = max(v.get("width", 0), v.get("height", 0))
-            if res >= 2160: res_score = 1.0
-            elif res >= 1080: res_score = 0.8
-            elif res >= 720: res_score = 0.5
-            else: res_score = 0.2
-            
-            duration = v.get("duration", 0)
-            if 10 <= duration <= 30: dur_score = 1.0
-            elif 5 <= duration < 10 or 30 < duration <= 60: dur_score = 0.7
-            else: dur_score = 0.3
-            
-            pop_score = min(1.0, v.get("views", 0) / 100000.0)
-            
-            width, height = v.get("width", 0), v.get("height", 0)
-            if width < height: ori_score = 1.0
-            elif width == height: ori_score = 0.7
-            else: ori_score = 0.4
-            
-            v["final_score"] = (0.50 * sem_score) + (0.20 * kw_score) + (0.10 * res_score) + (0.10 * dur_score) + (0.05 * pop_score) + (0.05 * ori_score)
-                
-        return sorted(videos, key=lambda x: x.get("final_score", 0.0), reverse=True)
-
-class HierarchicalQueryEngine:
-    @staticmethod
-    def generate_queries(vag: VisualAssetGraphNode, global_subject: str) -> Dict[int, List[str]]:
-        subj = ValidationEngine.sanitize_abstract_words(vag.primary_entity) or ValidationEngine.sanitize_abstract_words(global_subject)
-        actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
-        env = ValidationEngine.sanitize_abstract_words(vag.environment)
-        secs = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
-        
-        stage_1, stage_2, stage_3 = [], [], []
-
-        if actions:
-            for a in actions:
-                if secs: stage_1.append(f"{subj} {a} {secs[0]}")
-                if env: stage_1.append(f"{subj} {a} {env}")
-                if not secs and not env: stage_1.append(f"{subj} {a}")
-        elif secs and env: stage_1.append(f"{subj} {secs[0]} {env}")
-            
-        if actions:
-            for a in actions: stage_2.append(f"{subj} {a}")
-        if env: stage_2.append(f"{subj} {env}")
-        if secs:
-            for s in secs: stage_2.append(f"{subj} {s}")
-
-        stage_3.append(subj)
-        if env: stage_3.append(env)
-        for t in vag.search_tags: stage_3.append(ValidationEngine.sanitize_abstract_words(t))
-
-        def clean_list(q_list: List[str]) -> List[str]:
-            cleaned, seen = [], set()
-            for q in q_list:
-                sanitized_q = ValidationEngine.sanitize_abstract_words(q)
-                words = sanitized_q.split()
-                if not words: continue
-                final_q = " ".join(list(dict.fromkeys(words))[:5])
-                if final_q and final_q not in seen:
-                    seen.add(final_q)
-                    cleaned.append(final_q)
-            return cleaned
-
-        return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
-
-class APIFetchers:
-    @staticmethod
-    def fetch_institutional(query: str, agency: str) -> List[Dict]:
-        candidates = []
-        try:
-            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
-            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
-            res = session.get(url, timeout=10)
-            if res.status_code != 200: return []
-            
-            for item in res.json().get("collection", {}).get("items", [])[:15]: 
-                href = str(item.get("href", "")).replace("http://", "https://")
-                if not href: continue
-                
-                coll_res = session.get(href, timeout=5)
-                if coll_res.status_code != 200: continue
-                links = coll_res.json()
-                
-                mp4s = [l.replace("http://", "https://") for l in links if l.endswith("~mobile.mp4") or l.endswith("~orig.mp4")]
-                if mp4s:
-                    candidates.append({
-                        "url": mp4s[0], 
-                        "title": item.get("data", [{}])[0].get("title", ""),
-                        "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
-                        "description": item.get("data", [{}])[0].get("description", ""),
-                        "duration": 30.0
-                    })
+                line = stderr_queue.get(timeout=0.2)
+                line_counter += 1
+                if not (line.startswith("frame=") or line.startswith("size=")) or line_counter % 100 == 0:
+                    if any(p in line.lower() for p in critical): 
+                        logger.debug(f"[DEBUG] [FFMPEG] {line.strip()}")
+            except queue.Empty: pass
+            if time.time() - start_time > timeout:
+                terminate_process_tree(process.pid)
+                raise FFmpegTimeoutError(f"Timeout at '{stage_name}'")
+        if process.wait() != 0: raise FFmpegExecutionError(f"Exit code {process.returncode} at '{stage_name}'")
+        if validate_output and not validate_media_integrity(validate_output):
+            raise Exception("Integrity check failed")
+        return True
+    finally:
+        try: process.stderr.close()
         except Exception: pass
-        return candidates
 
-    @staticmethod
-    def fetch_pexels(query: str) -> List[Dict]:
-        key = os.getenv("PEXELS_API_KEY")
-        if not key: return []
-        candidates = []
+def clean_text(text):
+    if not text: return ""
+    text = re.sub(r"\(.*?\)", "", text)
+    text = re.sub(r"\[.*?\]", "", text)
+    text = re.sub(r"[^a-zA-Z0-9\.\,\!\?\:\;\'\"\-\ ]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+def calculate_semantic_similarity(script_text, media_tags):
+    if not script_text or not media_tags: return 0.0
+    try:
+        if SEMANTIC_MODEL:
+            emb1 = SEMANTIC_MODEL.encode(script_text, convert_to_tensor=True, show_progress_bar=False)
+            emb2 = SEMANTIC_MODEL.encode(media_tags, convert_to_tensor=True, show_progress_bar=False)
+            score = util.cos_sim(emb1, emb2).item()
+            del emb1, emb2
+            return float(score)
+        else:
+            return SEMANTIC_FALLBACK(None, script_text.lower(), media_tags.lower()).ratio()
+    except Exception: return 0.0
+
+def escape_ass_path(path):
+    abs_path = os.path.abspath(path)
+    if platform.system() == "Windows":
+        abs_path = abs_path.replace("\\", "/")
+        if len(abs_path) >= 2 and abs_path[1] == ":":
+            abs_path = abs_path[0] + "\\:" + abs_path[2:]
+    else: abs_path = abs_path.replace("\\", "\\\\")
+    return abs_path.replace(":", "\\:").replace("'", "\\'").replace(" ", "\\ ")
+
+# =========================================================
+# ASSET MANAGER ARCHITECTURE (MULTI-PROVIDER)
+# =========================================================
+
+@dataclass
+class AssetItem:
+    url: str
+    tags: str
+    width: int
+    height: int
+    provider: str
+    score: float = 0.0
+
+class BaseProvider:
+    def search(self, query: str) -> List[AssetItem]:
+        raise NotImplementedError
+
+class PexelsProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("PEXELS_KEY"): return []
+        results = []
         try:
-            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15"
-            res = session.get(url, headers={"Authorization": key}, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("videos", []):
-                    files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
-                    if files:
-                        candidates.append({
-                            "url": files[0].get("link"),
-                            "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
-                            "tags": "", 
-                            "description": v.get("user", {}).get("name", ""),
-                            "width": v.get("width", 0),
-                            "height": v.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": 0 
-                        })
-        except Exception: pass
-        return candidates
+            url = f"https://api.pexels.com/videos/search?query={urllib.parse.quote(query)}&per_page=10&orientation=portrait"
+            resp = session.get(url, headers={"Authorization": PEXELS_KEY}, timeout=10)
+            if resp.status_code == 200:
+                for vid in resp.json().get("videos", []):
+                    valid_files = [f for f in vid.get("video_files", []) if f.get("width", 0) >= 720]
+                    if valid_files:
+                        best = sorted(valid_files, key=lambda x: x.get("width", 0), reverse=True)[0]
+                        results.append(AssetItem(
+                            url=best.get("link"),
+                            tags=vid.get("url", "").replace("-", " "),
+                            width=best.get("width", 0),
+                            height=best.get("height", 0),
+                            provider="Pexels"
+                        ))
+        except Exception as e: 
+            logger.error(f"[ERROR] Pexels API Error: {type(e).__name__} - {str(e)}")
+        return results
 
-    @staticmethod
-    def fetch_pixabay(query: str) -> List[Dict]:
-        key = os.getenv("PIXABAY_API_KEY")
-        if not key: return []
-        candidates = []
+class PixabayProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("PIXABAY_KEY"): return []
+        results = []
         try:
-            url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15"
-            res = session.get(url, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    v_data = v.get("videos", {}).get("large") or v.get("videos", {}).get("medium")
-                    if v_data and v_data.get("url"):
-                        candidates.append({
-                            "url": v_data.get("url"),
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": v_data.get("width", 0),
-                            "height": v_data.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": v.get("views", 0)
-                        })
-        except Exception: pass
-        return candidates
+            url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={urllib.parse.quote(query)}&per_page=10"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                for hit in resp.json().get("hits", []):
+                    large = hit.get("videos", {}).get("large", {})
+                    if min(large.get("width", 0), large.get("height", 0)) >= 720:
+                        results.append(AssetItem(
+                            url=large.get("url"),
+                            tags=hit.get("tags", ""),
+                            width=large.get("width", 0),
+                            height=large.get("height", 0),
+                            provider="Pixabay"
+                        ))
+        except Exception as e: 
+            logger.error(f"[ERROR] Pixabay API Error: {type(e).__name__} - {str(e)}")
+        return results
 
-class VLMVideoRetrievalOrchestrator:
-    @staticmethod
-    def _download_lazy(url: str) -> Optional[str]:
+class CoverrProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        if not globals().get("COVERR_KEY"): return []
+        results = []
         try:
-            temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
-            with session.get(url, stream=True, timeout=20) as r:
-                r.raise_for_status()
-                with open(temp_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            return temp_path
-        except Exception: return None
+            url = f"https://api.coverr.co/videos?query={urllib.parse.quote(query)}"
+            resp = session.get(url, headers={"Authorization": f"Bearer {COVERR_KEY}"}, timeout=10)
+            if resp.status_code == 200:
+                for hit in resp.json().get("hits", []):
+                    urls = hit.get("urls", {})
+                    if urls.get("mp4"):
+                        results.append(AssetItem(
+                            url=urls.get("mp4"),
+                            tags=hit.get("title", "") + " " + hit.get("description", ""),
+                            width=1920, height=1080,
+                            provider="Coverr"
+                        ))
+        except Exception as e: 
+            logger.error(f"[ERROR] Coverr API Error: {type(e).__name__} - {str(e)}")
+        return results
 
-    @staticmethod
-    def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
-        output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
-        cmd = [
-            "ffmpeg", "-y", "-i", video_path,
-            "-ss", str(start_t), "-to", str(end_t),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k", output_path
+class NasaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        results = []
+        try:
+            url = f"https://images-api.nasa.gov/search?q={urllib.parse.quote(query)}&media_type=video"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                items = resp.json().get("collection", {}).get("items", [])
+                for item in items[:5]:
+                    links = item.get("links", [])
+                    data = item.get("data", [{}])[0]
+                    if links:
+                        vid_url = links[0].get("href", "").replace("~thumb.jpg", "~orig.mp4")
+                        if vid_url.endswith(".mp4"):
+                            results.append(AssetItem(
+                                url=vid_url,
+                                tags=data.get("title", "") + " " + data.get("description", ""),
+                                width=1920, height=1080,
+                                provider="NASA"
+                            ))
+        except Exception as e: 
+            logger.error(f"[ERROR] NASA API Error: {type(e).__name__} - {str(e)}")
+        return results
+
+class NoaaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        return []
+
+class UsgsProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        return []
+
+class EsaProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        return []
+
+class InternetArchiveProvider(BaseProvider):
+    def search(self, query: str) -> List[AssetItem]:
+        results = []
+        try:
+            safe_query = urllib.parse.quote(query)
+            url = f"https://archive.org/advancedsearch.php?q={safe_query}+AND+mediatype:movies&output=json&rows=5"
+            resp = session.get(url, timeout=10)
+            if resp.status_code == 200:
+                for doc in resp.json().get("response", {}).get("docs", []):
+                    identifier = doc.get("identifier")
+                    if identifier:
+                        vid_url = f"https://archive.org/download/{identifier}/format=h.264"
+                        results.append(AssetItem(
+                            url=vid_url,
+                            tags=doc.get("title", "") + " " + doc.get("description", ""),
+                            width=1280, height=720, 
+                            provider="Archive"
+                        ))
+        except Exception as e: 
+            logger.error(f"[ERROR] Archive API Error: {type(e).__name__} - {str(e)}")
+        return results
+
+class MediaAssetManager:
+    def __init__(self):
+        self.providers = [
+            PexelsProvider(), 
+            PixabayProvider(),
+            CoverrProvider(),
+            NasaProvider(),
+            NoaaProvider(),
+            UsgsProvider(),
+            EsaProvider(),
+            InternetArchiveProvider()
         ]
+        
+    def expand_queries(self, base_query: str) -> List[str]:
+        return [
+            base_query,
+            f"{base_query} documentary",
+            f"{base_query} macro",
+            f"{base_query} space science",
+            "nature landscape" 
+        ]
+
+    def fetch_all(self, query: str) -> List[AssetItem]:
+        all_results = []
+        queries = self.expand_queries(query)
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=PROVIDER_WORKERS) as executor:
+            future_to_provider = {}
+            for provider in self.providers:
+                for q in queries:
+                    future = executor.submit(provider.search, q)
+                    future_to_provider[future] = (provider.__class__.__name__, q)
+            
+            for future in concurrent.futures.as_completed(future_to_provider):
+                provider_name, q = future_to_provider[future]
+                try: 
+                    res = future.result()
+                    if res:
+                        all_results.extend(res)
+                except Exception as e: 
+                    logger.error(f"[ERROR] {provider_name} search failed | Exception: {type(e).__name__} | {e}")
+                
+        return all_results
+
+    def score_and_sort(self, assets: List[AssetItem], scene_text: str) -> List[AssetItem]:
+        for asset in assets:
+            semantic = calculate_semantic_similarity(scene_text, asset.tags)
+            res_score = min(asset.height, 2160) / 2160.0
+            
+            provider_bonus = 0.0
+            if asset.provider in ["NASA", "NOAA", "USGS", "ESA"]:
+                provider_bonus = 0.2 
+            elif asset.provider == "Archive":
+                provider_bonus = 0.1
+                
+            asset.score = (semantic * 0.6) + (res_score * 0.2) + provider_bonus
+            
+        unique = {}
+        for a in assets:
+            if a.url not in unique or a.score > unique[a.url].score:
+                unique[a.url] = a
+                
+        ranked = list(unique.values())
+        ranked.sort(key=lambda x: x.score, reverse=True)
+        return ranked
+
+    def get_best_video(self, scene_text: str, search_query: str) -> Optional[str]:
+        start_time = time.time()
+        raw_assets = self.fetch_all(search_query)
+        ranked = self.score_and_sort(raw_assets, scene_text)
+        
+        with MEDIA_LOCK:
+            for asset in ranked:
+                if asset.score >= globals().get("MIN_SEMANTIC_SCORE", 0.15):
+                    if asset.url not in USED_MEDIA_URLS:
+                        USED_MEDIA_URLS.add(asset.url)
+                        dur = time.time() - start_time
+                        logger.info(f"[SUCCESS] Match found | Provider: {asset.provider} | Score: {asset.score:.2f} | Time: {dur:.2f}s")
+                        return asset.url
+        dur = time.time() - start_time
+        logger.warning(f"[WARNING] No match found | Query: '{search_query}' | Time: {dur:.2f}s")
+        return None
+
+ASSET_MANAGER = MediaAssetManager()
+
+
+# =========================================================
+# DIAGNOSTICS
+# =========================================================
+
+def run_provider_diagnostics():
+    """Pings the Asset Manager to verify all 3rd party endpoints are responsive."""
+    logger.info("[INFO] 🏥 Running Provider API Diagnostics...")
+    query = "space"
+    for provider in ASSET_MANAGER.providers:
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            try: os.remove(video_path) 
-            except OSError: pass
-            return output_path
-        except subprocess.CalledProcessError as e:
-            logger.error(f"FFmpeg extraction failed: {e}")
-            return None
-
-    @staticmethod
-    def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, primary_provider: str) -> Tuple[str, str]:
-        queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject)
-        eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
-        
-        for stage in [1, 2, 3]:
-            queries = queries_by_stage.get(stage, [])
-            for query in queries:
-                logger.info(f"[{primary_provider}] VLM Search Stage {stage} | Query: '{query}'")
-                
-                candidates = []
-                if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
-                elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
-                
-                if not candidates: continue
-                
-                ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
-                top_k_candidates = ranked_candidates[:5]
-                
-                for cand in top_k_candidates:
-                    temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
-                    if not temp_vid: continue
-                    
-                    passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
-                    
-                    if passed:
-                        if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
-                            try:
-                                video = open_video(temp_vid)
-                                scene_manager = SceneManager()
-                                scene_manager.add_detector(ContentDetector(threshold=27.0))
-                                scene_manager.detect_scenes(video)
-                                scenes = scene_manager.get_scene_list()
-                                if scenes:
-                                    best_scene = max(scenes, key=lambda s: (s[1].get_seconds() - s[0].get_seconds()))
-                                    start_t, end_t = best_scene[0].get_seconds(), best_scene[1].get_seconds()
-                            except Exception: pass
-
-                        logger.info(f"[{primary_provider}] Match! Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
-                        final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
-                        if final_path: return query, final_path
-                    
-                    try: os.remove(temp_vid) 
-                    except OSError: pass
-                    
-        return "", ""
-
-# ==============================================================================
-# MODULE 7: EGRESS ADAPTER (Interface Layer)
-# ==============================================================================
-
-class LegacyCompatibilityAdapter:
-    @staticmethod
-    def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
-        query = f"{global_subject} background"
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
-        return f"{query}{negatives}".strip()
-
-    @staticmethod
-    def map_to_legacy_dict(
-        scenes: List[SceneMemory], 
-        retrieval_data: List[VisualAssetGraphNode], 
-        metadata: RetrievalMetadata,
-        domain: str,
-        global_subject: str,
-        script_full: str,
-    ) -> Dict[str, Any]:
-        
-        legacy_scenes = []
-        ppe = ProviderPlanningEngine()
-        
-        for i, s2_node in enumerate(scenes):
-            vag = retrieval_data[i] if i < len(retrieval_data) else None
-            final_query = ""
-            local_filepath = ""
-            
-            if vag:
-                plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
-                
-                providers_to_try = []
-                for p_list in [plan.tier_1_parallel, plan.tier_2_fallback]:
-                    for p in p_list:
-                        if p not in providers_to_try:
-                            providers_to_try.append(p)
-                if not providers_to_try:
-                    providers_to_try = ["Pexels", "Pixabay"]
-                    
-                for primary_provider in providers_to_try:
-                    pcm = ppe.get_provider_capability(primary_provider)
-                    if pcm and primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
-                        q, path = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
-                        if path:
-                            final_query = q
-                            local_filepath = path
-                            break
-                            
-                if not final_query:
-                    fallback_provider = providers_to_try[0]
-                    pcm = ppe.get_provider_capability(fallback_provider)
-                    if pcm:
-                        final_query = SearchQueryGenerationEngine.compile_best_query(vag, s2_node, domain, global_subject, pcm, plan)
-                    else:
-                        final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, fallback_provider)
+            res = provider.search(query)
+            if res:
+                logger.info(f"[SUCCESS] {provider.__class__.__name__}: OK ({len(res)} results)")
             else:
-                final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
-            
-            scene_dict = {
-                "text": s2_node.script_text,
-                "search_query": final_query,
-                "image_prompt": ""
-            }
-            if local_filepath:
-                scene_dict["local_filepath"] = local_filepath
-                
-            legacy_scenes.append(scene_dict)
+                logger.info(f"[WARNING] {provider.__class__.__name__}: 0 results (API Key missing/stubbed)")
+        except Exception as e:
+            logger.error(f"[ERROR] {provider.__class__.__name__}: FAILED ({str(e)})")
 
-        return {
-            "caption": metadata.caption,
-            "youtube_title": metadata.youtube_title,
-            "youtube_tags": metadata.youtube_tags,
-            "scenes": legacy_scenes,
-            "script_text_full": script_full
-        }
 
-# ==============================================================================
-# MODULE 8: MAIN ORCHESTRATOR (Entry Point Layer)
-# ==============================================================================
+# =========================================================
+# DOWNLOAD MEDIA CACHE PIPELINE
+# =========================================================
 
-FALLBACK_ARTICLE = {"title": "Black Holes Explained", "link": "https://fallback.science/black-holes"}
-FALLBACK_SCRIPT = {
-    "caption": "Mind-blowing universe facts! 🤯 #science #shorts", 
-    "youtube_title": "Black Holes Explained! #shorts", 
-    "youtube_tags": ["science", "astrophysics", "space", "education", "shorts"], 
-    "scenes": [
-        {
-            "text": "What happens in a black hole?", 
-            "search_query": "supermassive black hole event horizon -3d -animation", 
-            "image_prompt": ""
-        }, 
-        {
-            "text": "Time slows down.", 
-            "search_query": "space timelapse background -3d -animation", 
-            "image_prompt": ""
-        }
-    ],
-    "script_text_full": "What happens in a black hole? Time slows down."
-}
-
-def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
-    posted_set = set(posted_links)
-    candidates = []
+def download_media_worker(index, scene):
+    scene_text = clean_text(scene.get("text", ""))
+    search_query = clean_text(scene.get("search_query", "science"))
     
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(NetworkClient.fetch_feed_task, SCIENCE_FEEDS)
-        for entries in results:
-            for e in entries:
-                if e['link'] not in posted_set:
-                    candidates.append(e)
-                    
-    if not candidates: 
-        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
-        
-    random.shuffle(candidates)
-    candidates = candidates[:12]
-    
-    analytics = NetworkClient.get_youtube_growth_analytics()
+    mp4_path = register_temp_file(f"media_{index}.mp4")
+
+    logger.info(f"[SEARCH] Scene {index+1} | Started search for '{search_query}'")
     
     try:
-        # [STAGE 1] Knowledge Architect
-        entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
-        if not entity_graph:
-            return candidates[0], FALLBACK_SCRIPT
+        video_url = ASSET_MANAGER.get_best_video(scene_text, search_query)
+
+        if video_url:
+            cached_path = None
+            with CACHE_LOCK:
+                if video_url in LOCAL_MEDIA_CACHE:
+                    cached_path = LOCAL_MEDIA_CACHE[video_url]
             
-        sel_idx = entity_graph.selected_index
-        if 0 <= sel_idx < len(candidates):
-            selected_article = candidates[sel_idx]
-        else:
-            selected_article = candidates[0]
-        
-        # [STAGE 1.5] Scriptwriter (Elite Copywriting)
-        script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
-        if not script_lines:
-            return selected_article, FALLBACK_SCRIPT
-        
-        # [STAGE 2] Scene Graph Builder (Cinematic Visual Mapping)
-        scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
-        if not scenes:
-            return selected_article, FALLBACK_SCRIPT
-            
-        script_full = " ".join([s.script_text for s in scenes])
-        
-        # [STAGE 3] Visual Asset Graph Generator
-        retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
-        
-        # [STAGE 4] Metadata Generator
-        metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
-        
-        # [STAGE 5] Egress Compilation
-        final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
-            scenes=scenes,
-            retrieval_data=retrieval_vags,
-            metadata=metadata,
-            domain=entity_graph.scientific_domain,
-            global_subject=entity_graph.global_subject,
-            script_full=script_full
-        )
-        
-        return selected_article, final_payload
-        
+            if cached_path and os.path.exists(cached_path):
+                logger.info(f"[DOWNLOAD] Scene {index+1} | Cache HIT")
+                shutil.copy(cached_path, mp4_path)
+            else:
+                logger.info(f"[DOWNLOAD] Scene {index+1} | Downloading source...")
+                start_dl = time.time()
+                with session.get(video_url, stream=True, timeout=60) as response:
+                    response.raise_for_status()
+                    with open(mp4_path, "wb") as f:
+                        for chunk in response.iter_content(chunk_size=1024 * 128):
+                            if chunk: f.write(chunk)
+                logger.info(f"[SUCCESS] Scene {index+1} | Download complete in {time.time() - start_dl:.2f}s")
+                
+                with CACHE_LOCK:
+                    LOCAL_MEDIA_CACHE[video_url] = mp4_path  
+
+            if validate_media_integrity(mp4_path):
+                return ("vid", mp4_path)
     except Exception as e:
-        logger.error(f"Fatal Orchestration Error: {str(e)}")
-        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
+        format_error_log(e, "main", "download_media_worker", scene=index+1, query=search_query)
+        safe_delete(mp4_path)
+
+    logger.warning(f"[WARNING] Scene {index+1} | Using stylistic fallback.")
+    return ("color", None)
+
+
+# =========================================================
+# KINETIC VIDEO PROCESSING
+# =========================================================
+
+def build_zoompan_filter(duration, seed_value=None):
+    frames = max(math.ceil(duration * 30), 30)
+    presets = [
+        f"zoompan=z='min(zoom+0.0025,1.18)':x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+        f"zoompan=z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom)/2':d={frames}:s=1080x1920:fps=30",
+        f"zoompan=z='1.15':x='iw/2-(iw/zoom)/2':y='(ih-ih/zoom)*(on/{frames})':d={frames}:s=1080x1920:fps=30"
+    ]
+    return (random.Random(seed_value) if seed_value is not None else random).choice(presets)
+
+def process_clip_ffmpeg(payload):
+    (index, media_type, input_file, duration) = payload
+    output_file = register_temp_file(f"processed_{index}.mp4")
+
+    logger.info(f"[RENDER] Scene {index+1} | Started FFmpeg processing")
+    start_time = time.time()
+
+    post_chain = "setsar=1,format=yuv420p,settb=1/30000,eq=contrast=1.08:saturation=1.15,unsharp=5:5:0.8:3:3:0.4,tpad=stop_mode=clone:stop_duration=2"
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    
+    common_args = ["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file]
+
+    if media_type == "img":
+        zoom_filter = build_zoompan_filter(duration)
+        filter_chain = f"scale=1620:2880:force_original_aspect_ratio=increase:flags=lanczos,crop=1620:2880,fps=30,{zoom_filter},{post_chain}"
+        command.extend(["-loop", "1", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
+    elif media_type == "vid":
+        zoom_filter_vid = "zoompan=z='min(max(zoom,pzoom)+0.0008,1.08)':d=1:x='iw/2-(iw/zoom)/2':y='ih/2-(ih/zoom)/2':s=1080x1920"
+        filter_chain = f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,{zoom_filter_vid},{post_chain}"
+        
+        command.extend(["-stream_loop", "-1", "-fflags", "+genpts", "-i", input_file, "-t", str(duration), "-vf", filter_chain] + common_args)
+    else:
+        filter_chain = f"color=c=#101820:s=1080x1920:r=30,noise=alls=12:allf=t+u,eq=brightness=-0.02:saturation=0.4,{post_chain}"
+        command.extend(["-f", "lavfi", "-i", filter_chain, "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
+
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name=f"clip_{index}")
+        actual_duration = get_exact_video_duration(output_file)
+        if actual_duration < TRANSITION_DURATION * 2:
+            actual_duration = duration 
+        dur = time.time() - start_time
+        logger.info(f"[SUCCESS] Scene {index+1} | Processing completed in {dur:.2f}s")
+        return (output_file, actual_duration)
+    except Exception as e:
+        format_error_log(e, "main", "process_clip_ffmpeg", scene=index+1)
+        raise
+
+
+# =========================================================
+# TIMELINE & MASTERING
+# =========================================================
+
+def build_scene_durations(scenes, word_timestamps, total_audio_duration):
+    clip_durations = []
+    SAFE_BUFFER = 0.15 
+    
+    if not word_timestamps:
+        scene_texts = [clean_text(s.get("text", "")) for s in scenes]
+        char_counts = [max(len(t), 1) for t in scene_texts]
+        total_chars = sum(char_counts)
+        cumulative = 0
+        
+        for i, char_count in enumerate(char_counts):
+            start_time = (cumulative / total_chars) * total_audio_duration
+            cumulative += char_count
+            end_time = (cumulative / total_chars) * total_audio_duration
+            if i == len(scenes) - 1: end_time = total_audio_duration
+            
+            spoken_dur = end_time - start_time
+            if i < len(scenes) - 1:
+                clip_dur = spoken_dur + TRANSITION_DURATION + SAFE_BUFFER
+            else:
+                clip_dur = spoken_dur + SAFE_BUFFER
+                
+            clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) 
+            clip_durations.append(round(clip_dur, 3))
+        return clip_durations
+
+    current_wt_idx = 0
+    num_wts = len(word_timestamps)
+    
+    for i, scene in enumerate(scenes):
+        scene_text = clean_text(scene.get("text", ""))
+        
+        start_time = word_timestamps[current_wt_idx]['start'] if current_wt_idx < num_wts else 0.0
+        words_in_scene = len(scene_text.split())
+        current_wt_idx += max(words_in_scene, 1)
+        
+        end_idx = min(current_wt_idx - 1, num_wts - 1)
+        if end_idx < num_wts and end_idx >= 0:
+            end_time = word_timestamps[end_idx]['end']
+        else:
+            end_time = total_audio_duration
+            
+        if i == len(scenes) - 1:
+            end_time = total_audio_duration
+            
+        spoken_duration = end_time - start_time
+        
+        if i < len(scenes) - 1:
+            clip_dur = spoken_duration + TRANSITION_DURATION + SAFE_BUFFER
+        else:
+            clip_dur = spoken_duration + SAFE_BUFFER
+            
+        clip_dur = max(clip_dur, TRANSITION_DURATION * 2.5) 
+        clip_durations.append(round(clip_dur, 3))
+        
+    return clip_durations
+
+
+def build_xfade_video(processed_files):
+    output_file = register_temp_file("timeline_master.mp4")
+    if len(processed_files) == 1:
+        shutil.copy(processed_files[0][0], output_file)
+        return output_file
+
+    transitions = ["fade", "smoothleft", "smoothright", "slideup", "slideright"]
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS)]
+    for clip, _ in processed_files: command.extend(["-i", clip])
+
+    filter_complex = []
+    
+    accumulated_duration = processed_files[0][1]
+    first_offset = max(0.1, accumulated_duration - TRANSITION_DURATION)
+    filter_complex.append(f"[0:v][1:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={first_offset}[v1]")
+    
+    accumulated_duration += processed_files[1][1] - TRANSITION_DURATION
+    current_tag = "[v1]"
+
+    for i in range(2, len(processed_files)):
+        offset = max(0.1, accumulated_duration - TRANSITION_DURATION)
+        next_tag = f"[v{i}]" if i < len(processed_files) - 1 else "[vout]"
+        filter_complex.append(f"{current_tag}[{i}:v]xfade=transition={random.choice(transitions)}:duration={TRANSITION_DURATION}:offset={offset}{next_tag}")
+        current_tag = next_tag
+        accumulated_duration += processed_files[i][1] - TRANSITION_DURATION
+
+    command.extend(["-filter_complex", ";".join(filter_complex), "-map", current_tag, "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30", "-video_track_timescale", "30000", "-movflags", "+faststart", output_file])
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name="xfade_assembly")
+        return output_file
+    except Exception as e:
+        format_error_log(e, "main", "build_xfade_video")
+        raise
+
+def build_final_master(video_file, voice_file, subtitle_file):
+    output_file = register_temp_file("final.mp4")
+    music_files = [os.path.join("music", x) for x in os.listdir("music") if x.endswith(".mp3")] if os.path.exists("music") else []
+
+    command = ["ffmpeg", "-hide_banner", "-y", "-threads", str(MAX_FFMPEG_THREADS), "-i", video_file, "-i", voice_file]
+    subtitle_path = escape_ass_path(subtitle_file)
+
+    if music_files:
+        command.extend(["-stream_loop", "-1", "-i", random.choice(music_files)])
+        filter_complex = (
+            f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,ass='{subtitle_path}'[v];"
+            "[1:a]highpass=f=120,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3,alimiter=limit=-1.2dB[voice_proc];"
+            "[voice_proc]asplit=2[voice_sc][voice_mix];"
+            "[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.13[music];"
+            "[music][voice_sc]sidechaincompress=threshold=0.015:ratio=10:attack=20:release=300[ducked];"
+            "[voice_mix][ducked]amix=inputs=2:duration=first:dropout_transition=2,loudnorm[a]"
+        )
+    else:
+        filter_complex = (
+            f"[0:v]drawbox=x=0:y=0:w=1080:h=1920:color=black@0.12:t=fill,ass='{subtitle_path}'[v];"
+            "[1:a]highpass=f=120,lowpass=f=12000,acompressor=threshold=-18dB:ratio=3,alimiter=limit=-1.2dB,loudnorm[a]"
+        )
+
+    command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_file])
+    try:
+        execute_ffmpeg(command, validate_output=output_file, stage_name="final_master")
+        return output_file
+    except Exception as e:
+        format_error_log(e, "main", "build_final_master")
+        raise
+
+def extract_cover(video_file):
+    cover = register_temp_file("cover.jpg")
+    try:
+        execute_ffmpeg(["ffmpeg", "-hide_banner", "-y", "-ss", "00:00:01.500", "-i", video_file, "-frames:v", "1", "-q:v", "2", cover], validate_output=cover, stage_name="cover_extract")
+        return cover
+    except Exception as e:
+        format_error_log(e, "main", "extract_cover")
+        raise
+
+# =========================================================
+# STATE LOGGING
+# =========================================================
+
+def load_posted_links():
+    path = "posted.txt"
+    return [x.strip() for x in open(path, "r", encoding="utf-8").readlines() if x.strip()] if os.path.exists(path) else []
+
+def append_posted_link(link):
+    if link:
+        with POST_LOCK:
+            open("posted.txt", "a", encoding="utf-8").write(link + "\n")
+
+# =========================================================
+# MAIN JOB
+# =========================================================
+
+def job():
+    boot_memory = get_memory_mb()
+    logger.info("==================================================")
+    logger.info("🚀 CONTENT ENGINE STARTED")
+    logger.info("==================================================")
+
+    run_provider_diagnostics()
+
+    try:
+        # 1. Content Generation
+        logger.info("[INFO] 📰 Fetching RSS feeds & Starting Content Generation...")
+        start_content = time.time()
+        posted_links = load_posted_links()
+        result = generate_unified_content(posted_links)
+        article, data = result if isinstance(result, tuple) and len(result) == 2 else (None, result)
+        
+        scenes = data.get("scenes", [])
+        full_text = clean_text(" ".join([s.get("text", "") for s in scenes]))
+        if not full_text: raise RuntimeError("Empty generated script.")
+        
+        logger.info(f"[SUCCESS] Content Generation completed in {time.time() - start_content:.2f}s")
+        logger.info(f"[INFO] 📄 Selected Article: {article.get('title', 'Unknown') if article else 'Unknown'}")
+        logger.info(f"[INFO] 🤖 Generated {len(scenes)} scenes")
+
+        # 2. Audio Generation 
+        logger.info("[TTS] 🎙️ Generating Voice...")
+        start_tts = time.time()
+        word_timestamps = asyncio.run(generate_perfect_sync_audio(full_text))
+        
+        voice_file = register_temp_file("voice.mp3")
+        ensure_file_exists(voice_file, minimum_bytes=5000)
+        audio_duration = get_audio_duration(voice_file)
+        
+        if not word_timestamps:
+            logger.warning("[WARNING] Whisper timestamps empty. Using character-proportion fallback.")
+            words = full_text.split()
+            total_chars = sum(len(w) for w in words)
+            current = 0.0
+            word_timestamps = []
+            for word in words:
+                duration = (len(word) / total_chars) * audio_duration
+                word_timestamps.append({"word": word, "start": current, "end": current + duration})
+                current += duration
+                
+        logger.info(f"[SUCCESS] Voice generated in {time.time() - start_tts:.2f}s (Duration: {audio_duration:.2f}s)")
+
+        # 3. Media Acquisition
+        logger.info(f"[SEARCH] 🔍 Searching and downloading media for {len(scenes)} scenes...")
+        media_results = [None] * len(scenes)
+        for i, scene in enumerate(scenes):
+            media_results[i] = download_media_worker(i, scene)
+
+        # 4. Dynamic Timeline Architecture
+        durations = build_scene_durations(scenes, word_timestamps, audio_duration)
+        clip_payloads = [(i, m[0], m[1], durations[i]) if m else (i, "color", None, durations[i]) for i, m in enumerate(media_results)]
+
+        # 5. Parallel FFmpeg Renders
+        processed_files = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_RENDER_WORKERS) as executor:
+            for result in executor.map(process_clip_ffmpeg, clip_payloads):
+                processed_files.append(result)
+
+        # 6. Assembly & Finishing
+        logger.info("[ASSEMBLY] Building XFade timeline video...")
+        start_xfade = time.time()
+        timeline_video = build_xfade_video(processed_files)
+        logger.info(f"[SUCCESS] XFade timeline built in {time.time() - start_xfade:.2f}s")
+
+        logger.info("[ASSEMBLY] Generating ASS subtitles...")
+        start_subs = time.time()
+        subtitle_file = register_temp_file("subs.ass")
+        create_ass_subtitles(word_timestamps, subtitle_file)
+        logger.info(f"[SUCCESS] Subtitles generated in {time.time() - start_subs:.2f}s")
+        
+        logger.info("[ASSEMBLY] Rendering Final Master Video...")
+        start_master = time.time()
+        final_video = build_final_master(timeline_video, voice_file, subtitle_file)
+        logger.info(f"[SUCCESS] Final Master Video rendered in {time.time() - start_master:.2f}s")
+        
+        cover_file = extract_cover(final_video)
+
+        # 7. Upload
+        logger.info("[UPLOAD] 📤 Uploading to YouTube...")
+        start_yt = time.time()
+        try:
+            upload_to_youtube(final_video, data)
+            logger.info(f"[SUCCESS] YouTube Upload completed in {time.time() - start_yt:.2f}s")
+        except Exception as e:
+            format_error_log(e, "uploaders", "upload_to_youtube")
+            
+        logger.info("[UPLOAD] 📤 Uploading to Instagram...")
+        start_ig = time.time()
+        try:
+            upload_to_instagram(final_video, data.get("caption", ""), cover_image=cover_file)
+            logger.info(f"[SUCCESS] Instagram Upload completed in {time.time() - start_ig:.2f}s")
+        except Exception as e:
+            format_error_log(e, "uploaders", "upload_to_instagram")
+        
+        if article and isinstance(article, dict) and article.get("link"):
+            append_posted_link(article["link"])
+
+        logger.info("==================================================")
+        logger.info(f"[SUCCESS] PIPELINE FINISHED SUCCESSFULLY | Runtime={round(time.time() - ENGINE_START_TIME, 2)}s")
+        logger.info("==================================================")
+
+    except Exception as e:
+        logger.error("==================================================")
+        logger.error("[ERROR] ❌ FATAL PIPELINE FAILURE")
+        logger.error("==================================================")
+        logger.error(f"Type        : {type(e).__name__}")
+        logger.error(f"Message     : {str(e)}")
+        logger.error("Stack Trace :")
+        for line in traceback.format_exc().splitlines():
+            logger.error(f"  {line}")
+    finally:
+        cleanup_temp_files()
+        aggressive_gc("shutdown")
+
+if __name__ == "__main__":
+    job()
