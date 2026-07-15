@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.4 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.5 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Strict Hugging Face Transformers compatibility, correct pooled embeddings.
+# CV Update: Strict Hugging Face Transformers compatibility, correct pooled embeddings, and provider iteration.
 # ==============================================================================
 
 import os
@@ -387,7 +387,7 @@ class ValidationEngine:
         banned = {
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
-            "concept", "theory"
+            "concept", "theory", "illustration", "abstract", "3d", "animation"
         }
         words = text.lower().split()
         return " ".join([w for w in words if w not in banned])
@@ -819,55 +819,47 @@ class VLMEngine:
                 cls._loaded = False
 
     @classmethod
-    def _get_text_features_safely(cls, inputs) -> 'torch.Tensor':
+    def _extract_valid_embeddings(cls, raw_output: Any) -> 'torch.Tensor':
+        """Safely extracts pooled embeddings strictly conforming to 2D [batch, dim]."""
         import torch
-        raw_out = cls._model.get_text_features(**inputs)
-        logger.debug(f"VLM Text Raw Output Type: {type(raw_out)}")
         
-        if isinstance(raw_out, torch.Tensor):
-            embeds = raw_out
-        elif hasattr(raw_out, "text_embeds") and isinstance(raw_out.text_embeds, torch.Tensor):
-            embeds = raw_out.text_embeds
-        elif isinstance(raw_out, tuple) and len(raw_out) > 0 and isinstance(raw_out[0], torch.Tensor):
-            embeds = raw_out[0]
-        else:
-            raise ValueError(f"Unrecognized CLIP text output format: {type(raw_out)}")
+        embeds = None
+        if isinstance(raw_output, torch.Tensor):
+            embeds = raw_output
+        elif hasattr(raw_output, "text_embeds") and raw_output.text_embeds is not None:
+            embeds = raw_output.text_embeds
+        elif hasattr(raw_output, "image_embeds") and raw_output.image_embeds is not None:
+            embeds = raw_output.image_embeds
+        elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
+            embeds = raw_output.pooler_output
+        elif hasattr(raw_output, "last_hidden_state") and raw_output.last_hidden_state is not None:
+            embeds = raw_output.last_hidden_state.mean(dim=1)
+        elif isinstance(raw_output, dict):
+            if "text_embeds" in raw_output: embeds = raw_output["text_embeds"]
+            elif "image_embeds" in raw_output: embeds = raw_output["image_embeds"]
+        elif isinstance(raw_output, (tuple, list)) and len(raw_output) > 0:
+            for item in raw_output:
+                if isinstance(item, torch.Tensor):
+                    if item.dim() == 2:
+                        embeds = item
+                        break
+                    elif item.dim() == 3:
+                        embeds = item.mean(dim=1)
+                        break
+                        
+        if embeds is None or not isinstance(embeds, torch.Tensor):
+            raise ValueError(f"Failed to extract tensor from CLIP output of type {type(raw_output)}")
 
         if embeds.dim() == 1:
             embeds = embeds.unsqueeze(0)
         elif embeds.dim() == 3:
-            logger.warning(f"VLM Text expected 2D tensor, got 3D {embeds.shape}. Extracting CLS token.")
-            embeds = embeds[:, 0, :]
+            embeds = embeds.mean(dim=1)
+        elif embeds.dim() > 3:
+            embeds = embeds.view(embeds.size(0), -1)
+
+        if embeds.dim() != 2:
+            raise ValueError(f"Extracted tensor has invalid shape after processing: {embeds.shape}")
             
-        if embeds.dim() != 2:
-            raise ValueError(f"Failed to normalize text tensor to 2D. Final shape: {embeds.shape}")
-
-        logger.debug(f"VLM Text Extracted Embedding Shape: {embeds.shape}")
-        return embeds
-
-    @classmethod
-    def _get_image_features_safely(cls, inputs) -> 'torch.Tensor':
-        import torch
-        raw_out = cls._model.get_image_features(**inputs)
-        
-        if isinstance(raw_out, torch.Tensor):
-            embeds = raw_out
-        elif hasattr(raw_out, "image_embeds") and isinstance(raw_out.image_embeds, torch.Tensor):
-            embeds = raw_out.image_embeds
-        elif isinstance(raw_out, tuple) and len(raw_out) > 0 and isinstance(raw_out[0], torch.Tensor):
-            embeds = raw_out[0]
-        else:
-            raise ValueError(f"Unrecognized CLIP image output format: {type(raw_out)}")
-
-        if embeds.dim() == 1:
-            embeds = embeds.unsqueeze(0)
-        elif embeds.dim() == 3:
-            logger.warning(f"VLM Image expected 2D tensor, got 3D {embeds.shape}. Extracting CLS token.")
-            embeds = embeds[:, 0, :]
-
-        if embeds.dim() != 2:
-            raise ValueError(f"Failed to normalize image tensor to 2D. Final shape: {embeds.shape}")
-
         return embeds
 
     @classmethod
@@ -881,19 +873,19 @@ class VLMEngine:
             import torch.nn.functional as F
             with torch.no_grad():
                 inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                t_embeds = cls._get_text_features_safely(inputs)
+                raw_out = cls._model.get_text_features(**inputs)
+                
+                t_embeds = cls._extract_valid_embeddings(raw_out)
                 t_embeds = F.normalize(t_embeds, p=2, dim=-1)
                 
-                logger.debug(f"VLM Text Similarity - Normalized shape: {t_embeds.shape}")
-                if t_embeds.shape[0] < 2: return 0.0
+                if t_embeds.shape[0] < 2: 
+                    return 0.0
                 
-                q_emb = t_embeds[0:1]
-                d_emb = t_embeds[1:2]
+                q_emb = t_embeds[0].unsqueeze(0)
+                d_emb = t_embeds[1].unsqueeze(0)
                 
                 sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
-                logger.debug(f"VLM Text Similarity - Cosine output shape: {sim.shape}")
-                
-                return float(sim[0].item())
+                return float(sim.item())
         except Exception as e:
             logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
@@ -923,14 +915,14 @@ class VLMEngine:
             text_embeds = None
             with torch.no_grad():
                 text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
-                t_emb_raw = cls._get_text_features_safely(text_inputs)
-                text_embeds = F.normalize(t_emb_raw, p=2, dim=-1)
+                raw_t_out = cls._model.get_text_features(**text_inputs)
+                
+                text_embeds = cls._extract_valid_embeddings(raw_t_out)
+                text_embeds = F.normalize(text_embeds, p=2, dim=-1)
                 
                 if text_embeds.shape[0] > 1:
-                    text_embeds = text_embeds[0:1]
+                    text_embeds = text_embeds[0].unsqueeze(0)
                 
-                logger.debug(f"VLM Target Text Embed Shape: {text_embeds.shape}")
-
             # --- Stage 1: Coarse Semantic Scan (1.0s intervals) ---
             coarse_interval = 1.0
             coarse_frames, coarse_times = [], []
@@ -951,8 +943,10 @@ class VLMEngine:
                 for i in range(0, len(coarse_frames), bsz):
                     batch = coarse_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_emb_raw = cls._get_image_features_safely(i_inputs)
-                    i_embeds = F.normalize(i_emb_raw, p=2, dim=-1)
+                    raw_i_out = cls._model.get_image_features(**i_inputs)
+                    
+                    i_embeds = cls._extract_valid_embeddings(raw_i_out)
+                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
 
                     if i_embeds.shape[1] == text_embeds.shape[1]:
                         target_emb = text_embeds.expand(i_embeds.shape[0], -1)
@@ -993,8 +987,10 @@ class VLMEngine:
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
                     i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
-                    i_emb_raw = cls._get_image_features_safely(i_inputs)
-                    i_embeds = F.normalize(i_emb_raw, p=2, dim=-1)
+                    raw_i_out = cls._model.get_image_features(**i_inputs)
+                    
+                    i_embeds = cls._extract_valid_embeddings(raw_i_out)
+                    i_embeds = F.normalize(i_embeds, p=2, dim=-1)
 
                     if i_embeds.shape[1] == text_embeds.shape[1]:
                         target_emb = text_embeds.expand(i_embeds.shape[0], -1)
@@ -1114,10 +1110,11 @@ class HierarchicalQueryEngine:
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
             for q in q_list:
-                words = q.split()
+                sanitized_q = ValidationEngine.sanitize_abstract_words(q)
+                words = sanitized_q.split()
                 if not words: continue
                 final_q = " ".join(list(dict.fromkeys(words))[:5])
-                if final_q not in seen:
+                if final_q and final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
             return cleaned
@@ -1237,19 +1234,19 @@ class VLMVideoRetrievalOrchestrator:
             return None
 
     @staticmethod
-    def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, provider: str) -> Tuple[str, str]:
+    def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, primary_provider: str) -> Tuple[str, str]:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
         for stage in [1, 2, 3]:
             queries = queries_by_stage.get(stage, [])
             for query in queries:
-                logger.info(f"[{provider}] VLM Search Stage {stage} | Query: '{query}'")
+                logger.info(f"[{primary_provider}] VLM Search Stage {stage} | Query: '{query}'")
                 
                 candidates = []
-                if provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, provider)
-                elif provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
-                elif provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
+                if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
+                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
                 
@@ -1275,7 +1272,7 @@ class VLMVideoRetrievalOrchestrator:
                                     start_t, end_t = best_scene[0].get_seconds(), best_scene[1].get_seconds()
                             except Exception: pass
 
-                        logger.info(f"[{provider}] Match! Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
+                        logger.info(f"[{primary_provider}] Match! Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                         final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
                         if final_path: return query, final_path
                     
@@ -1315,20 +1312,31 @@ class LegacyCompatibilityAdapter:
             
             if vag:
                 plan = ppe.generate_provider_plan(s2_node.scene_id, domain, vag.primary_entity)
-                primary_provider = plan.tier_1_parallel[0] if plan.tier_1_parallel else "Pexels"
-                pcm = ppe.get_provider_capability(primary_provider)
                 
-                if pcm:
-                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
+                providers_to_try = []
+                for p_list in [plan.tier_1_parallel, plan.tier_2_fallback]:
+                    for p in p_list:
+                        if p not in providers_to_try:
+                            providers_to_try.append(p)
+                if not providers_to_try:
+                    providers_to_try = ["Pexels", "Pixabay"]
+                    
+                for primary_provider in providers_to_try:
+                    pcm = ppe.get_provider_capability(primary_provider)
+                    if pcm and primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
                         q, path = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
                         if path:
                             final_query = q
                             local_filepath = path
+                            break
                             
-                    if not final_query:
+                if not final_query:
+                    fallback_provider = providers_to_try[0]
+                    pcm = ppe.get_provider_capability(fallback_provider)
+                    if pcm:
                         final_query = SearchQueryGenerationEngine.compile_best_query(vag, s2_node, domain, global_subject, pcm, plan)
-                else:
-                    final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, primary_provider)
+                    else:
+                        final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, fallback_provider)
             else:
                 final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain)
             
