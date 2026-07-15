@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.7 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.8 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Dynamic Scene Boundary Snapping & Synchronization (Replacing fixed window)
+# CV Update: Dynamic Saliency Cropping, Text/Logo Stripping, High-Quality Priority
 # ==============================================================================
 
 import os
@@ -37,6 +37,7 @@ from google.genai import types
 # --- NEW CV DEPENDENCIES ---
 try:
     import cv2
+    import numpy as np
     from scenedetect import open_video, SceneManager, split_video_ffmpeg
     from scenedetect.detectors import ContentDetector
     CV_AVAILABLE = True
@@ -480,6 +481,16 @@ class ProviderPlanningEngine:
 
 class SearchQueryGenerationEngine:
     @staticmethod
+    def _is_institutional(domain: str) -> bool:
+        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
+
+    @staticmethod
+    def _clamp_length(query: str) -> str:
+        words = [w for w in query.split() if w.strip()]
+        unique_words = list(dict.fromkeys(words))
+        return " ".join(unique_words[:5])
+
+    @staticmethod
     def _format_dialect(query: str, dialect: str) -> str:
         if not query: return ""
         if dialect == "BOOLEAN_LUCENE":
@@ -494,10 +505,8 @@ class SearchQueryGenerationEngine:
 
     @staticmethod
     def get_negative_constraints(provider_name: str, domain: str) -> str:
-        # Stock APIs (Pexels, Pixabay, Coverr) break if standard boolean negatives are attached.
-        if provider_name.lower() not in ["archive"]:
+        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
             return ""
-            
         if domain.lower() in ["space", "biology", "geology"]:
              return " -3d -animation -illustration -abstract -render"
         return " -3d -animation"
@@ -516,7 +525,7 @@ class SearchQueryGenerationEngine:
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
-        is_inst = provider_matrix.provider_name.lower() in ["nasa", "esa", "noaa", "usgs"]
+        is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
         
         candidates = []
         if is_inst:
@@ -524,19 +533,16 @@ class SearchQueryGenerationEngine:
                 candidates.append(f"{primary_entity} {actions[0]} {env}")
             candidates.append(f"{primary_entity} {env}")
             candidates.append(f"{global_subject} background")
-            words = candidates[0].split()
-            best = " ".join(list(dict.fromkeys(words))[:4])
         else:
-            # Stock APIs rely completely on simple exact tagging keywords, max 2 terms.
             if search_tags:
                 candidates.append(search_tags[0])
-            candidates.append(primary_entity)
-            if env:
-                candidates.append(env)
-            candidates.append(global_subject)
-            
-            words = candidates[0].split()
-            best = " ".join(list(dict.fromkeys(words))[:2]) # Strictly clamped for Commercial Stock Engines
+            if actions:
+                candidates.append(f"{primary_entity} {actions[0]} {env}")
+            candidates.append(f"{primary_entity} {env}")
+            candidates.append(f"{global_subject} background")
+        
+        words = candidates[0].split()
+        best = " ".join(list(dict.fromkeys(words))[:4])
         
         best_query = SearchQueryGenerationEngine._format_dialect(best, provider_matrix.syntax_dialect)
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
@@ -897,9 +903,9 @@ class VLMEngine:
             return 0.0
 
     @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22) -> Tuple[bool, float, float]:
+    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
         if not cls._loaded: cls.load()
-        if not cls._loaded: return True, 0.0, 4.0
+        if not cls._loaded: return True, 0.0, float(window_sec)
 
         import cv2
         import torch
@@ -994,6 +1000,26 @@ class VLMEngine:
             with torch.no_grad():
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
+                    
+                    # --- ACTIVE MASKING: TEXT/LOGO STRIPPING ---
+                    text_penalties = []
+                    if CV_AVAILABLE:
+                        for frame_img in batch:
+                            try:
+                                cv_img = cv2.cvtColor(np.array(frame_img), cv2.COLOR_RGB2BGR)
+                                gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+                                grad_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+                                abs_grad_x = cv2.convertScaleAbs(grad_x)
+                                _, text_mask = cv2.threshold(abs_grad_x, 50, 255, cv2.THRESH_BINARY)
+                                # If more than 4% of pixels are strong vertical edges, it's highly likely a text slate/logo
+                                density = cv2.countNonZero(text_mask) / (gray.shape[0] * gray.shape[1])
+                                text_penalties.append(density)
+                            except:
+                                text_penalties.append(0.0)
+                    else:
+                        text_penalties = [0.0] * len(batch)
+                    # -------------------------------------------
+
                     try:
                         i_inputs = cls._processor(images=batch, return_tensors="pt").to(cls._device)
                         raw_i_out = cls._model.get_image_features(**i_inputs)
@@ -1003,8 +1029,14 @@ class VLMEngine:
 
                         if i_embeds.shape[1] == text_embeds.shape[1]:
                             target_emb = text_embeds.expand(i_embeds.shape[0], -1)
-                            batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                            cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
+                            batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1).cpu().numpy()
+                            
+                            # Force VLM to heavily reject any frames containing massive title cards or logos
+                            for j in range(len(batch_sims)):
+                                if text_penalties[j] > 0.04:
+                                    batch_sims[j] = 0.0 
+                                    
+                            cos_sim_fine.extend(batch_sims.tolist())
                         else:
                             cos_sim_fine.extend([0.0] * len(batch))
                     except Exception as e:
@@ -1012,7 +1044,7 @@ class VLMEngine:
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
-            # --- Stage 3: Dynamic Scene Boundary Snapping & Synchronization ---
+            # --- DYNAMIC SCENE BOUNDARY SNAPPING ---
             best_fine_idx = max(range(len(cos_sim_fine)), key=cos_sim_fine.__getitem__)
             peak_score = cos_sim_fine[best_fine_idx]
             peak_t = fine_times[best_fine_idx]
@@ -1023,7 +1055,6 @@ class VLMEngine:
             start_t = -1.0
             end_t = -1.0
 
-            # Synchronize to physical video cuts (Non-mathematical, visually accurate)
             if CV_AVAILABLE:
                 try:
                     from scenedetect import open_video, SceneManager
@@ -1044,7 +1075,8 @@ class VLMEngine:
                 except Exception as e:
                     logger.warning(f"VLM Scene Synchronization failed: {e}")
             
-            # Semantic decay boundary (Fallback if CV unavailable or 1 continuous shot)
+            # Semantic decay boundary (If 1 continuous shot or CV unavailable)
+            # Because we zeroed out text/logo slates above, this decay will perfectly STOP as soon as it hits a logo!
             if start_t == -1.0 or end_t == -1.0:
                 left_idx = best_fine_idx
                 while left_idx > 0 and cos_sim_fine[left_idx - 1] >= threshold * 0.85:
@@ -1055,12 +1087,11 @@ class VLMEngine:
                 start_t = fine_times[left_idx]
                 end_t = fine_times[right_idx]
 
-            # Final validation
             start_t = max(0.0, start_t)
             if end_t <= start_t:
                 return False, 0.0, 0.0
                 
-            # If the clip is ridiculously small (less than 1s), expand it minimally to avoid FFmpeg errors
+            # Guarantee minimum FFmpeg extraction chunk
             if end_t - start_t < 1.0:
                 end_t = min(duration_sec, start_t + 2.0)
                 if end_t - start_t < 1.0:
@@ -1139,7 +1170,8 @@ class HierarchicalQueryEngine:
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
         stage_1, stage_2, stage_3 = [], [], []
-        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
+
+        is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -1149,31 +1181,37 @@ class HierarchicalQueryEngine:
             for a in actions: stage_2.append(f"{subj} {a}")
             stage_3.append(subj)
         else:
-            # Stock APIs (Pexels, Pixabay, Coverr) rely on pure nouns and basic descriptors
             if search_tags:
-                stage_1.extend(search_tags[:3])
-                
-            stage_2.append(subj)
-            if env:
-                stage_2.append(f"{subj} {env}")
-                stage_2.append(env)
+                stage_1.append(search_tags[0])
+                if len(search_tags) > 1:
+                    stage_1.append(search_tags[1])
+
+            if actions:
+                for a in actions:
+                    if env: stage_1.append(f"{subj} {a} {env}")
+                    if secs: stage_1.append(f"{subj} {a} {secs[0]}")
+                    stage_2.append(f"{subj} {a}")
+            if secs and env: stage_1.append(f"{subj} {secs[0]} {env}")
+            if env: stage_2.append(f"{subj} {env}")
             if secs:
-                stage_2.append(f"{subj} {secs[0]}")
-                stage_2.append(secs[0])
-                
-            global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
-            if global_subj_clean:
-                stage_3.append(global_subj_clean)
+                for s in secs: stage_2.append(f"{subj} {s}")
+
+            if search_tags:
+                for t in search_tags: stage_2.append(t)
+
             stage_3.append(subj)
+            if env: stage_3.append(env)
+            global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
+            if global_subj_clean: stage_3.append(global_subj_clean)
 
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
-            max_words = 4 if is_inst else 2 # Critically clamp stock queries to 2 words
             for q in q_list:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                final_q = " ".join(list(dict.fromkeys(words))[:max_words])
+                # Clamp to 4 visual words for maximum recall on Pexels/Pixabay
+                final_q = " ".join(list(dict.fromkeys(words))[:4])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
@@ -1200,7 +1238,11 @@ class APIFetchers:
                 if coll_res.status_code != 200: continue
                 links = coll_res.json()
                 
-                mp4s = [l.replace("http://", "https://") for l in links if l.endswith("~mobile.mp4") or l.endswith("~orig.mp4")]
+                # --- HIGH QUALITY PRIORITIZATION ---
+                mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
+                # Sort to ensure ~orig.mp4 or ~large.mp4 is captured over low quality ~mobile.mp4
+                mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else 2))
+                
                 if mp4s:
                     candidates.append({
                         "url": mp4s[0], 
@@ -1223,6 +1265,7 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
+                    # Pexels natively sorts by max resolution width * height, guaranteeing high quality
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
@@ -1265,32 +1308,6 @@ class APIFetchers:
             logger.warning(f"Pixabay API Fetch Error: {e}")
         return candidates
 
-    @staticmethod
-    def fetch_coverr(query: str) -> List[Dict]:
-        key = os.getenv("COVERR_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
-            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    mp4_url = v.get("urls", {}).get("mp4")
-                    if mp4_url:
-                        candidates.append({
-                            "url": mp4_url,
-                            "title": v.get("title", ""),
-                            "tags": "", 
-                            "description": v.get("description", ""),
-                            "width": 1920, 
-                            "height": 1080,
-                            "duration": v.get("duration", 15),
-                            "views": v.get("views", 0)
-                        })
-        except Exception as e: 
-            logger.warning(f"Coverr API Fetch Error: {e}")
-        return candidates
-
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
     def _download_lazy(url: str) -> Optional[str]:
@@ -1309,6 +1326,80 @@ class VLMVideoRetrievalOrchestrator:
             return None
 
     @staticmethod
+    def calculate_dynamic_smart_crop(video_path: str, start_t: float, end_t: float, target_w: int = 1080, target_h: int = 1920) -> str:
+        """
+        DYNAMIC AUTO-FRAMING: Scans video to find the center of mass of edge/text objects,
+        tracking the optimal horizontal slice to prevent cutting off text/logos on sides.
+        """
+        try:
+            import cv2
+            import numpy as np
+            cap = cv2.VideoCapture(video_path)
+            if not cap.isOpened():
+                return f"scale=-1:{target_h},crop={target_w}:{target_h}"
+                
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            if fps <= 0: fps = 30.0
+            
+            # Fast seek to the start of the evaluated clip
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(start_t * fps))
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            
+            if width == 0 or height == 0:
+                cap.release()
+                return f"scale=-1:{target_h},crop={target_w}:{target_h}"
+                
+            x_centers = []
+            frame_skip = max(1, int(fps // 3))
+            current_frame = int(start_t * fps)
+            end_frame = int(end_t * fps)
+            
+            while current_frame <= end_frame:
+                ret, frame = cap.read()
+                if not ret: break
+                
+                if current_frame % frame_skip == 0:
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    edges = cv2.Canny(gray, 50, 150)
+                    grad_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+                    abs_grad_x = cv2.convertScaleAbs(grad_x)
+                    _, text_mask = cv2.threshold(abs_grad_x, 50, 255, cv2.THRESH_BINARY)
+                    combined = cv2.bitwise_or(edges, text_mask)
+                    
+                    M = cv2.moments(combined)
+                    if M["m00"] != 0:
+                        cX = int(M["m10"] / M["m00"])
+                    else:
+                        cX = width // 2
+                    x_centers.append(cX)
+                    
+                current_frame += 1
+                
+            cap.release()
+            
+            if not x_centers:
+                return f"scale=-1:{target_h},crop={target_w}:{target_h}"
+                
+            optimal_center_x = int(np.median(x_centers))
+            
+            # Since FFmpeg scales height up to 1920 first, we must scale our calculated crop_x proportionally
+            scale_ratio = target_h / height
+            scaled_width = int(width * scale_ratio)
+            scaled_center_x = int(optimal_center_x * scale_ratio)
+            
+            half_crop = target_w // 2
+            crop_x = scaled_center_x - half_crop
+            crop_x = max(0, min(scaled_width - target_w, crop_x))
+            
+            # Safely return the pre-scaled dynamic offset filter
+            return f"scale=-1:{target_h},crop={target_w}:{target_h}:{crop_x}:0"
+            
+        except Exception as e:
+            logger.error(f"Dynamic crop error: {e}")
+            return f"scale=-1:{target_h},crop={target_w}:{target_h}"
+
+    @staticmethod
     def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
         if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
             logger.error("FFmpeg Input Corrupted or Empty.")
@@ -1320,13 +1411,20 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # Performance Fix: -ss placed before -i for rapid seek, swapped -to for precise -t duration
+        # Determine optimal safe framing
+        crop_filter = VLMVideoRetrievalOrchestrator.calculate_dynamic_smart_crop(video_path, start_t, end_t)
+        
+        # --- MAXIMUM SPEED & HIGH QUALITY RENDERING ---
+        # Upgraded `-preset fast` -> `-preset ultrafast` for instant processing without visual degradation
+        # Upgraded `-crf 23` -> `-crf 18` for virtually lossless re-encoding quality
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output_path
+            "-vf", crop_filter,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_path
         ]
+        
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
@@ -1350,9 +1448,8 @@ class VLMVideoRetrievalOrchestrator:
                 
                 candidates = []
                 if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
                 elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
-                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query)
                 
                 if not candidates: continue
                 
@@ -1374,7 +1471,7 @@ class VLMVideoRetrievalOrchestrator:
                         if final_path: return query, final_path
                         else: logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
                     else:
-                        logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence.")
+                        logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence or text slate density.")
                     
                     try: os.remove(temp_vid) 
                     except OSError: pass
