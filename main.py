@@ -1,6 +1,6 @@
 # ===========================
 # PRO CONTENT CREATOR ENGINE
-# ELITE ENTERPRISE V77.0 (INDESTRUCTIBLE XFADE BUILD)
+# ELITE ENTERPRISE V86.9 (INTEGRATED VLM & XFADE BUILD)
 # AUDIT-HARDENED BUILD
 # ===========================
 
@@ -37,6 +37,7 @@ import traceback
 import subprocess
 import concurrent.futures
 import urllib.parse
+import tempfile
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -83,14 +84,10 @@ logger.propagate = False
 def format_error_log(e, module_name, function_name, scene=None, article=None, provider=None, query=None):
     logger.error("--------------------------------------------------")
     logger.error(f"[ERROR] Exception in {module_name}.{function_name}")
-    if scene is not None:
-        logger.error(f"Scene       : {scene}")
-    if article is not None:
-        logger.error(f"Article     : {article}")
-    if provider is not None:
-        logger.error(f"Provider    : {provider}")
-    if query is not None:
-        logger.error(f"Search Query: {query}")
+    if scene is not None: logger.error(f"Scene       : {scene}")
+    if article is not None: logger.error(f"Article     : {article}")
+    if provider is not None: logger.error(f"Provider    : {provider}")
+    if query is not None: logger.error(f"Search Query: {query}")
     logger.error(f"Type        : {type(e).__name__}")
     logger.error(f"Message     : {str(e)}")
     logger.error("Stack Trace :")
@@ -178,16 +175,39 @@ session.mount("https://", adapter)
 session.mount("http://", adapter)
 
 # =========================================================
-# MEMORY & PROCESS UTILS
+# MEMORY, PROCESS & DISK SPACE UTILS
 # =========================================================
+
+def purge_temp_videos():
+    """Wipes all orphaned VLM and CV files from temp directory to prevent ENOSPC crashes."""
+    temp_dir = tempfile.gettempdir()
+    patterns = [
+        os.path.join(temp_dir, "vlm_raw_*.mp4"), 
+        os.path.join(temp_dir, "vlm_clip_*.mp4"),
+        os.path.join(temp_dir, "cv_raw_*.mp4"),
+        os.path.join(temp_dir, "media_*.mp4"),
+        os.path.join(temp_dir, "processed_*.mp4"),
+        os.path.join(temp_dir, "timeline_master.mp4"),
+        os.path.join(temp_dir, "final.mp4")
+    ]
+    
+    deleted_count = 0
+    freed_bytes = 0
+    for pattern in patterns:
+        for file_path in glob.glob(pattern):
+            try:
+                size = os.path.getsize(file_path)
+                os.remove(file_path)
+                deleted_count += 1
+                freed_bytes += size
+            except OSError:
+                pass
+    if deleted_count > 0:
+        logger.info(f"[CLEANUP] 🧹 Purged {deleted_count} orphaned temp videos, freed {freed_bytes / (1024*1024):.2f}MB.")
 
 def get_memory_mb():
     process = psutil.Process(os.getpid())
     return round(process.memory_info().rss / 1024 / 1024, 2)
-
-def log_memory_delta(stage_name, before_mb):
-    after_mb = get_memory_mb()
-    logger.debug(f"[DEBUG] [MEMORY] {stage_name} | Delta={round(after_mb - before_mb, 2)}MB")
 
 def register_temp_file(path):
     if not path: return path
@@ -445,16 +465,13 @@ class NasaProvider(BaseProvider):
         return results
 
 class NoaaProvider(BaseProvider):
-    def search(self, query: str) -> List[AssetItem]:
-        return []
+    def search(self, query: str) -> List[AssetItem]: return []
 
 class UsgsProvider(BaseProvider):
-    def search(self, query: str) -> List[AssetItem]:
-        return []
+    def search(self, query: str) -> List[AssetItem]: return []
 
 class EsaProvider(BaseProvider):
-    def search(self, query: str) -> List[AssetItem]:
-        return []
+    def search(self, query: str) -> List[AssetItem]: return []
 
 class InternetArchiveProvider(BaseProvider):
     def search(self, query: str) -> List[AssetItem]:
@@ -588,12 +605,22 @@ def run_provider_diagnostics():
 # =========================================================
 
 def download_media_worker(index, scene):
+    # INTEGRATION FIX: Use the VLM validated clip from ai_agents.py if it exists
+    local_path = scene.get("local_filepath")
+    if local_path and os.path.exists(local_path):
+        logger.info(f"[DOWNLOAD] Scene {index+1} | Inheriting VLM-Extracted Clip: {os.path.basename(local_path)}")
+        register_temp_file(local_path)
+        if validate_media_integrity(local_path):
+            return ("vid", local_path)
+        else:
+            logger.warning(f"[WARNING] Scene {index+1} | Inherited VLM clip failed integrity check. Falling back.")
+
+    # LEGACY FALLBACK
     scene_text = clean_text(scene.get("text", ""))
     search_query = clean_text(scene.get("search_query", "science"))
-    
     mp4_path = register_temp_file(f"media_{index}.mp4")
 
-    logger.info(f"[SEARCH] Scene {index+1} | Started search for '{search_query}'")
+    logger.info(f"[SEARCH] Scene {index+1} | Started fallback search for '{search_query}'")
     
     try:
         video_url = ASSET_MANAGER.get_best_video(scene_text, search_query)
@@ -835,6 +862,9 @@ def append_posted_link(link):
 # =========================================================
 
 def job():
+    # 0. PRE-FLIGHT DISK CLEANUP
+    purge_temp_videos()
+    
     boot_memory = get_memory_mb()
     logger.info("==================================================")
     logger.info("🚀 CONTENT ENGINE STARTED")
