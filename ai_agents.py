@@ -5,7 +5,7 @@
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Crash-proof VLM extraction, rigorous FFmpeg bounds, optimized stock queries.
+# CV Update: Provider-Specific Search Optimization, Crash-proof VLM extraction.
 # ==============================================================================
 
 import os
@@ -519,17 +519,32 @@ class SearchQueryGenerationEngine:
         provider_matrix: ProviderCapabilityMatrix,
         ppe_plan: ProviderPlan
     ) -> str:
-        primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity)
+        primary_entity = ValidationEngine.sanitize_abstract_words(vag.primary_entity) or ValidationEngine.sanitize_abstract_words(global_subject)
         env = ValidationEngine.sanitize_abstract_words(vag.environment)
         actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
+        search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
+        
+        is_inst = SearchQueryGenerationEngine._is_institutional(provider_matrix.provider_name)
         
         candidates = []
-        if actions:
-            candidates.append(f"{primary_entity} {actions[0]} {env}")
-        candidates.append(f"{primary_entity} {env}")
-        candidates.append(f"{global_subject} background")
+        if is_inst:
+            if actions:
+                candidates.append(f"{primary_entity} {actions[0]} {env}")
+            candidates.append(f"{primary_entity} {env}")
+            candidates.append(f"{global_subject} background")
+        else:
+            # Stock APIs favor visual descriptors
+            if search_tags:
+                candidates.append(search_tags[0])
+            if actions:
+                candidates.append(f"{primary_entity} {actions[0]} {env}")
+            candidates.append(f"{primary_entity} {env}")
+            candidates.append(f"{global_subject} background")
         
-        best = SearchQueryGenerationEngine._clamp_length(candidates[0])
+        # Clamp length to avoid over-constraining stock APIs
+        words = candidates[0].split()
+        best = " ".join(list(dict.fromkeys(words))[:4])
+        
         best_query = SearchQueryGenerationEngine._format_dialect(best, provider_matrix.syntax_dialect)
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         
@@ -1111,6 +1126,7 @@ class HierarchicalQueryEngine:
         env = ValidationEngine.sanitize_abstract_words(vag.environment)
         secs = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
         sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
+        search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
         stage_1, stage_2, stage_3 = [], [], []
 
@@ -1124,6 +1140,11 @@ class HierarchicalQueryEngine:
             for a in actions: stage_2.append(f"{subj} {a}")
             stage_3.append(subj)
         else:
+            if search_tags:
+                stage_1.append(search_tags[0])
+                if len(search_tags) > 1:
+                    stage_1.append(search_tags[1])
+
             if actions:
                 for a in actions:
                     if env: stage_1.append(f"{subj} {a} {env}")
@@ -1134,9 +1155,13 @@ class HierarchicalQueryEngine:
             if secs:
                 for s in secs: stage_2.append(f"{subj} {s}")
 
+            if search_tags:
+                for t in search_tags: stage_2.append(t)
+
             stage_3.append(subj)
             if env: stage_3.append(env)
-            for t in vag.search_tags: stage_3.append(ValidationEngine.sanitize_abstract_words(t))
+            global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
+            if global_subj_clean: stage_3.append(global_subj_clean)
 
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
@@ -1144,7 +1169,7 @@ class HierarchicalQueryEngine:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                # Clamp to 4 visual words for better stock hits
+                # Clamp to 4 visual words for maximum recall on Pexels/Pixabay
                 final_q = " ".join(list(dict.fromkeys(words))[:4])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
