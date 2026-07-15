@@ -10,33 +10,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. AGGRESSIVE DISK CLEANUP (Must be the absolute FIRST step)
-      # This deletes ~30GB of unused default GitHub runner software to prevent Errno 28
-      - name: Free up disk space for Video Processing
-        run: |
-          echo "Available storage before cleanup:"
-          df -h
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo rm -rf /usr/local/share/boost
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          sudo apt-get clean
-          docker system prune -a -f
-          echo "Available storage after cleanup:"
-          df -h
+      # 1. ULTIMATE DISK CLEANUP (Must be FIRST)
+      # This cleanly frees up ~30GB+ of space by removing heavy GitHub default packages
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
 
       # 2. CHECKOUT CODE
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # 3. SETUP PYTHON & CACHE PIP
+      # 3. SETUP PYTHON 
+      # Removed 'cache: pip' here because caching PyTorch wheels uses 5GB+ of redundant disk space.
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       # 4. INSTALL SYSTEM DEPENDENCIES
       - name: Install System Dependencies
@@ -45,10 +41,11 @@ jobs:
           sudo apt-get install -y ffmpeg
 
       # 5. INSTALL PYTHON DEPENDENCIES
+      # --no-cache-dir is CRITICAL here. It prevents pip from duplicating the 2.5GB PyTorch wheel on disk, which was causing your Errno 28 crash.
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install --no-cache-dir -r requirements.txt
 
       # 6. CACHE AI MODELS
       # Caches HuggingFace downloads so subsequent runs are faster and use less bandwidth
