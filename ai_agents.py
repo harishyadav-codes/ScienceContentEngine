@@ -1359,7 +1359,7 @@ class VLMVideoRetrievalOrchestrator:
                     with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
                         futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
                         # 60 Second Strict Deadline
-                        for future in concurrent.futures.as_completed(futures, timeout=60):
+                        for future in concurrent.futures.as_completed(futures, timeout=100):
                             i, chunk_data = future.result()
                             with open(temp_path, "r+b") as f:
                                 f.seek(i * chunk_size)
@@ -1369,7 +1369,7 @@ class VLMVideoRetrievalOrchestrator:
                         r.raise_for_status()
                         with open(temp_path, 'wb') as f:
                             for chunk in r.iter_content(chunk_size=131072):
-                                if time.time() - start_t > 60:
+                                if time.time() - start_t > 100:
                                     raise TimeoutError("Stream download timed out")
                                 if chunk: f.write(chunk)
                                 
@@ -1377,7 +1377,7 @@ class VLMVideoRetrievalOrchestrator:
                     return temp_path
                     
             except Exception as e:
-                logger.warning(f"Accelerated download failed for tier: {str(e)[:60]}")
+                logger.warning(f"Accelerated download failed for tier: {str(e)[:100]}")
                 if os.path.exists(temp_path):
                     try: os.remove(temp_path)
                     except: pass
