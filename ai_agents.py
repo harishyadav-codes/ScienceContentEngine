@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.8 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.9 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Dynamic Saliency Cropping, Text/Logo Stripping, High-Quality Priority
+# CV Update: Dynamic Saliency Auto-Framing, Hard-Boundary Logo Stripping, Continuation Fallbacks.
 # ==============================================================================
 
 import os
@@ -38,7 +38,7 @@ from google.genai import types
 try:
     import cv2
     import numpy as np
-    from scenedetect import open_video, SceneManager, split_video_ffmpeg
+    from scenedetect import open_video, SceneManager
     from scenedetect.detectors import ContentDetector
     CV_AVAILABLE = True
 except ImportError:
@@ -483,12 +483,6 @@ class SearchQueryGenerationEngine:
     @staticmethod
     def _is_institutional(domain: str) -> bool:
         return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
-
-    @staticmethod
-    def _clamp_length(query: str) -> str:
-        words = [w for w in query.split() if w.strip()]
-        unique_words = list(dict.fromkeys(words))
-        return " ".join(unique_words[:5])
 
     @staticmethod
     def _format_dialect(query: str, dialect: str) -> str:
@@ -997,6 +991,8 @@ class VLMEngine:
             if not fine_frames: return False, 0.0, 0.0
 
             cos_sim_fine = []
+            text_penalties_full = []
+            
             with torch.no_grad():
                 for i in range(0, len(fine_frames), bsz):
                     batch = fine_frames[i:i+bsz]
@@ -1011,13 +1007,14 @@ class VLMEngine:
                                 grad_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
                                 abs_grad_x = cv2.convertScaleAbs(grad_x)
                                 _, text_mask = cv2.threshold(abs_grad_x, 50, 255, cv2.THRESH_BINARY)
-                                # If more than 4% of pixels are strong vertical edges, it's highly likely a text slate/logo
                                 density = cv2.countNonZero(text_mask) / (gray.shape[0] * gray.shape[1])
                                 text_penalties.append(density)
                             except:
                                 text_penalties.append(0.0)
                     else:
                         text_penalties = [0.0] * len(batch)
+                        
+                    text_penalties_full.extend(text_penalties)
                     # -------------------------------------------
 
                     try:
@@ -1031,7 +1028,7 @@ class VLMEngine:
                             target_emb = text_embeds.expand(i_embeds.shape[0], -1)
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1).cpu().numpy()
                             
-                            # Force VLM to heavily reject any frames containing massive title cards or logos
+                            # Force VLM to reject any frames containing massive title cards or logos
                             for j in range(len(batch_sims)):
                                 if text_penalties[j] > 0.04:
                                     batch_sims[j] = 0.0 
@@ -1044,7 +1041,7 @@ class VLMEngine:
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
-            # --- DYNAMIC SCENE BOUNDARY SNAPPING ---
+            # --- HARD-BOUNDARY TEXT & LOGO STRIPPING ---
             best_fine_idx = max(range(len(cos_sim_fine)), key=cos_sim_fine.__getitem__)
             peak_score = cos_sim_fine[best_fine_idx]
             peak_t = fine_times[best_fine_idx]
@@ -1052,9 +1049,22 @@ class VLMEngine:
             if peak_score < threshold:
                 return False, 0.0, 0.0
 
+            # Isolate the segment entirely free of text/logo slates
+            safe_left_idx = best_fine_idx
+            while safe_left_idx > 0 and text_penalties_full[safe_left_idx - 1] <= 0.04:
+                safe_left_idx -= 1
+                
+            safe_right_idx = best_fine_idx
+            while safe_right_idx < len(text_penalties_full) - 1 and text_penalties_full[safe_right_idx + 1] <= 0.04:
+                safe_right_idx += 1
+                
+            safe_start_t = fine_times[safe_left_idx]
+            safe_end_t = fine_times[safe_right_idx]
+
             start_t = -1.0
             end_t = -1.0
 
+            # --- DYNAMIC SCENE BOUNDARY SNAPPING ---
             if CV_AVAILABLE:
                 try:
                     from scenedetect import open_video, SceneManager
@@ -1076,7 +1086,6 @@ class VLMEngine:
                     logger.warning(f"VLM Scene Synchronization failed: {e}")
             
             # Semantic decay boundary (If 1 continuous shot or CV unavailable)
-            # Because we zeroed out text/logo slates above, this decay will perfectly STOP as soon as it hits a logo!
             if start_t == -1.0 or end_t == -1.0:
                 left_idx = best_fine_idx
                 while left_idx > 0 and cos_sim_fine[left_idx - 1] >= threshold * 0.85:
@@ -1087,7 +1096,10 @@ class VLMEngine:
                 start_t = fine_times[left_idx]
                 end_t = fine_times[right_idx]
 
-            start_t = max(0.0, start_t)
+            # CLAMP TO HARD SAFE BOUNDARIES (Absolute Text Removal)
+            start_t = max(0.0, max(start_t, safe_start_t))
+            end_t = min(duration_sec, min(end_t, safe_end_t))
+            
             if end_t <= start_t:
                 return False, 0.0, 0.0
                 
@@ -1210,7 +1222,6 @@ class HierarchicalQueryEngine:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                # Clamp to 4 visual words for maximum recall on Pexels/Pixabay
                 final_q = " ".join(list(dict.fromkeys(words))[:4])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
@@ -1238,9 +1249,8 @@ class APIFetchers:
                 if coll_res.status_code != 200: continue
                 links = coll_res.json()
                 
-                # --- HIGH QUALITY PRIORITIZATION ---
+                # High-Quality NASA Retrieval
                 mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
-                # Sort to ensure ~orig.mp4 or ~large.mp4 is captured over low quality ~mobile.mp4
                 mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else 2))
                 
                 if mp4s:
@@ -1265,7 +1275,7 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
-                    # Pexels natively sorts by max resolution width * height, guaranteeing high quality
+                    # Sort by max resolution (width * height) to guarantee high quality
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
@@ -1346,7 +1356,7 @@ class VLMVideoRetrievalOrchestrator:
             width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             
-            if width == 0 or height == 0:
+            if width <= target_w or height == 0:
                 cap.release()
                 return f"scale=-1:{target_h},crop={target_w}:{target_h}"
                 
@@ -1383,7 +1393,7 @@ class VLMVideoRetrievalOrchestrator:
                 
             optimal_center_x = int(np.median(x_centers))
             
-            # Since FFmpeg scales height up to 1920 first, we must scale our calculated crop_x proportionally
+            # Since FFmpeg scales height up to target_h first, we scale our crop_x proportionally
             scale_ratio = target_h / height
             scaled_width = int(width * scale_ratio)
             scaled_center_x = int(optimal_center_x * scale_ratio)
@@ -1411,12 +1421,9 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # Determine optimal safe framing
         crop_filter = VLMVideoRetrievalOrchestrator.calculate_dynamic_smart_crop(video_path, start_t, end_t)
         
-        # --- MAXIMUM SPEED & HIGH QUALITY RENDERING ---
-        # Upgraded `-preset fast` -> `-preset ultrafast` for instant processing without visual degradation
-        # Upgraded `-crf 23` -> `-crf 18` for virtually lossless re-encoding quality
+        # MAXIMUM SPEED & HIGH QUALITY RENDERING (-preset ultrafast, -crf 18)
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
@@ -1428,8 +1435,7 @@ class VLMVideoRetrievalOrchestrator:
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                try: os.remove(video_path) 
-                except OSError: pass
+                # Deliberately NOT removing video_path here so we can reuse it for continuations
                 return output_path
             return None
         except subprocess.CalledProcessError as e:
@@ -1437,7 +1443,7 @@ class VLMVideoRetrievalOrchestrator:
             return None
 
     @staticmethod
-    def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, primary_provider: str) -> Tuple[str, str]:
+    def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, primary_provider: str) -> Tuple[str, str, str, float]:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
@@ -1468,15 +1474,18 @@ class VLMVideoRetrievalOrchestrator:
                     if passed:
                         logger.info(f"[{primary_provider}] Match! Score Threshold Passed. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                         final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
-                        if final_path: return query, final_path
-                        else: logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
+                        if final_path: 
+                            return query, final_path, temp_vid, end_t
+                        else: 
+                            logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
                     else:
                         logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence or text slate density.")
                     
+                    # Remove the temp video if we are rejecting it
                     try: os.remove(temp_vid) 
                     except OSError: pass
                     
-        return "", ""
+        return "", "", "", 0.0
 
 # ==============================================================================
 # MODULE 7: EGRESS ADAPTER (Interface Layer)
@@ -1502,6 +1511,10 @@ class LegacyCompatibilityAdapter:
         legacy_scenes = []
         ppe = ProviderPlanningEngine()
         
+        raw_videos_to_cleanup = set()
+        previous_raw_video = ""
+        previous_end_t = 0.0
+        
         for i, s2_node in enumerate(scenes):
             vag = retrieval_data[i] if i < len(retrieval_data) else None
             final_query = ""
@@ -1521,12 +1534,39 @@ class LegacyCompatibilityAdapter:
                 for primary_provider in providers_to_try:
                     pcm = ppe.get_provider_capability(primary_provider)
                     if pcm and primary_provider in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]:
-                        q, path = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
+                        q, path, raw_vid, end_t = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, primary_provider)
                         if path:
                             final_query = q
                             local_filepath = path
+                            previous_raw_video = raw_vid
+                            previous_end_t = end_t
+                            if raw_vid: raw_videos_to_cleanup.add(raw_vid)
                             break
                             
+                # Fallback: Scene Continuation from previous high-quality raw video
+                if not local_filepath and previous_raw_video and os.path.exists(previous_raw_video):
+                    logger.info(f"[FALLBACK] VLM failed for Scene {i+1}. Attempting to extract continuation from previous scene.")
+                    try:
+                        import cv2
+                        cap = cv2.VideoCapture(previous_raw_video)
+                        fps = cap.get(cv2.CAP_PROP_FPS)
+                        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                        cap.release()
+                        dur_sec = frame_count / fps if fps > 0 else 0
+                        
+                        needed_duration = 3.5
+                        if dur_sec - previous_end_t >= needed_duration:
+                            c_start = previous_end_t
+                            c_end = min(dur_sec, previous_end_t + 5.0)
+                            c_path = VLMVideoRetrievalOrchestrator._extract_segment(previous_raw_video, c_start, c_end)
+                            if c_path:
+                                final_query = f"{global_subject} (continuation clip)"
+                                local_filepath = c_path
+                                previous_end_t = c_end
+                                logger.info(f"[SUCCESS] Scene {i+1} fulfilled using continuation ({c_start:.1f}s - {c_end:.1f}s).")
+                    except Exception as e:
+                        logger.warning(f"Continuation fallback failed: {e}")
+
                 if not final_query:
                     fallback_provider = providers_to_try[0]
                     pcm = ppe.get_provider_capability(fallback_provider)
@@ -1546,6 +1586,11 @@ class LegacyCompatibilityAdapter:
                 scene_dict["local_filepath"] = local_filepath
                 
             legacy_scenes.append(scene_dict)
+
+        # Cleanup all raw source videos used during this compilation
+        for rv in raw_videos_to_cleanup:
+            try: os.remove(rv) 
+            except OSError: pass
 
         return {
             "caption": metadata.caption,
