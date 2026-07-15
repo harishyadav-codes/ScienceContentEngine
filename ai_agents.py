@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.6 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.7 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Provider-Specific Search Optimization, Crash-proof VLM extraction.
+# CV Update: Dynamic Scene Boundary Snapping & Synchronization (Replacing fixed window)
 # ==============================================================================
 
 import os
@@ -897,9 +897,9 @@ class VLMEngine:
             return 0.0
 
     @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
+    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22) -> Tuple[bool, float, float]:
         if not cls._loaded: cls.load()
-        if not cls._loaded: return True, 0.0, float(window_sec)
+        if not cls._loaded: return True, 0.0, 4.0
 
         import cv2
         import torch
@@ -1012,34 +1012,63 @@ class VLMEngine:
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
-            max_avg = -1.0
-            best_start_idx = 0
-            frames_in_window = max(1, int(window_sec / fine_interval))
-            
-            for i in range(len(cos_sim_fine)):
-                end_idx = min(i + frames_in_window, len(cos_sim_fine))
-                window_sims = cos_sim_fine[i:end_idx]
-                if not window_sims: continue
-                avg = sum(window_sims) / len(window_sims)
-                if avg > max_avg:
-                    max_avg = avg
-                    best_start_idx = i
-            
-            if max_avg < threshold:
-                return False, 0.0, 0.0
-                
-            start_t = fine_times[best_start_idx]
-            end_t = min(duration_sec, start_t + window_sec)
-            
-            start_t = max(0.0, start_t)
-            if end_t - start_t < 1.0:
-                end_t = min(duration_sec, start_t + window_sec)
-                if end_t - start_t < 1.0:
-                    start_t = max(0.0, end_t - window_sec)
+            # --- Stage 3: Dynamic Scene Boundary Snapping & Synchronization ---
+            best_fine_idx = max(range(len(cos_sim_fine)), key=cos_sim_fine.__getitem__)
+            peak_score = cos_sim_fine[best_fine_idx]
+            peak_t = fine_times[best_fine_idx]
 
+            if peak_score < threshold:
+                return False, 0.0, 0.0
+
+            start_t = -1.0
+            end_t = -1.0
+
+            # Synchronize to physical video cuts (Non-mathematical, visually accurate)
+            if CV_AVAILABLE:
+                try:
+                    from scenedetect import open_video, SceneManager
+                    from scenedetect.detectors import ContentDetector
+                    video = open_video(video_path)
+                    scene_manager = SceneManager()
+                    scene_manager.add_detector(ContentDetector(threshold=27.0))
+                    scene_manager.detect_scenes(video)
+                    scene_list = scene_manager.get_scene_list()
+                    
+                    for scene in scene_list:
+                        s_start = scene[0].get_seconds()
+                        s_end = scene[1].get_seconds()
+                        if s_start <= peak_t <= s_end:
+                            start_t = s_start
+                            end_t = s_end
+                            break
+                except Exception as e:
+                    logger.warning(f"VLM Scene Synchronization failed: {e}")
+            
+            # Semantic decay boundary (Fallback if CV unavailable or 1 continuous shot)
+            if start_t == -1.0 or end_t == -1.0:
+                left_idx = best_fine_idx
+                while left_idx > 0 and cos_sim_fine[left_idx - 1] >= threshold * 0.85:
+                    left_idx -= 1
+                right_idx = best_fine_idx
+                while right_idx < len(cos_sim_fine) - 1 and cos_sim_fine[right_idx + 1] >= threshold * 0.85:
+                    right_idx += 1
+                start_t = fine_times[left_idx]
+                end_t = fine_times[right_idx]
+
+            # Final validation
+            start_t = max(0.0, start_t)
             if end_t <= start_t:
                 return False, 0.0, 0.0
-            
+                
+            # If the clip is ridiculously small (less than 1s), expand it minimally to avoid FFmpeg errors
+            if end_t - start_t < 1.0:
+                end_t = min(duration_sec, start_t + 2.0)
+                if end_t - start_t < 1.0:
+                    start_t = max(0.0, end_t - 2.0)
+                    
+            if end_t <= start_t:
+                return False, 0.0, 0.0
+
             return True, start_t, end_t
             
         except Exception as e:
@@ -1340,18 +1369,6 @@ class VLMVideoRetrievalOrchestrator:
                     passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
-                        if start_t == 0.0 and not VLMEngine._loaded and CV_AVAILABLE:
-                            try:
-                                video = open_video(temp_vid)
-                                scene_manager = SceneManager()
-                                scene_manager.add_detector(ContentDetector(threshold=27.0))
-                                scene_manager.detect_scenes(video)
-                                scenes = scene_manager.get_scene_list()
-                                if scenes:
-                                    best_scene = max(scenes, key=lambda s: (s[1].get_seconds() - s[0].get_seconds()))
-                                    start_t, end_t = best_scene[0].get_seconds(), best_scene[1].get_seconds()
-                            except Exception: pass
-
                         logger.info(f"[{primary_provider}] Match! Score Threshold Passed. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                         final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
                         if final_path: return query, final_path
