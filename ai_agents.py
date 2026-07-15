@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.6 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.7 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Crash-proof VLM extraction, rigorous FFmpeg bounds, optimized stock queries.
+# CV Update: Extreme VLM Stability, Strict Shape/Memory Management, Fast Contextual Localization.
 # ==============================================================================
 
 import os
@@ -388,7 +388,7 @@ class ValidationEngine:
             "beautiful", "scary", "terrifying", "discovery", "amazing", "truth",
             "mysterious", "secret", "incredible", "fascinating", "shocking", 
             "concept", "theory", "illustration", "abstract", "3d", "animation",
-            "concept art", "cgi", "render"
+            "concept art", "cgi", "render", "rendering", "simulated", "art"
         }
         words = text.lower().split()
         return " ".join([w for w in words if w not in banned])
@@ -827,26 +827,22 @@ class VLMEngine:
         embeds = None
         if isinstance(raw_output, torch.Tensor):
             embeds = raw_output
-        elif hasattr(raw_output, "text_embeds") and raw_output.text_embeds is not None:
+        elif hasattr(raw_output, "text_embeds") and getattr(raw_output, "text_embeds") is not None:
             embeds = raw_output.text_embeds
-        elif hasattr(raw_output, "image_embeds") and raw_output.image_embeds is not None:
+        elif hasattr(raw_output, "image_embeds") and getattr(raw_output, "image_embeds") is not None:
             embeds = raw_output.image_embeds
-        elif hasattr(raw_output, "pooler_output") and raw_output.pooler_output is not None:
+        elif hasattr(raw_output, "pooler_output") and getattr(raw_output, "pooler_output") is not None:
             embeds = raw_output.pooler_output
-        elif hasattr(raw_output, "last_hidden_state") and raw_output.last_hidden_state is not None:
-            embeds = raw_output.last_hidden_state.mean(dim=1)
+        elif hasattr(raw_output, "last_hidden_state") and getattr(raw_output, "last_hidden_state") is not None:
+            embeds = raw_output.last_hidden_state[:, 0, :]  # CLS token fallback for CLIP
         elif isinstance(raw_output, dict):
             if "text_embeds" in raw_output: embeds = raw_output["text_embeds"]
             elif "image_embeds" in raw_output: embeds = raw_output["image_embeds"]
         elif isinstance(raw_output, (tuple, list)) and len(raw_output) > 0:
             for item in raw_output:
                 if isinstance(item, torch.Tensor):
-                    if item.dim() == 2:
-                        embeds = item
-                        break
-                    elif item.dim() == 3:
-                        embeds = item.mean(dim=1)
-                        break
+                    embeds = item
+                    break
                         
         if embeds is None or not isinstance(embeds, torch.Tensor):
             raise ValueError(f"Failed to extract tensor from CLIP output of type {type(raw_output)}")
@@ -854,7 +850,7 @@ class VLMEngine:
         if embeds.dim() == 1:
             embeds = embeds.unsqueeze(0)
         elif embeds.dim() == 3:
-            embeds = embeds.mean(dim=1)
+            embeds = embeds[:, 0, :] # Use CLS token, prevents incorrect mean pooling
         elif embeds.dim() > 3:
             embeds = embeds.view(embeds.size(0), -1)
 
@@ -865,6 +861,7 @@ class VLMEngine:
 
     @classmethod
     def compute_text_similarity(cls, query: str, text: str) -> float:
+        """Uses the unified Vision-Language embedding space for semantic metadata ranking."""
         if not cls._loaded: cls.load()
         if not cls._loaded: return 0.0
         
@@ -885,13 +882,14 @@ class VLMEngine:
                 d_emb = t_embeds[1].unsqueeze(0)
                 
                 sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
-                return float(sim.item())
+                return float(sim.view(-1)[0].item()) # Safe scalar conversion
         except Exception as e:
             logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
 
     @classmethod
     def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
+        """Hierarchical Coarse-to-Fine VLM Timestamp Localization using unified embedding space."""
         if not cls._loaded: cls.load()
         if not cls._loaded: return True, 0.0, float(window_sec)
 
@@ -955,13 +953,17 @@ class VLMEngine:
                         if i_embeds.shape[1] == text_embeds.shape[1]:
                             target_emb = text_embeds.expand(i_embeds.shape[0], -1)
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                            cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
+                            cos_sim_coarse.extend(batch_sims.cpu().numpy().flatten().tolist())
                         else:
                             logger.error(f"VLM Coarse Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
                             cos_sim_coarse.extend([0.0] * len(batch))
                     except Exception as e:
                         logger.error(f"VLM Coarse Batch Error: {e}")
                         cos_sim_coarse.extend([0.0] * len(batch))
+                    finally:
+                        del i_inputs, raw_i_out
+                        if 'i_embeds' in locals(): del i_embeds
+                        if 'batch_sims' in locals(): del batch_sims
 
             if not cos_sim_coarse: return False, 0.0, 0.0
             
@@ -1003,13 +1005,17 @@ class VLMEngine:
                         if i_embeds.shape[1] == text_embeds.shape[1]:
                             target_emb = text_embeds.expand(i_embeds.shape[0], -1)
                             batch_sims = F.cosine_similarity(i_embeds, target_emb, dim=-1)
-                            cos_sim_fine.extend(batch_sims.cpu().numpy().tolist())
+                            cos_sim_fine.extend(batch_sims.cpu().numpy().flatten().tolist())
                         else:
                             logger.error(f"VLM Fine Batch - Shape mismatch: {i_embeds.shape} vs {text_embeds.shape}")
                             cos_sim_fine.extend([0.0] * len(batch))
                     except Exception as e:
                         logger.error(f"VLM Fine Batch Error: {e}")
                         cos_sim_fine.extend([0.0] * len(batch))
+                    finally:
+                        del i_inputs, raw_i_out
+                        if 'i_embeds' in locals(): del i_embeds
+                        if 'batch_sims' in locals(): del batch_sims
             
             if not cos_sim_fine: return False, 0.0, 0.0
 
@@ -1030,15 +1036,15 @@ class VLMEngine:
             if max_avg < threshold:
                 return False, 0.0, 0.0
                 
-            start_t = fine_times[best_start_idx]
-            end_t = min(duration_sec, start_t + window_sec)
+            start_t = float(fine_times[best_start_idx])
+            end_t = min(float(duration_sec), start_t + float(window_sec))
             
             # Robust FFmpeg clamping check
             start_t = max(0.0, start_t)
             if end_t - start_t < 1.0:
-                end_t = min(duration_sec, start_t + window_sec)
+                end_t = min(float(duration_sec), start_t + float(window_sec))
                 if end_t - start_t < 1.0:
-                    start_t = max(0.0, end_t - window_sec)
+                    start_t = max(0.0, end_t - float(window_sec))
 
             if end_t <= start_t:
                 logger.error("VLM localization produced invalid timestamp range.")
@@ -1144,7 +1150,6 @@ class HierarchicalQueryEngine:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                # Clamp to 4 visual words for better stock hits
                 final_q = " ".join(list(dict.fromkeys(words))[:4])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
@@ -1265,9 +1270,11 @@ class VLMVideoRetrievalOrchestrator:
             return None
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
+        # FFmpeg best practice: Use -t duration rather than absolute -to when input follows -ss
+        duration = end_t - start_t
         cmd = [
-            "ffmpeg", "-y", "-i", video_path,
-            "-ss", f"{start_t:.3f}", "-to", f"{end_t:.3f}",
+            "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
+            "-t", f"{duration:.3f}",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output_path
         ]
