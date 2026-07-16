@@ -486,12 +486,11 @@ class ProviderPlanningEngine:
             ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
             ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
             ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
-            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75),
-            ProviderCapabilityMatrix("Archive", ["history", "general", "physics"], ["modern", "4k"], "BOOLEAN_LUCENE", 0.70)
+            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75)
+            # Removed 'Archive' to prevent silent failures and malformed LUCENE syntax log spam.
         ]
         self._matrix = matrix_list
         self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
-
     def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
         return self._provider_map.get(provider_name.lower())
 
@@ -576,6 +575,7 @@ class SearchQueryGenerationEngine:
                 candidates.append(f"{primary_entity} {actions[0]} {env}")
             candidates.append(f"{primary_entity} {env}")
             candidates.append(f"{global_subject} background")
+        # ... (keep upper part of compile_best_query exactly the same) ...
         else:
             if search_tags:
                 candidates.append(search_tags[0])
@@ -585,7 +585,10 @@ class SearchQueryGenerationEngine:
             candidates.append(f"{global_subject} background")
         
         words = candidates[0].split()
-        best = " ".join(list(dict.fromkeys(words))[:4])
+        
+        # FIX: Dynamically clamp word counts based on API capabilities (2 for Stock, 4 for Institutional)
+        max_words = 4 if is_inst else 2
+        best = " ".join(list(dict.fromkeys(words))[:max_words])
         
         best_query = SearchQueryGenerationEngine._format_dialect(best, provider_matrix.syntax_dialect)
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
@@ -1266,13 +1269,15 @@ class HierarchicalQueryEngine:
             global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
             if global_subj_clean: stage_3.append(global_subj_clean)
 
-        def clean_list(q_list: List[str]) -> List[str]:
+    def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
+            # FIX: Dynamically clamp hierarchical queries too
+            max_words = 4 if is_inst else 2
             for q in q_list:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
                 words = sanitized_q.split()
                 if not words: continue
-                final_q = " ".join(list(dict.fromkeys(words))[:4])
+                final_q = " ".join(list(dict.fromkeys(words))[:max_words])
                 if final_q and final_q not in seen:
                     seen.add(final_q)
                     cleaned.append(final_q)
@@ -1368,6 +1373,32 @@ class APIFetchers:
                         })
         except Exception as e: 
             logger.warning(f"Pixabay API Fetch Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_coverr(query: str) -> List[Dict]:
+        key = os.getenv("COVERR_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
+            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("hits", []):
+                    mp4_url = v.get("urls", {}).get("mp4")
+                    if mp4_url:
+                        candidates.append({
+                            "url": [mp4_url], # FIX: Must be a list for the parallel lazy downloader
+                            "title": v.get("title", ""),
+                            "tags": "", 
+                            "description": v.get("description", ""),
+                            "width": 1920, 
+                            "height": 1080,
+                            "duration": v.get("duration", 15),
+                            "views": v.get("views", 0)
+                        })
+        except Exception as e: 
+            logger.warning(f"Coverr API Fetch Error: {e}")
         return candidates
 
 class VLMVideoRetrievalOrchestrator:
@@ -1547,6 +1578,7 @@ class VLMVideoRetrievalOrchestrator:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
+        # ... (inside retrieve_clip, replace the primary_provider if/elif block) ...
         for stage in [1, 2, 3]:
             queries = queries_by_stage.get(stage, [])
             for query in queries:
@@ -1554,10 +1586,12 @@ class VLMVideoRetrievalOrchestrator:
                 
                 candidates = []
                 if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
-                elif primary_provider in ["Pexels", "Coverr"]: candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
+                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query) # FIX: Properly route Coverr
                 elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
+        # ... (rest of function remains identical) ...
                 
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
                 top_k_candidates = ranked_candidates[:5]
