@@ -55,13 +55,30 @@ except ImportError:
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    SCIENCE_FEEDS =[
-        "http://export.arxiv.org/rss/astro-ph", 
-        "https://www.sciencedaily.com/rss/space_time.xml",
-        "https://www.sciencedaily.com/rss/matter_energy.xml",
-        "https://www.sciencedaily.com/rss/plants_animals.xml",
-        "https://www.sciencedaily.com/rss/earth_climate.xml"
-    ]
+    # --- REPLACED: SCIENCE_FEEDS ---
+    # Utilizing EurekAlert & Phys.org for premium, peer-reviewed scientific diversity.
+    SCIENCE_FEEDS_BY_CATEGORY = {
+        "space_physics": [
+            "https://phys.org/rss-feed/space-news/astronomy/",
+            "https://www.eurekalert.org/rss/space_planetary.xml"
+        ],
+        "biology_nature": [
+            "https://phys.org/rss-feed/biology-news/",
+            "https://www.eurekalert.org/rss/biology.xml"
+        ],
+        "earth_climate": [
+            "https://www.eurekalert.org/rss/earth_science.xml",
+            "https://phys.org/rss-feed/earth-news/"
+        ],
+        "technology_robotics": [
+            "https://phys.org/rss-feed/technology-news/engineering/",
+            "https://www.eurekalert.org/rss/technology_engineering.xml"
+        ],
+        "human_body_health": [
+            "https://www.eurekalert.org/rss/medicine_health.xml",
+            "https://medicalxpress.com/rss-feed/"
+        ]
+    }
 
 if GEMINI_KEY:
     client = genai.Client(api_key=GEMINI_KEY)
@@ -238,8 +255,12 @@ class NetworkClient:
             return []
 
     @staticmethod
-    def get_youtube_growth_analytics() -> str:
-        if not os.path.exists("youtube_token.json"): return ""
+    def get_youtube_growth_analytics() -> Dict[str, str]:
+        """
+        Pulls recent uploads, sorts by top views, and extracts the highest-performing 
+        topic per category to provide the AI with a diversified success matrix.
+        """
+        if not os.path.exists("youtube_token.json"): return {}
         try:
             creds = Credentials.from_authorized_user_file('youtube_token.json')
             if creds and creds.expired and creds.refresh_token:
@@ -250,20 +271,48 @@ class NetworkClient:
             youtube = build('youtube', 'v3', credentials=creds)
             res = youtube.channels().list(mine=True, part='contentDetails').execute()
             pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-            pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=30).execute()
             
+            # Fetch up to 50 recent videos to find true top performers
+            pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=50).execute()
             video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
-            if not video_ids: return ""
+            if not video_ids: return {}
             
             vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
-            topics = [v['snippet']['title'] for v in vid_res.get('items', []) if int(v['statistics'].get('viewCount', 0)) >= 1000]
             
-            if topics:
-                return f"CRITICAL GROWTH DATA - Past viral topics: [{', '.join(topics[:5])}]. Prioritize concepts with similar algorithmic resonance."
-        except Exception: 
-            pass
-        return ""
-
+            # Sort globally by view count (Highest to Lowest)
+            videos = sorted(
+                vid_res.get('items', []), 
+                key=lambda x: int(x['statistics'].get('viewCount', 0)), 
+                reverse=True
+            )
+            
+            # Keyword heuristics to bucket past videos into categories
+            cat_keywords = {
+                "space_physics": ["space", "universe", "star", "planet", "black hole", "nasa", "physics", "quantum", "moon"],
+                "biology_nature": ["animal", "nature", "biology", "dna", "plant", "ocean", "evolution", "species"],
+                "earth_climate": ["earth", "climate", "volcano", "weather", "geology", "ice", "core"],
+                "technology_robotics": ["tech", "robot", "ai", "engineering", "machine", "computer", "engine"],
+                "human_body_health": ["human", "brain", "body", "health", "medicine", "disease", "cell"]
+            }
+            
+            top_by_category = {}
+            for v in videos:
+                title = v['snippet']['title'].lower()
+                views = int(v['statistics'].get('viewCount', 0))
+                
+                # Ignore total flops to ensure quality data
+                if views < 200: continue 
+                
+                for cat, keywords in cat_keywords.items():
+                    if cat not in top_by_category and any(k in title for k in keywords):
+                        top_by_category[cat] = v['snippet']['title']
+                        break
+                        
+            return top_by_category
+        except Exception as e: 
+            logger.warning(f"Analytics fetch error: {e}")
+            return {}
+            
     @staticmethod
     def ask_llm_with_retry(prompt_text: str, agent_name: str, expect_json: bool = True) -> Optional[str]:
         UsageTracker.check_daily_limit()
@@ -549,31 +598,41 @@ class SearchQueryGenerationEngine:
 
 class AgentWorkflows:
     @staticmethod
-    def run_knowledge_agent(candidates: List[Dict], analytics: str) -> Optional[EntityGraph]:
-        formatted_cands = "".join([f"[{i}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
+    def run_knowledge_agent(candidates: List[Dict], analytics: Dict[str, str], recent_categories: List[str]) -> Optional[EntityGraph]:
+        formatted_cands = "".join([f"[{i}] [{c.get('category', 'general')}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
+        
+        # Format the analytics and exclusions cleanly
+        analytics_str = "\n".join([f"- {k.upper()}: Best past topic was '{v}'" for k, v in analytics.items()]) if analytics else "No historical data available."
+        exclusion_str = ", ".join(recent_categories) if recent_categories else "None"
+        
         prompt = f"""You are a Senior Archival Producer for a premium documentary studio.
-Select the article with the highest probability of existing in standard stock video databases (Pexels, NASA, Getty).
+Select the article with the highest probability of existing in standard stock video databases and historical archives.
 
 <CONTEXT>
-Viral Analytics: {analytics}
+Historical Top Performance by Category:
+{analytics_str}
+
 Candidates:
 {formatted_cands}
 </CONTEXT>
 
-<RULES>
+<STRICT_ROTATION_RULES>
+To prevent content fatigue, you are FORBIDDEN from selecting an article belonging to these recently used categories: [{exclusion_str}].
+You MUST choose an article from a category not in that list. If all candidates happen to be in the exclusion list, pick the most visually unique one available.
+</STRICT_ROTATION_RULES>
+
+<VISUAL_RULES>
 1. Zero Abstraction: You do not care about clever headlines, abstract theories, software updates, or invisible concepts (e.g., "quantum entanglement", "economic inflation").
-2. Visual Exclusivity: You only care about literal, physical B-roll.
-3. The Guiding Question: Always think: "What exact footage would a human search for?" If the article cannot be visualized with physical objects, animals, people, or natural events, discard it entirely.
-4. Selection: Select the ONE article with the most abundant, tangible visual anchors.
-5. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun (e.g., "Volcano", "Great White Shark", "Mars Rover").
-</RULES>
+2. Visual Exclusivity: You only care about literal, physical B-roll (e.g., "Volcano erupting", "Great White Shark", "Robot walking", "Blood cells").
+3. Global Anchor: Define the 'global_subject' as the absolute most prominent, literal physical noun.
+</VISUAL_RULES>
 
 <OUTPUT_SCHEMA>
 Respond ONLY in valid JSON matching this structure:
 {{
   "visual_justification": "Why this article has abundant physical b-roll.",
   "selected_index": 0,
-  "scientific_domain": "space | biology | geology | technology | general",
+  "scientific_domain": "The category of the chosen article (e.g., space_physics, biology_nature)",
   "global_subject": "core physical noun",
   "viral_angle": "The core hook, phrased visually",
   "global_visual_ontology": "Strict rules for lighting, scale, and composition."
@@ -1664,28 +1723,64 @@ FALLBACK_SCRIPT = {
     "script_text_full": "What happens in a black hole? Time slows down."
 }
 
+# --- CATEGORY ROTATION STATE MANAGERS ---
+def get_recent_categories() -> List[str]:
+    try:
+        if os.path.exists("category_history.txt"):
+            with open("category_history.txt", "r", encoding="utf-8") as f:
+                # Keep the last 3 categories to ensure robust rotation across 5 categories
+                return [line.strip() for line in f.readlines() if line.strip()][-3:]
+    except: pass
+    return []
+
+def save_used_category(category: str):
+    try:
+        with open("category_history.txt", "a", encoding="utf-8") as f:
+            f.write(f"{category}\n")
+    except: pass
+
+def fetch_feed_with_category(feed_url: str, category: str) -> List[Dict]:
+    entries = NetworkClient.fetch_feed_task(feed_url)
+    for e in entries:
+        e['category'] = category
+    return entries
+
+# --- ORCHESTRATOR UPDATE ---
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
     posted_set = set(posted_links)
     candidates = []
     
+    # Flatten the categorized feeds into tasks
+    tasks = []
+    for category, urls in SCIENCE_FEEDS_BY_CATEGORY.items():
+        for url in urls:
+            tasks.append((url, category))
+            
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(NetworkClient.fetch_feed_task, SCIENCE_FEEDS)
-        for entries in results:
-            for e in entries:
-                if e['link'] not in posted_set:
-                    candidates.append(e)
+        # Submit tasks with their designated category tag
+        futures = [executor.submit(fetch_feed_with_category, url, cat) for url, cat in tasks]
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                entries = future.result()
+                for e in entries:
+                    if e['link'] not in posted_set:
+                        candidates.append(e)
+            except Exception as exc:
+                logger.debug(f"Feed fetch generated an exception: {exc}")
                     
     if not candidates: 
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
         
     random.shuffle(candidates)
-    candidates = candidates[:12]
+    # Give the LLM a highly diverse pool of 15 candidates across all categories
+    candidates = candidates[:15] 
     
-    analytics = NetworkClient.get_youtube_growth_analytics()
+    analytics_dict = NetworkClient.get_youtube_growth_analytics()
+    recent_categories = get_recent_categories()
     
     try:
-        # [STAGE 1] Knowledge Architect
-        entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics)
+        # [STAGE 1] Knowledge Architect (Now with strict rotation enforcement)
+        entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics_dict, recent_categories)
         if not entity_graph:
             return candidates[0], FALLBACK_SCRIPT
             
@@ -1694,6 +1789,9 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             selected_article = candidates[sel_idx]
         else:
             selected_article = candidates[0]
+            
+        # Update the rotation state file with the LLM's final choice
+        save_used_category(entity_graph.scientific_domain)
         
         # [STAGE 1.5] Scriptwriter (Elite Copywriting)
         script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
