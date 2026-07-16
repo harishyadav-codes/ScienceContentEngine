@@ -8,17 +8,31 @@ INSTA_USER = os.getenv("INSTA_USER")
 INSTA_PASS = os.getenv("INSTA_PASS")
 FONT_FILE = "THEBOLDFONT-FREEVERSION.ttf" 
 
-SCIENCE_FEEDS = [
-    "https://www.quantamagazine.org/feed/",
-    "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-    "https://phys.org/rss-feed/",
-    "https://bigthink.com/feed/",
-    "https://www.sciencealert.com/feed",
-    "https://www.iflscience.com/rss"
-]
-
+# --- REPLACED: SCIENCE_FEEDS ---
+# Utilizing EurekAlert & Phys.org for premium, peer-reviewed scientific diversity.
+SCIENCE_FEEDS_BY_CATEGORY = {
+    "space_physics": [
+        "https://phys.org/rss-feed/space-news/astronomy/",
+        "https://www.eurekalert.org/rss/space_planetary.xml"
+    ],
+    "biology_nature": [
+        "https://phys.org/rss-feed/biology-news/",
+        "https://www.eurekalert.org/rss/biology.xml"
+    ],
+    "earth_climate": [
+        "https://www.eurekalert.org/rss/earth_science.xml",
+        "https://phys.org/rss-feed/earth-news/"
+    ],
+    "technology_robotics": [
+        "https://phys.org/rss-feed/technology-news/engineering/",
+        "https://www.eurekalert.org/rss/technology_engineering.xml"
+    ],
+    "human_body_health": [
+        "https://www.eurekalert.org/rss/medicine_health.xml",
+        "https://medicalxpress.com/rss-feed/"
+    ]
+}
 MAX_DAILY_CALLS = 200
 USAGE_FILE = "usage.json"
-MIN_SEMANTIC_SCORE = 0.30
 
-FALLBACK_SCRIPT = {"caption": "Mind-blowing universe facts! 🤯 #science", "youtube_title": "Black Holes Explained! #shorts", "youtube_tags": ["science"], "scenes": [{"text": "What happens in a black hole?", "use_ai": True, "search_query": "black hole absorbing light cinematic", "image_prompt": "cinematic highly detailed view of a supermassive black hole consuming a star"}, {"text": "Time slows down.", "use_ai": True, "search_query": "galaxy fast motion animation", "image_prompt": "surreal visualization of time bending in deep space glowing"}]}
+
