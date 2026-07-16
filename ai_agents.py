@@ -5,7 +5,7 @@
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Stealth Bot Evasion, Landscape Strict, 3-Tier Image/Continuation Fallback.
+# CV Update: Safe Parallel Fetch, Landscape Strict, 3-Tier Image/Continuation Fallback.
 # ==============================================================================
 
 import os
@@ -220,7 +220,6 @@ class UsageTracker:
 # MODULE 3: NETWORK CLIENT & TELEMETRY (Infrastructure Layer)
 # ==============================================================================
 
-# MAXIMUM STEALTH BOT EVASION: Dynamic User-Agent Rotation & Browser Handshake Headers
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15",
@@ -554,7 +553,6 @@ class ProviderPlanningEngine:
 class SearchQueryGenerationEngine:
     @staticmethod
     def _is_institutional(provider_name: str) -> bool:
-        # NOAA/Coverr strictly removed from institutional to force short 2-word queries
         return provider_name.upper() in ["NASA", "USGS", "ESA"]
 
     @staticmethod
@@ -721,7 +719,6 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
-                    # Hard landscape validation
                     if v.get("width", 0) <= v.get("height", 0): continue
                     
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
@@ -751,7 +748,6 @@ class APIFetchers:
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
                     large_vid = v.get("videos", {}).get("large", {})
-                    # Hard landscape validation
                     if large_vid.get("width", 0) <= large_vid.get("height", 0): continue
                     
                     urls = []
@@ -1321,7 +1317,6 @@ class VLMEngine:
             best_c_t = coarse_times[best_c_idx]
             best_c_score = cos_sim_coarse[best_c_idx]
 
-            # If score is terrible, still return the boundaries so we can extract it if absolutely necessary
             if best_c_score < threshold * 0.7:
                 return False, best_c_t, min(duration_sec, best_c_t + window_sec), best_c_score
 
@@ -1409,13 +1404,12 @@ class VLMEngine:
 
             if CV_AVAILABLE:
                 try:
-                    from scenedetect import open_video, SceneManager
-                    from scenedetect.detectors import ContentDetector
                     video = open_video(video_path)
                     scene_manager = SceneManager()
                     scene_manager.add_detector(ContentDetector(threshold=27.0))
                     scene_manager.detect_scenes(video)
                     scene_list = scene_manager.get_scene_list()
+                    video.close()
                     
                     for scene in scene_list:
                         s_start = scene[0].get_seconds()
@@ -1649,6 +1643,7 @@ class VLMVideoRetrievalOrchestrator:
                     head_resp = session.get(url, stream=True, timeout=10)
                     head_resp.close()
                 
+                final_url = head_resp.url
                 size = int(head_resp.headers.get('content-length', 0))
                 accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
                 
@@ -1656,34 +1651,43 @@ class VLMVideoRetrievalOrchestrator:
                     logger.debug(f"Skipping oversized file ({size//1048576}MB), falling back to lower quality tier.")
                     continue
                     
-                logger.info(f"Downloading stream ({size//1048576}MB) via accelerated parallel pipeline...")
                 start_t = time.time()
+                download_success = False
                 
+                # Verify that the server will actually honor Range requests to avoid corrupting the MP4
                 if size > 0 and accept_ranges:
-                    num_threads = min(8, max(4, size // (15 * 1024 * 1024)))
-                    chunk_size = size // num_threads
-                    
-                    def download_chunk(i):
-                        start = i * chunk_size
-                        end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
-                        headers = {'Range': f'bytes={start}-{end}'}
-                        with session.get(url, headers=headers, stream=True, timeout=20) as r:
-                            r.raise_for_status()
-                            return i, r.content
+                    num_threads = min(8, max(2, size // (15 * 1024 * 1024)))
+                    if num_threads > 1:
+                        chunk_size = size // num_threads
+                        try:
+                            def download_chunk(i):
+                                start = i * chunk_size
+                                end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
+                                headers = {'Range': f'bytes={start}-{end}'}
+                                with session.get(final_url, headers=headers, stream=True, timeout=20) as r:
+                                    r.raise_for_status()
+                                    if r.status_code != 206:
+                                        raise ValueError("Server ignored Range header")
+                                    return i, r.content
 
-                    with open(temp_path, "wb") as f:
-                        f.seek(max(0, size - 1))
-                        f.write(b'\0')
-                        
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
-                        futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
-                        for future in concurrent.futures.as_completed(futures, timeout=100):
-                            i, chunk_data = future.result()
-                            with open(temp_path, "r+b") as f:
-                                f.seek(i * chunk_size)
-                                f.write(chunk_data)
-                else:
-                    with session.get(url, stream=True, timeout=20) as r:
+                            with open(temp_path, "wb") as f:
+                                f.seek(max(0, size - 1))
+                                f.write(b'\0')
+                                
+                            with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+                                futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
+                                for future in concurrent.futures.as_completed(futures, timeout=100):
+                                    i, chunk_data = future.result()
+                                    with open(temp_path, "r+b") as f:
+                                        f.seek(i * chunk_size)
+                                        f.write(chunk_data)
+                            download_success = True
+                        except Exception as e:
+                            logger.debug(f"Parallel fetch aborted ({e}). Falling back to sequential.")
+                            download_success = False
+                
+                if not download_success:
+                    with session.get(final_url, stream=True, timeout=20) as r:
                         r.raise_for_status()
                         with open(temp_path, 'wb') as f:
                             for chunk in r.iter_content(chunk_size=131072):
@@ -1695,7 +1699,7 @@ class VLMVideoRetrievalOrchestrator:
                     return temp_path
                     
             except Exception as e:
-                logger.warning(f"Accelerated download failed for tier: {str(e)[:100]}")
+                logger.warning(f"Download failed for tier: {str(e)[:100]}")
                 if os.path.exists(temp_path):
                     try: os.remove(temp_path)
                     except: pass
@@ -1715,11 +1719,11 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # High quality and speed FFmpeg extraction. Vertical cropping explicitly removed.
-        # FIX: Replaced '-c:a aac' with '-an' to prevent fatal crashes on Coverr/NOAA stock clips missing audio tracks.
+        # High quality extraction. Forced EVEN dimensions to prevent libx264 crashes on odd resolutions like 1081p
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
             "-an", "-movflags", "+faststart", output_path
         ]
@@ -1865,7 +1869,6 @@ class LegacyCompatibilityAdapter:
                     if path_img:
                         final_query = q_img
                         local_filepath = path_img
-                        # We used an image, so continuation pointers must be cleared for the NEXT scene
                         previous_raw_video = ""
                         previous_end_t = 0.0
                     else:
