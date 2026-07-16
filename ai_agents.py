@@ -575,7 +575,6 @@ class SearchQueryGenerationEngine:
                 candidates.append(f"{primary_entity} {actions[0]} {env}")
             candidates.append(f"{primary_entity} {env}")
             candidates.append(f"{global_subject} background")
-        # ... (keep upper part of compile_best_query exactly the same) ...
         else:
             if search_tags:
                 candidates.append(search_tags[0])
@@ -586,7 +585,6 @@ class SearchQueryGenerationEngine:
         
         words = candidates[0].split()
         
-        # FIX: Dynamically clamp word counts based on API capabilities (2 for Stock, 4 for Institutional)
         max_words = 4 if is_inst else 2
         best = " ".join(list(dict.fromkeys(words))[:max_words])
         
@@ -594,7 +592,6 @@ class SearchQueryGenerationEngine:
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         
         return f"{best_query}{negatives}".strip()
-
 # ==============================================================================
 # MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
 # ==============================================================================
@@ -1269,9 +1266,9 @@ class HierarchicalQueryEngine:
             global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
             if global_subj_clean: stage_3.append(global_subj_clean)
 
-    def clean_list(q_list: List[str]) -> List[str]:
+        # FIX: Properly indented nested function to retain closure access to 'is_inst'
+        def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
-            # FIX: Dynamically clamp hierarchical queries too
             max_words = 4 if is_inst else 2
             for q in q_list:
                 sanitized_q = ValidationEngine.sanitize_abstract_words(q)
@@ -1578,7 +1575,6 @@ class VLMVideoRetrievalOrchestrator:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
-        # ... (inside retrieve_clip, replace the primary_provider if/elif block) ...
         for stage in [1, 2, 3]:
             queries = queries_by_stage.get(stage, [])
             for query in queries:
@@ -1587,11 +1583,10 @@ class VLMVideoRetrievalOrchestrator:
                 candidates = []
                 if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
                 elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
-                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query) # FIX: Properly route Coverr
+                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query)
                 elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
-        # ... (rest of function remains identical) ...
                 
                 ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
                 top_k_candidates = ranked_candidates[:5]
