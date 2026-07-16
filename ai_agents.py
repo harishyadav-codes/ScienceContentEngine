@@ -1409,7 +1409,7 @@ class VLMEngine:
                     scene_manager.add_detector(ContentDetector(threshold=27.0))
                     scene_manager.detect_scenes(video)
                     scene_list = scene_manager.get_scene_list()
-                    video.close()
+                    video.release() # <--- FIX: Changed from video.close()
                     
                     for scene in scene_list:
                         s_start = scene[0].get_seconds()
