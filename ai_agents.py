@@ -1409,7 +1409,7 @@ class VLMEngine:
                     scene_manager.add_detector(ContentDetector(threshold=27.0))
                     scene_manager.detect_scenes(video)
                     scene_list = scene_manager.get_scene_list()
-                    video.release() # <--- FIX: Changed from video.close()
+                    video.close()
                     
                     for scene in scene_list:
                         s_start = scene[0].get_seconds()
@@ -1569,11 +1569,14 @@ class VLMImageRetrievalOrchestrator:
     def _download_image(url: str) -> Optional[str]:
         try:
             temp_path = os.path.join(tempfile.gettempdir(), f"vlm_img_{uuid.uuid4().hex[:8]}.jpg")
-            with session.get(url, stream=True, timeout=15) as r:
+            start_t = time.time()
+            with session.get(url, stream=True, timeout=10) as r:
                 r.raise_for_status()
                 with open(temp_path, 'wb') as f:
                     for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
+                        if time.time() - start_t > 30:
+                            raise TimeoutError("Image download timed out")
+                        if chunk: f.write(chunk)
             return temp_path if os.path.getsize(temp_path) > 0 else None
         except Exception:
             return None
@@ -1654,44 +1657,51 @@ class VLMVideoRetrievalOrchestrator:
                 start_t = time.time()
                 download_success = False
                 
-                # Verify that the server will actually honor Range requests to avoid corrupting the MP4
                 if size > 0 and accept_ranges:
                     num_threads = min(8, max(2, size // (15 * 1024 * 1024)))
                     if num_threads > 1:
                         chunk_size = size // num_threads
-                        try:
-                            def download_chunk(i):
-                                start = i * chunk_size
-                                end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
-                                headers = {'Range': f'bytes={start}-{end}'}
-                                with session.get(final_url, headers=headers, stream=True, timeout=20) as r:
-                                    r.raise_for_status()
-                                    if r.status_code != 206:
-                                        raise ValueError("Server ignored Range header")
-                                    return i, r.content
+                        
+                        def download_chunk(i):
+                            start = i * chunk_size
+                            end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
+                            headers = {'Range': f'bytes={start}-{end}'}
+                            data = bytearray()
+                            with session.get(final_url, headers=headers, stream=True, timeout=15) as r:
+                                r.raise_for_status()
+                                if r.status_code != 206:
+                                    raise ValueError("Server ignored Range header")
+                                for chunk in r.iter_content(chunk_size=65536):
+                                    if time.time() - start_t > 100:
+                                        raise TimeoutError("Chunk download timed out")
+                                    if chunk: data.extend(chunk)
+                            return i, bytes(data)
 
-                            with open(temp_path, "wb") as f:
-                                f.seek(max(0, size - 1))
-                                f.write(b'\0')
-                                
-                            with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
-                                futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
-                                for future in concurrent.futures.as_completed(futures, timeout=100):
-                                    i, chunk_data = future.result()
-                                    with open(temp_path, "r+b") as f:
-                                        f.seek(i * chunk_size)
-                                        f.write(chunk_data)
+                        with open(temp_path, "wb") as f:
+                            f.seek(max(0, size - 1))
+                            f.write(b'\0')
+                            
+                        executor = concurrent.futures.ThreadPoolExecutor(max_workers=num_threads)
+                        try:
+                            futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
+                            for future in concurrent.futures.as_completed(futures, timeout=100):
+                                i, chunk_data = future.result()
+                                with open(temp_path, "r+b") as f:
+                                    f.seek(i * chunk_size)
+                                    f.write(chunk_data)
                             download_success = True
                         except Exception as e:
                             logger.debug(f"Parallel fetch aborted ({e}). Falling back to sequential.")
                             download_success = False
+                        finally:
+                            executor.shutdown(wait=False, cancel_futures=True)
                 
                 if not download_success:
-                    with session.get(final_url, stream=True, timeout=20) as r:
+                    with session.get(final_url, stream=True, timeout=10) as r:
                         r.raise_for_status()
                         with open(temp_path, 'wb') as f:
-                            for chunk in r.iter_content(chunk_size=131072):
-                                if time.time() - start_t > 100:
+                            for chunk in r.iter_content(chunk_size=65536):
+                                if time.time() - start_t > 120:
                                     raise TimeoutError("Stream download timed out")
                                 if chunk: f.write(chunk)
                                 
@@ -1719,21 +1729,20 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # High quality extraction. Forced EVEN dimensions to prevent libx264 crashes on odd resolutions like 1081p
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-            "-an", "-movflags", "+faststart", output_path
+            "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", output_path
         ]
         
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 return output_path
             return None
-        except subprocess.CalledProcessError as e:
+        except Exception as e:
             logger.error(f"FFmpeg extraction failed: {e}")
             return None
 
@@ -1852,7 +1861,6 @@ class LegacyCompatibilityAdapter:
                 if not providers_to_try:
                     providers_to_try = ["Pexels", "Pixabay"]
                     
-                # TIER 1: Universal Multi-Provider Video Search (Best Match)
                 q, path, raw_vid, end_t = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, providers_to_try)
                 
                 if path:
@@ -1862,7 +1870,6 @@ class LegacyCompatibilityAdapter:
                     previous_end_t = end_t
                     if raw_vid: raw_videos_to_cleanup.add(raw_vid)
                 else:
-                    # TIER 2: Universal Multi-Provider Image Fallback
                     logger.warning(f"[FALLBACK] No suitable videos found for Scene {i+1}. Attempting Image Fallback.")
                     q_img, path_img = VLMImageRetrievalOrchestrator.retrieve_image(vag, s2_node, global_subject, providers_to_try)
                     
@@ -1872,11 +1879,9 @@ class LegacyCompatibilityAdapter:
                         previous_raw_video = ""
                         previous_end_t = 0.0
                     else:
-                        # TIER 3: Scene Continuation from previous high-quality raw video
                         if previous_raw_video and os.path.exists(previous_raw_video):
                             logger.info(f"[TERTIARY FALLBACK] Extracting continuation from previous scene for Scene {i+1}.")
                             try:
-                                import cv2
                                 cap = cv2.VideoCapture(previous_raw_video)
                                 fps = cap.get(cv2.CAP_PROP_FPS)
                                 frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
@@ -1952,7 +1957,6 @@ FALLBACK_SCRIPT = {
     "script_text_full": "What happens in a black hole? Time slows down."
 }
 
-# --- CATEGORY ROTATION STATE MANAGERS ---
 def get_recent_categories() -> List[str]:
     try:
         if os.path.exists("category_history.txt"):
@@ -1973,7 +1977,6 @@ def fetch_feed_with_category(feed_url: str, category: str) -> List[Dict]:
         e['category'] = category
     return entries
 
-# --- ORCHESTRATOR UPDATE ---
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
     posted_set = set(posted_links)
     candidates = []
@@ -1985,7 +1988,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
         futures = [executor.submit(fetch_feed_with_category, url, cat) for url, cat in tasks]
-        for future in concurrent.futures.as_completed(futures):
+        for future in concurrent.futures.as_completed(futures, timeout=60):
             try:
                 entries = future.result()
                 for e in entries:
@@ -2004,7 +2007,6 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     recent_categories = get_recent_categories()
     
     try:
-        # [STAGE 1] Knowledge Architect (Now with strict rotation enforcement)
         entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics_dict, recent_categories)
         if not entity_graph:
             return candidates[0], FALLBACK_SCRIPT
@@ -2015,28 +2017,22 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         else:
             selected_article = candidates[0]
             
-        # Update the rotation state file with the LLM's final choice
         save_used_category(entity_graph.scientific_domain)
         
-        # [STAGE 1.5] Scriptwriter (Elite Copywriting)
         script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
         if not script_lines:
             return selected_article, FALLBACK_SCRIPT
         
-        # [STAGE 2] Scene Graph Builder (Cinematic Visual Mapping)
         scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
         if not scenes:
             return selected_article, FALLBACK_SCRIPT
             
         script_full = " ".join([s.script_text for s in scenes])
         
-        # [STAGE 3] Visual Asset Graph Generator
         retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
         
-        # [STAGE 4] Metadata Generator
         metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
         
-        # [STAGE 5] Egress Compilation
         final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
             scenes=scenes,
             retrieval_data=retrieval_vags,
