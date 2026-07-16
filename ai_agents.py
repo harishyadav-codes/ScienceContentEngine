@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V86.9 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V87.0 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Accelerated Parallel Downloading, Auto-Framing, Logo Stripping, Fallbacks.
+# CV Update: Landscape Enforcement, Dynamic Auto-Framing, "Best-Match" Sub-Threshold Fallbacks.
 # ==============================================================================
 
 import os
@@ -480,7 +480,7 @@ class ProviderPlanningEngine:
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
     def __init__(self) -> None:
-        # Added mapping to explicitly ensure new feed categories match supported domains natively
+        # NOAA removed from institutional long-query checks to enforce 1-2 word query generation
         matrix_list = [
             ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics", "space_physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
             ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth", "space_physics", "earth_climate"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
@@ -501,7 +501,6 @@ class ProviderPlanningEngine:
         word_count = len(target_entity.split())
         length_penalty = max(0.0, (word_count - 2) * 0.15)
         
-        # Updated baselines to securely lock onto the new semantic categories
         domain_baselines = {
             "space_physics": 0.85, 
             "earth_climate": 0.75, 
@@ -542,8 +541,8 @@ class ProviderPlanningEngine:
 class SearchQueryGenerationEngine:
     @staticmethod
     def _is_institutional(provider_name: str) -> bool:
-        # Correctly checks provider name against institutional aliases
-        return provider_name.upper() in ["NASA", "NOAA", "USGS", "ESA"]
+        # NOAA is intentionally excluded here so it securely generates strict 1-2 word queries
+        return provider_name.upper() in ["NASA", "USGS", "ESA"]
 
     @staticmethod
     def _format_dialect(query: str, dialect: str) -> str:
@@ -598,7 +597,6 @@ class SearchQueryGenerationEngine:
         
         words = candidates[0].split()
         
-        # Flawlessly adapts query length: 4 words for Institutional APIs, 2 words for Stock APIs
         max_words = 4 if is_inst else 2
         best = " ".join(list(dict.fromkeys(words))[:max_words])
         
@@ -619,7 +617,8 @@ class HierarchicalQueryEngine:
         
         stage_1, stage_2, stage_3 = [], [], []
 
-        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
+        # NOAA is intentionally excluded to enforce 1-2 word short query generation identical to Pexels
+        is_inst = provider.upper() in ["NASA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -707,23 +706,25 @@ class APIFetchers:
         if not key: return []
         candidates = []
         try:
-            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15"
+            # Enforce Landscape orientation directly from the API endpoint
+            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
-                    # Sorts strictly by resolution to guarantee high-quality 4k/1080p outputs (often landscape)
-                    files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
-                    if files:
-                        candidates.append({
-                            "url": [f.get("link") for f in files[:3]],
-                            "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
-                            "tags": "", 
-                            "description": v.get("user", {}).get("name", ""),
-                            "width": v.get("width", 0),
-                            "height": v.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": 0 
-                        })
+                    # Strict validation: Only accept if the native format is physically landscape
+                    if v.get("width", 0) > v.get("height", 0):
+                        files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
+                        if files:
+                            candidates.append({
+                                "url": [f.get("link") for f in files[:3]],
+                                "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
+                                "tags": "", 
+                                "description": v.get("user", {}).get("name", ""),
+                                "width": v.get("width", 0),
+                                "height": v.get("height", 0),
+                                "duration": v.get("duration", 0),
+                                "views": 0 
+                            })
         except Exception as e: 
             logger.warning(f"Pexels API Fetch Error: {e}")
         return candidates
@@ -738,21 +739,24 @@ class APIFetchers:
             res = session.get(url, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
-                    urls = []
-                    if v.get("videos", {}).get("large", {}).get("url"): urls.append(v["videos"]["large"]["url"])
-                    if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
-                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
-                    if urls:
-                        candidates.append({
-                            "url": urls,
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": v.get("videos", {}).get("large", {}).get("width", 0),
-                            "height": v.get("videos", {}).get("large", {}).get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": v.get("views", 0)
-                        })
+                    large = v.get("videos", {}).get("large", {})
+                    # Strict validation: Ensure video metadata defines a landscape aspect ratio
+                    if large.get("width", 0) > large.get("height", 0):
+                        urls = []
+                        if large.get("url"): urls.append(large["url"])
+                        if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
+                        if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
+                        if urls:
+                            candidates.append({
+                                "url": urls,
+                                "title": "",
+                                "tags": v.get("tags", ""),
+                                "description": "",
+                                "width": large.get("width", 0),
+                                "height": large.get("height", 0),
+                                "duration": v.get("duration", 0),
+                                "views": v.get("views", 0)
+                            })
         except Exception as e: 
             logger.warning(f"Pixabay API Fetch Error: {e}")
         return candidates
@@ -1146,9 +1150,13 @@ class VLMEngine:
             return 0.0
 
     @classmethod
-    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float]:
+    def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float, float]:
+        """
+        Returns: (passed_threshold, peak_score, start_time, end_time)
+        Enables cross-candidate "best-match" rescues if all candidates fail the strict threshold.
+        """
         if not cls._loaded: cls.load()
-        if not cls._loaded: return True, 0.0, float(window_sec)
+        if not cls._loaded: return True, 1.0, 0.0, float(window_sec)
 
         import cv2
         import torch
@@ -1159,14 +1167,14 @@ class VLMEngine:
         try:
             if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
                 logger.error("VLM Evaluate: Video file is missing or empty.")
-                return False, 0.0, 0.0
+                return False, 0.0, 0.0, 0.0
 
             cap = cv2.VideoCapture(video_path)
             fps = cap.get(cv2.CAP_PROP_FPS)
             if fps <= 0: fps = 30.0
             
             duration_sec = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps > 0 else 0
-            if duration_sec <= 0: return False, 0.0, 0.0
+            if duration_sec <= 0: return False, 0.0, 0.0, 0.0
             if duration_sec > 120.0: duration_sec = 120.0
 
             text_embeds = None
@@ -1191,7 +1199,7 @@ class VLMEngine:
                     coarse_times.append(t)
                 t += coarse_interval
             
-            if not coarse_frames: return False, 0.0, 0.0
+            if not coarse_frames: return False, 0.0, 0.0, 0.0
 
             cos_sim_coarse = []
             with torch.no_grad():
@@ -1211,17 +1219,18 @@ class VLMEngine:
                             cos_sim_coarse.extend(batch_sims.cpu().numpy().tolist())
                         else:
                             cos_sim_coarse.extend([0.0] * len(batch))
-                    except Exception as e:
+                    except Exception:
                         cos_sim_coarse.extend([0.0] * len(batch))
 
-            if not cos_sim_coarse: return False, 0.0, 0.0
+            if not cos_sim_coarse: return False, 0.0, 0.0, 0.0
             
             best_c_idx = max(range(len(cos_sim_coarse)), key=cos_sim_coarse.__getitem__)
             best_c_t = coarse_times[best_c_idx]
             best_c_score = cos_sim_coarse[best_c_idx]
 
-            if best_c_score < threshold * 0.7:
-                return False, 0.0, 0.0
+            # If visually completely irrelevant, instantly reject (no fallback saving)
+            if best_c_score < threshold * 0.5:
+                return False, 0.0, 0.0, 0.0
 
             fine_start = max(0.0, best_c_t - 5.0)
             fine_end = min(duration_sec, best_c_t + 5.0)
@@ -1237,7 +1246,7 @@ class VLMEngine:
                     fine_times.append(t)
                 t += fine_interval
             
-            if not fine_frames: return False, 0.0, 0.0
+            if not fine_frames: return False, 0.0, 0.0, 0.0
 
             cos_sim_fine = []
             text_penalties_full = []
@@ -1282,17 +1291,14 @@ class VLMEngine:
                             cos_sim_fine.extend(batch_sims.tolist())
                         else:
                             cos_sim_fine.extend([0.0] * len(batch))
-                    except Exception as e:
+                    except Exception:
                         cos_sim_fine.extend([0.0] * len(batch))
             
-            if not cos_sim_fine: return False, 0.0, 0.0
+            if not cos_sim_fine: return False, 0.0, 0.0, 0.0
 
             best_fine_idx = max(range(len(cos_sim_fine)), key=cos_sim_fine.__getitem__)
             peak_score = cos_sim_fine[best_fine_idx]
             peak_t = fine_times[best_fine_idx]
-
-            if peak_score < threshold:
-                return False, 0.0, 0.0
 
             safe_left_idx = best_fine_idx
             while safe_left_idx > 0 and text_penalties_full[safe_left_idx - 1] <= 0.04:
@@ -1342,7 +1348,7 @@ class VLMEngine:
             end_t = min(duration_sec, min(end_t, safe_end_t))
             
             if end_t <= start_t:
-                return False, 0.0, 0.0
+                return False, peak_score, 0.0, 0.0
                 
             if end_t - start_t < 1.0:
                 end_t = min(duration_sec, start_t + 2.0)
@@ -1350,13 +1356,14 @@ class VLMEngine:
                     start_t = max(0.0, end_t - 2.0)
                     
             if end_t <= start_t:
-                return False, 0.0, 0.0
+                return False, peak_score, 0.0, 0.0
 
-            return True, start_t, end_t
+            passed = bool(peak_score >= threshold)
+            return passed, peak_score, start_t, end_t
             
         except Exception as e:
             logger.error(f"Localized VLM extraction exception: {e}")
-            return False, 0.0, 0.0
+            return False, 0.0, 0.0, 0.0
         finally:
             if cap: cap.release()
             try:
@@ -1423,7 +1430,8 @@ class HierarchicalQueryEngine:
         
         stage_1, stage_2, stage_3 = [], [], []
 
-        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
+        # NOAA is intentionally excluded to enforce 1-2 word short query generation identical to Pexels and Pixabay
+        is_inst = provider.upper() in ["NASA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -1511,23 +1519,25 @@ class APIFetchers:
         if not key: return []
         candidates = []
         try:
-            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15"
+            # Enforce Landscape orientation directly from the API endpoint
+            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
-                    # Sorts strictly by resolution to guarantee high-quality 4k/1080p outputs (often landscape)
-                    files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
-                    if files:
-                        candidates.append({
-                            "url": [f.get("link") for f in files[:3]],
-                            "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
-                            "tags": "", 
-                            "description": v.get("user", {}).get("name", ""),
-                            "width": v.get("width", 0),
-                            "height": v.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": 0 
-                        })
+                    # Strict validation: Only accept if the native format is physically landscape
+                    if v.get("width", 0) > v.get("height", 0):
+                        files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
+                        if files:
+                            candidates.append({
+                                "url": [f.get("link") for f in files[:3]],
+                                "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
+                                "tags": "", 
+                                "description": v.get("user", {}).get("name", ""),
+                                "width": v.get("width", 0),
+                                "height": v.get("height", 0),
+                                "duration": v.get("duration", 0),
+                                "views": 0 
+                            })
         except Exception as e: 
             logger.warning(f"Pexels API Fetch Error: {e}")
         return candidates
@@ -1542,21 +1552,24 @@ class APIFetchers:
             res = session.get(url, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
-                    urls = []
-                    if v.get("videos", {}).get("large", {}).get("url"): urls.append(v["videos"]["large"]["url"])
-                    if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
-                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
-                    if urls:
-                        candidates.append({
-                            "url": urls,
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": v.get("videos", {}).get("large", {}).get("width", 0),
-                            "height": v.get("videos", {}).get("large", {}).get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": v.get("views", 0)
-                        })
+                    large = v.get("videos", {}).get("large", {})
+                    # Strict validation: Ensure video metadata defines a landscape aspect ratio
+                    if large.get("width", 0) > large.get("height", 0):
+                        urls = []
+                        if large.get("url"): urls.append(large["url"])
+                        if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
+                        if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
+                        if urls:
+                            candidates.append({
+                                "url": urls,
+                                "title": "",
+                                "tags": v.get("tags", ""),
+                                "description": "",
+                                "width": large.get("width", 0),
+                                "height": large.get("height", 0),
+                                "duration": v.get("duration", 0),
+                                "views": v.get("views", 0)
+                            })
         except Exception as e: 
             logger.warning(f"Pixabay API Fetch Error: {e}")
         return candidates
@@ -1660,6 +1673,10 @@ class VLMVideoRetrievalOrchestrator:
 
     @staticmethod
     def calculate_dynamic_smart_crop(video_path: str, start_t: float, end_t: float, target_w: int = 1080, target_h: int = 1920) -> str:
+        """
+        Dynamically adjusts landscape videos to portrait screens without a dumb center crop.
+        Analyzes pixel saliency and text blocks to slide the 9:16 frame over the most critical subject.
+        """
         if not CV_AVAILABLE:
             return f"scale=-1:{target_h},crop={target_w}:{target_h}"
         try:
@@ -1763,6 +1780,8 @@ class VLMVideoRetrievalOrchestrator:
         queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
+        best_fallback = None
+
         for stage in [1, 2, 3]:
             queries = queries_by_stage.get(stage, [])
             for query in queries:
@@ -1786,20 +1805,47 @@ class VLMVideoRetrievalOrchestrator:
                         logger.warning(f"[{primary_provider}] Candidate download failed or empty. Skipping.")
                         continue
                     
-                    passed, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
+                    passed, peak_score, start_t, end_t = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                     
                     if passed:
                         logger.info(f"[{primary_provider}] Match! Score Threshold Passed. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                         final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
-                        if final_path: 
+                        if final_path:
+                            # Clean up the fallback cache if we found an exact match
+                            if best_fallback and best_fallback[2] != temp_vid:
+                                try: os.remove(best_fallback[2])
+                                except OSError: pass
                             return query, final_path, temp_vid, end_t
                         else: 
                             logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
+                            try: os.remove(temp_vid)
+                            except OSError: pass
                     else:
-                        logger.debug(f"[{primary_provider}] VLM rejected candidate due to low semantic confidence or text slate density.")
-                    
-                    try: os.remove(temp_vid) 
-                    except OSError: pass
+                        logger.debug(f"[{primary_provider}] VLM rejected candidate. Peak Score: {peak_score:.2f}")
+                        # Keep track of the absolute highest-scoring sub-threshold candidate (Fallback logic)
+                        if peak_score > 0.0 and start_t < end_t:
+                            if not best_fallback or peak_score > best_fallback[0]:
+                                if best_fallback:
+                                    try: os.remove(best_fallback[2])
+                                    except OSError: pass
+                                best_fallback = (peak_score, query, temp_vid, start_t, end_t)
+                            else:
+                                try: os.remove(temp_vid)
+                                except OSError: pass
+                        else:
+                            try: os.remove(temp_vid)
+                            except OSError: pass
+
+        # Absolute Fallback: If no exact match was found across all queries, use the best evaluated candidate.
+        if best_fallback:
+            peak_score, query, temp_vid, start_t, end_t = best_fallback
+            logger.warning(f"[{primary_provider}] No exact match found. Extracting BEST fallback candidate (Score: {peak_score:.2f})")
+            final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
+            if final_path:
+                return query, final_path, temp_vid, end_t
+            else:
+                try: os.remove(temp_vid)
+                except OSError: pass
                     
         return "", "", "", 0.0
 
