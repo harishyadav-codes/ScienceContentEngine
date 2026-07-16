@@ -47,16 +47,17 @@ except ImportError:
 
 # Attempt to import config safely
 try:
-    from config import (
-        GITHUB_TOKEN, GEMINI_KEY, MAX_DAILY_CALLS, USAGE_FILE, SCIENCE_FEEDS
-    )
+    from config import GITHUB_TOKEN, GEMINI_KEY, MAX_DAILY_CALLS, USAGE_FILE
 except ImportError:
     GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
     GEMINI_KEY = os.getenv("GEMINI_KEY", "")
     MAX_DAILY_CALLS = int(os.getenv("MAX_DAILY_CALLS", 100))
     USAGE_FILE = os.getenv("USAGE_FILE", "ai_usage.json")
-    # --- REPLACED: SCIENCE_FEEDS ---
-    # Utilizing EurekAlert & Phys.org for premium, peer-reviewed scientific diversity.
+
+# Gracefully handle the categorized science feeds
+try:
+    from config import SCIENCE_FEEDS_BY_CATEGORY
+except ImportError:
     SCIENCE_FEEDS_BY_CATEGORY = {
         "space_physics": [
             "https://phys.org/rss-feed/space-news/astronomy/",
@@ -220,6 +221,10 @@ class UsageTracker:
 # ==============================================================================
 
 session = requests.Session()
+# Inject standard browser User-Agent to prevent 403 Forbidden blocks from EurekAlert/Phys.org
+session.headers.update({
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+})
 _retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=_retries))
 
@@ -256,10 +261,6 @@ class NetworkClient:
 
     @staticmethod
     def get_youtube_growth_analytics() -> Dict[str, str]:
-        """
-        Pulls recent uploads, sorts by top views, and extracts the highest-performing 
-        topic per category to provide the AI with a diversified success matrix.
-        """
         if not os.path.exists("youtube_token.json"): return {}
         try:
             creds = Credentials.from_authorized_user_file('youtube_token.json')
@@ -312,7 +313,7 @@ class NetworkClient:
         except Exception as e: 
             logger.warning(f"Analytics fetch error: {e}")
             return {}
-            
+
     @staticmethod
     def ask_llm_with_retry(prompt_text: str, agent_name: str, expect_json: bool = True) -> Optional[str]:
         UsageTracker.check_daily_limit()
@@ -491,6 +492,7 @@ class ProviderPlanningEngine:
         ]
         self._matrix = matrix_list
         self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
+
     def get_provider_capability(self, provider_name: str) -> Optional[ProviderCapabilityMatrix]:
         return self._provider_map.get(provider_name.lower())
 
@@ -592,6 +594,182 @@ class SearchQueryGenerationEngine:
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         
         return f"{best_query}{negatives}".strip()
+
+class HierarchicalQueryEngine:
+    @staticmethod
+    def generate_queries(vag: VisualAssetGraphNode, global_subject: str, provider: str = "") -> Dict[int, List[str]]:
+        subj = ValidationEngine.sanitize_abstract_words(vag.primary_entity) or ValidationEngine.sanitize_abstract_words(global_subject)
+        actions = [ValidationEngine.sanitize_abstract_words(a) for a in vag.visible_actions if a]
+        env = ValidationEngine.sanitize_abstract_words(vag.environment)
+        secs = [ValidationEngine.sanitize_abstract_words(e) for e in vag.secondary_entities if e]
+        sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
+        search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
+        
+        stage_1, stage_2, stage_3 = [], [], []
+
+        is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
+
+        if is_inst:
+            if sci_tags:
+                stage_1.append(f"{subj} {sci_tags[0]}")
+                stage_1.append(f"{sci_tags[0]}")
+            stage_1.append(f"{subj} {env}")
+            for a in actions: stage_2.append(f"{subj} {a}")
+            stage_3.append(subj)
+        else:
+            if search_tags:
+                stage_1.append(search_tags[0])
+                if len(search_tags) > 1:
+                    stage_1.append(search_tags[1])
+
+            if actions:
+                for a in actions:
+                    if env: stage_1.append(f"{subj} {a} {env}")
+                    if secs: stage_1.append(f"{subj} {a} {secs[0]}")
+                    stage_2.append(f"{subj} {a}")
+            if secs and env: stage_1.append(f"{subj} {secs[0]} {env}")
+            if env: stage_2.append(f"{subj} {env}")
+            if secs:
+                for s in secs: stage_2.append(f"{subj} {s}")
+
+            if search_tags:
+                for t in search_tags: stage_2.append(t)
+
+            stage_3.append(subj)
+            if env: stage_3.append(env)
+            global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
+            if global_subj_clean: stage_3.append(global_subj_clean)
+
+        def clean_list(q_list: List[str]) -> List[str]:
+            cleaned, seen = [], set()
+            max_words = 4 if is_inst else 2
+            for q in q_list:
+                sanitized_q = ValidationEngine.sanitize_abstract_words(q)
+                words = sanitized_q.split()
+                if not words: continue
+                final_q = " ".join(list(dict.fromkeys(words))[:max_words])
+                if final_q and final_q not in seen:
+                    seen.add(final_q)
+                    cleaned.append(final_q)
+            return cleaned
+
+        return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
+
+class APIFetchers:
+    @staticmethod
+    def fetch_institutional(query: str, agency: str) -> List[Dict]:
+        candidates = []
+        try:
+            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
+            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
+            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
+            res = session.get(url, timeout=10)
+            if res.status_code != 200: return []
+            
+            for item in res.json().get("collection", {}).get("items", [])[:15]: 
+                href = str(item.get("href", "")).replace("http://", "https://")
+                if not href: continue
+                
+                coll_res = session.get(href, timeout=5)
+                if coll_res.status_code != 200: continue
+                links = coll_res.json()
+                
+                mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
+                mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else (2 if "~medium.mp4" in x else 3)))
+                
+                if mp4s:
+                    candidates.append({
+                        "url": mp4s, 
+                        "title": item.get("data", [{}])[0].get("title", ""),
+                        "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
+                        "description": item.get("data", [{}])[0].get("description", ""),
+                        "duration": 30.0
+                    })
+        except Exception as e: 
+            logger.warning(f"Institutional API Fetch Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_pexels(query: str) -> List[Dict]:
+        key = os.getenv("PEXELS_API_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15"
+            res = session.get(url, headers={"Authorization": key}, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("videos", []):
+                    files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
+                    if files:
+                        candidates.append({
+                            "url": [f.get("link") for f in files[:3]],
+                            "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
+                            "tags": "", 
+                            "description": v.get("user", {}).get("name", ""),
+                            "width": v.get("width", 0),
+                            "height": v.get("height", 0),
+                            "duration": v.get("duration", 0),
+                            "views": 0 
+                        })
+        except Exception as e: 
+            logger.warning(f"Pexels API Fetch Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_pixabay(query: str) -> List[Dict]:
+        key = os.getenv("PIXABAY_API_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15"
+            res = session.get(url, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("hits", []):
+                    urls = []
+                    if v.get("videos", {}).get("large", {}).get("url"): urls.append(v["videos"]["large"]["url"])
+                    if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
+                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
+                    if urls:
+                        candidates.append({
+                            "url": urls,
+                            "title": "",
+                            "tags": v.get("tags", ""),
+                            "description": "",
+                            "width": v.get("videos", {}).get("large", {}).get("width", 0),
+                            "height": v.get("videos", {}).get("large", {}).get("height", 0),
+                            "duration": v.get("duration", 0),
+                            "views": v.get("views", 0)
+                        })
+        except Exception as e: 
+            logger.warning(f"Pixabay API Fetch Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_coverr(query: str) -> List[Dict]:
+        key = os.getenv("COVERR_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
+            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("hits", []):
+                    mp4_url = v.get("urls", {}).get("mp4")
+                    if mp4_url:
+                        candidates.append({
+                            "url": [mp4_url], 
+                            "title": v.get("title", ""),
+                            "tags": "", 
+                            "description": v.get("description", ""),
+                            "width": 1920, 
+                            "height": 1080,
+                            "duration": v.get("duration", 15),
+                            "views": v.get("views", 0)
+                        })
+        except Exception as e: 
+            logger.warning(f"Coverr API Fetch Error: {e}")
+        return candidates
+
 # ==============================================================================
 # MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
 # ==============================================================================
@@ -601,7 +779,6 @@ class AgentWorkflows:
     def run_knowledge_agent(candidates: List[Dict], analytics: Dict[str, str], recent_categories: List[str]) -> Optional[EntityGraph]:
         formatted_cands = "".join([f"[{i}] [{c.get('category', 'general')}] {c['title']} - {c['summary'][:150]}...\n" for i, c in enumerate(candidates)])
         
-        # Format the analytics and exclusions cleanly
         analytics_str = "\n".join([f"- {k.upper()}: Best past topic was '{v}'" for k, v in analytics.items()]) if analytics else "No historical data available."
         exclusion_str = ", ".join(recent_categories) if recent_categories else "None"
         
@@ -1266,7 +1443,6 @@ class HierarchicalQueryEngine:
             global_subj_clean = ValidationEngine.sanitize_abstract_words(global_subject)
             if global_subj_clean: stage_3.append(global_subj_clean)
 
-        # FIX: Properly indented nested function to retain closure access to 'is_inst'
         def clean_list(q_list: List[str]) -> List[str]:
             cleaned, seen = [], set()
             max_words = 4 if is_inst else 2
@@ -1302,12 +1478,11 @@ class APIFetchers:
                 links = coll_res.json()
                 
                 mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
-                # Sort: orig -> large -> medium -> mobile. This structured array enables graceful fallback downloading.
                 mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else (2 if "~medium.mp4" in x else 3)))
                 
                 if mp4s:
                     candidates.append({
-                        "url": mp4s, # Passing the ordered list of URL tiers
+                        "url": mp4s, 
                         "title": item.get("data", [{}])[0].get("title", ""),
                         "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
                         "description": item.get("data", [{}])[0].get("description", ""),
@@ -1330,7 +1505,7 @@ class APIFetchers:
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
-                            "url": [f.get("link") for f in files[:3]], # Top 3 resolutions
+                            "url": [f.get("link") for f in files[:3]],
                             "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
                             "tags": "", 
                             "description": v.get("user", {}).get("name", ""),
@@ -1385,7 +1560,7 @@ class APIFetchers:
                     mp4_url = v.get("urls", {}).get("mp4")
                     if mp4_url:
                         candidates.append({
-                            "url": [mp4_url], # FIX: Must be a list for the parallel lazy downloader
+                            "url": [mp4_url], 
                             "title": v.get("title", ""),
                             "tags": "", 
                             "description": v.get("description", ""),
@@ -1403,7 +1578,7 @@ class VLMVideoRetrievalOrchestrator:
     def _download_lazy(urls: Any) -> Optional[str]:
         """
         Accelerated Parallel Chunk Downloader.
-        Supports URL tiering, Pre-flight size checking, and global 60-second timeouts to prevent hanging.
+        Supports URL tiering, Pre-flight size checking, and global timeouts to prevent hanging.
         """
         if isinstance(urls, str): urls = [urls]
         temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
@@ -1418,7 +1593,6 @@ class VLMVideoRetrievalOrchestrator:
                 size = int(head_resp.headers.get('content-length', 0))
                 accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
                 
-                # Strict 400MB threshold. Archival orig.mp4 files larger than this are skipped if a fallback tier exists.
                 if size > 400 * 1024 * 1024 and url != urls[-1]:
                     logger.debug(f"Skipping oversized file ({size//1048576}MB), falling back to lower quality tier.")
                     continue
@@ -1438,14 +1612,12 @@ class VLMVideoRetrievalOrchestrator:
                             r.raise_for_status()
                             return i, r.content
 
-                    # Cross-platform safe file pre-allocation
                     with open(temp_path, "wb") as f:
                         f.seek(max(0, size - 1))
                         f.write(b'\0')
                         
                     with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
                         futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
-                        # 60 Second Strict Deadline
                         for future in concurrent.futures.as_completed(futures, timeout=100):
                             i, chunk_data = future.result()
                             with open(temp_path, "r+b") as f:
@@ -1583,7 +1755,7 @@ class VLMVideoRetrievalOrchestrator:
                 candidates = []
                 if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
                 elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
-                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query)
+                elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query) 
                 elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                 
                 if not candidates: continue
