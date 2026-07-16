@@ -1,11 +1,11 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V87.0 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V86.9 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
 # Focus: Maximizing precision and recall against stock databases using Fragmented Retrieval.
-# CV Update: Max Bot-Evasion, Landscape-Only, Image Fallbacks, Universal Best-Match.
+# CV Update: Stealth Bot Evasion, Landscape Strict, 3-Tier Image/Continuation Fallback.
 # ==============================================================================
 
 import os
@@ -220,22 +220,29 @@ class UsageTracker:
 # MODULE 3: NETWORK CLIENT & TELEMETRY (Infrastructure Layer)
 # ==============================================================================
 
+# MAXIMUM STEALTH BOT EVASION: Dynamic User-Agent Rotation & Browser Handshake Headers
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:123.0) Gecko/20100101 Firefox/123.0",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 Edg/122.0.0.0"
+]
+
 session = requests.Session()
-# MAXIMUM BOT EVASION: Comprehensive Headers mimicking a legitimate Chrome execution.
 session.headers.update({
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-    "Accept-Language": "en-US,en;q=0.9",
+    "User-Agent": random.choice(USER_AGENTS),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
     "Accept-Encoding": "gzip, deflate, br",
-    "Connection": "keep-alive",
     "Upgrade-Insecure-Requests": "1",
     "Sec-Fetch-Dest": "document",
     "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": "none",
-    "Sec-Fetch-User": "?1",
-    "Cache-Control": "max-age=0",
+    "Sec-Fetch-Site": "cross-site",
+    "Connection": "keep-alive",
     "DNT": "1"
 })
+
 _retries = Retry(total=4, backoff_factor=1.0, status_forcelist=[429, 500, 502, 503, 504])
 session.mount('https://', HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=_retries))
 
@@ -547,7 +554,7 @@ class ProviderPlanningEngine:
 class SearchQueryGenerationEngine:
     @staticmethod
     def _is_institutional(provider_name: str) -> bool:
-        # Strict inclusion. NOAA dropped so it generates short stock queries.
+        # NOAA/Coverr strictly removed from institutional to force short 2-word queries
         return provider_name.upper() in ["NASA", "USGS", "ESA"]
 
     @staticmethod
@@ -602,7 +609,6 @@ class SearchQueryGenerationEngine:
             candidates.append(f"{global_subject} background")
         
         words = candidates[0].split()
-        
         max_words = 4 if is_inst else 2
         best = " ".join(list(dict.fromkeys(words))[:max_words])
         
@@ -706,42 +712,6 @@ class APIFetchers:
         return candidates
 
     @staticmethod
-    def fetch_institutional_images(query: str, agency: str) -> List[Dict]:
-        candidates = []
-        try:
-            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
-            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=image"
-            res = session.get(url, timeout=10)
-            if res.status_code != 200: return []
-            
-            for item in res.json().get("collection", {}).get("items", [])[:15]: 
-                href = str(item.get("href", "")).replace("http://", "https://")
-                if not href: continue
-                
-                coll_res = session.get(href, timeout=5)
-                if coll_res.status_code != 200: continue
-                links = coll_res.json()
-                
-                jpgs = [l.replace("http://", "https://") for l in links if l.endswith(".jpg") or l.endswith(".jpeg")]
-                jpgs = sorted(jpgs, key=lambda x: 0 if "~orig" in x else (1 if "~large" in x else (2 if "~medium" in x else 3)))
-                
-                if jpgs:
-                    candidates.append({
-                        "url": jpgs, 
-                        "title": item.get("data", [{}])[0].get("title", ""),
-                        "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
-                        "description": item.get("data", [{}])[0].get("description", ""),
-                        "width": 1920,
-                        "height": 1080,
-                        "duration": 5.0,
-                        "views": 0
-                    })
-        except Exception as e: 
-            logger.warning(f"Institutional Image API Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
     def fetch_pexels(query: str) -> List[Dict]:
         key = os.getenv("PEXELS_API_KEY")
         if not key: return []
@@ -751,6 +721,7 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
+                    # Hard landscape validation
                     if v.get("width", 0) <= v.get("height", 0): continue
                     
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
@@ -770,36 +741,6 @@ class APIFetchers:
         return candidates
 
     @staticmethod
-    def fetch_pexels_images(query: str) -> List[Dict]:
-        key = os.getenv("PEXELS_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://api.pexels.com/v1/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
-            res = session.get(url, headers={"Authorization": key}, timeout=10)
-            if res.status_code == 200:
-                for p in res.json().get("photos", []):
-                    if p.get("width", 0) <= p.get("height", 0): continue
-                    
-                    urls = []
-                    if p.get("src", {}).get("original"): urls.append(p["src"]["original"])
-                    if p.get("src", {}).get("large2x"): urls.append(p["src"]["large2x"])
-                    if urls:
-                        candidates.append({
-                            "url": urls,
-                            "title": p.get("alt", ""),
-                            "tags": "", 
-                            "description": p.get("photographer", ""),
-                            "width": p.get("width", 0),
-                            "height": p.get("height", 0),
-                            "duration": 5.0,
-                            "views": 0 
-                        })
-        except Exception as e: 
-            logger.warning(f"Pexels Image Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
     def fetch_pixabay(query: str) -> List[Dict]:
         key = os.getenv("PIXABAY_API_KEY")
         if not key: return []
@@ -810,11 +751,13 @@ class APIFetchers:
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
                     large_vid = v.get("videos", {}).get("large", {})
+                    # Hard landscape validation
                     if large_vid.get("width", 0) <= large_vid.get("height", 0): continue
                     
                     urls = []
                     if large_vid.get("url"): urls.append(large_vid["url"])
                     if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
+                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
                     
                     if urls:
                         candidates.append({
@@ -829,32 +772,6 @@ class APIFetchers:
                         })
         except Exception as e: 
             logger.warning(f"Pixabay API Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
-    def fetch_pixabay_images(query: str) -> List[Dict]:
-        key = os.getenv("PIXABAY_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://pixabay.com/api/?key={key}&q={requests.utils.quote(query)}&image_type=photo&orientation=horizontal&per_page=15"
-            res = session.get(url, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    if v.get("imageWidth", 0) <= v.get("imageHeight", 0): continue
-                    if v.get("largeImageURL"):
-                        candidates.append({
-                            "url": [v["largeImageURL"]],
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": v.get("imageWidth", 0),
-                            "height": v.get("imageHeight", 0),
-                            "duration": 5.0,
-                            "views": v.get("views", 0)
-                        })
-        except Exception as e: 
-            logger.warning(f"Pixabay Image Fetch Error: {e}")
         return candidates
 
     @staticmethod
@@ -881,6 +798,64 @@ class APIFetchers:
                         })
         except Exception as e: 
             logger.warning(f"Coverr API Fetch Error: {e}")
+        return candidates
+
+    # --- TIER 2 FALLBACK IMAGE FETCHERS ---
+    @staticmethod
+    def fetch_institutional_images(query: str, agency: str) -> List[Dict]:
+        candidates = []
+        try:
+            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
+            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
+            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=image"
+            res = session.get(url, timeout=10)
+            if res.status_code == 200:
+                for item in res.json().get("collection", {}).get("items", [])[:10]:
+                    href = str(item.get("href", "")).replace("http://", "https://")
+                    coll_res = session.get(href, timeout=5)
+                    if coll_res.status_code == 200:
+                        links = coll_res.json()
+                        jpgs = [l.replace("http://", "https://") for l in links if l.endswith(".jpg") or l.endswith(".png")]
+                        jpgs = sorted(jpgs, key=lambda x: 0 if "~orig" in x else (1 if "~large" in x else 2))
+                        if jpgs:
+                            candidates.append({"url": jpgs[0], "title": item.get("data", [{}])[0].get("title", "")})
+        except Exception as e:
+            logger.warning(f"Inst Image API Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_pexels_images(query: str) -> List[Dict]:
+        key = os.getenv("PEXELS_API_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://api.pexels.com/v1/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
+            res = session.get(url, headers={"Authorization": key}, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("photos", []):
+                    if v.get("width", 0) > v.get("height", 0):
+                        img_url = v.get("src", {}).get("large2x") or v.get("src", {}).get("large") or v.get("src", {}).get("original")
+                        if img_url:
+                            candidates.append({"url": img_url, "title": ""})
+        except Exception as e:
+            logger.warning(f"Pexels Image API Error: {e}")
+        return candidates
+
+    @staticmethod
+    def fetch_pixabay_images(query: str) -> List[Dict]:
+        key = os.getenv("PIXABAY_API_KEY")
+        if not key: return []
+        candidates = []
+        try:
+            url = f"https://pixabay.com/api/?key={key}&q={requests.utils.quote(query)}&image_type=photo&orientation=horizontal&per_page=15"
+            res = session.get(url, timeout=10)
+            if res.status_code == 200:
+                for v in res.json().get("hits", []):
+                    img_url = v.get("largeImageURL") or v.get("webformatURL")
+                    if img_url:
+                        candidates.append({"url": img_url, "title": ""})
+        except Exception as e:
+            logger.warning(f"Pixabay Image API Error: {e}")
         return candidates
 
 # ==============================================================================
@@ -1246,35 +1221,30 @@ class VLMEngine:
             return 0.0
 
     @classmethod
-    def evaluate_image(cls, image_path: str, text_prompt: str, threshold: float = 0.22) -> Tuple[bool, float]:
-        """Secondary Fallback: Evaluates static images if no perfect video match is found."""
+    def evaluate_image(cls, image_path: str, text_prompt: str) -> float:
         if not cls._loaded: cls.load()
-        if not cls._loaded: return True, 1.0
+        if not cls._loaded: return 1.0
+
+        import torch
+        import torch.nn.functional as F
+        from PIL import Image
 
         try:
-            from PIL import Image
-            import torch
-            import torch.nn.functional as F
-            
-            img = Image.open(image_path).convert('RGB')
-            
+            img = Image.open(image_path).convert("RGB")
             with torch.no_grad():
                 text_inputs = cls._processor(text=[text_prompt], return_tensors="pt", padding=True, truncation=True).to(cls._device)
                 raw_t_out = cls._model.get_text_features(**text_inputs)
-                text_embeds = cls._extract_valid_embeddings(raw_t_out)
-                text_embeds = F.normalize(text_embeds, p=2, dim=-1, eps=1e-8)
-                
+                text_embeds = F.normalize(cls._extract_valid_embeddings(raw_t_out), p=2, dim=-1)
+
                 i_inputs = cls._processor(images=[img], return_tensors="pt").to(cls._device)
                 raw_i_out = cls._model.get_image_features(**i_inputs)
-                i_embeds = cls._extract_valid_embeddings(raw_i_out)
-                i_embeds = F.normalize(i_embeds, p=2, dim=-1, eps=1e-8)
-                
-                sim = F.cosine_similarity(i_embeds, text_embeds, dim=-1).item()
-                
-            return (sim >= threshold), float(sim)
+                i_embeds = F.normalize(cls._extract_valid_embeddings(raw_i_out), p=2, dim=-1)
+
+                sim = F.cosine_similarity(i_embeds, text_embeds, dim=-1)
+                return float(sim.item())
         except Exception as e:
-            logger.error(f"Image VLM extraction exception: {e}")
-            return False, 0.0
+            logger.error(f"VLM Image evaluate error: {e}")
+            return 0.0
 
     @classmethod
     def evaluate_and_locate(cls, video_path: str, text_prompt: str, threshold: float = 0.22, window_sec: int = 4) -> Tuple[bool, float, float, float]:
@@ -1351,6 +1321,7 @@ class VLMEngine:
             best_c_t = coarse_times[best_c_idx]
             best_c_score = cos_sim_coarse[best_c_idx]
 
+            # If score is terrible, still return the boundaries so we can extract it if absolutely necessary
             if best_c_score < threshold * 0.7:
                 return False, best_c_t, min(duration_sec, best_c_t + window_sec), best_c_score
 
@@ -1599,224 +1570,77 @@ class HierarchicalQueryEngine:
 
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
 
-class APIFetchers:
+class VLMImageRetrievalOrchestrator:
     @staticmethod
-    def fetch_institutional(query: str, agency: str) -> List[Dict]:
-        candidates = []
+    def _download_image(url: str) -> Optional[str]:
         try:
-            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
-            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
-            res = session.get(url, timeout=10)
-            if res.status_code != 200: return []
+            temp_path = os.path.join(tempfile.gettempdir(), f"vlm_img_{uuid.uuid4().hex[:8]}.jpg")
+            with session.get(url, stream=True, timeout=15) as r:
+                r.raise_for_status()
+                with open(temp_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+            return temp_path if os.path.getsize(temp_path) > 0 else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def retrieve_image(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, providers_to_try: List[str]) -> Tuple[str, str]:
+        best_score = -1.0
+        best_img_path = ""
+        best_query = ""
+        
+        eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
+
+        for primary_provider in providers_to_try:
+            queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
             
-            for item in res.json().get("collection", {}).get("items", [])[:15]: 
-                href = str(item.get("href", "")).replace("http://", "https://")
-                if not href: continue
-                
-                coll_res = session.get(href, timeout=5)
-                if coll_res.status_code != 200: continue
-                links = coll_res.json()
-                
-                mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
-                mp4s = sorted(mp4s, key=lambda x: 0 if "~orig.mp4" in x else (1 if "~large.mp4" in x else (2 if "~medium.mp4" in x else 3)))
-                
-                if mp4s:
-                    candidates.append({
-                        "url": mp4s, 
-                        "title": item.get("data", [{}])[0].get("title", ""),
-                        "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
-                        "description": item.get("data", [{}])[0].get("description", ""),
-                        "duration": 30.0
-                    })
-        except Exception as e: 
-            logger.warning(f"Institutional API Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
-    def fetch_institutional_images(query: str, agency: str) -> List[Dict]:
-        candidates = []
-        try:
-            clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
-            url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=image"
-            res = session.get(url, timeout=10)
-            if res.status_code != 200: return []
-            
-            for item in res.json().get("collection", {}).get("items", [])[:15]: 
-                href = str(item.get("href", "")).replace("http://", "https://")
-                if not href: continue
-                
-                coll_res = session.get(href, timeout=5)
-                if coll_res.status_code != 200: continue
-                links = coll_res.json()
-                
-                jpgs = [l.replace("http://", "https://") for l in links if l.endswith(".jpg") or l.endswith(".jpeg")]
-                jpgs = sorted(jpgs, key=lambda x: 0 if "~orig" in x else (1 if "~large" in x else (2 if "~medium" in x else 3)))
-                
-                if jpgs:
-                    candidates.append({
-                        "url": jpgs, 
-                        "title": item.get("data", [{}])[0].get("title", ""),
-                        "tags": " ".join(item.get("data", [{}])[0].get("keywords", [])),
-                        "description": item.get("data", [{}])[0].get("description", ""),
-                        "width": 1920,
-                        "height": 1080,
-                        "duration": 5.0,
-                        "views": 0
-                    })
-        except Exception as e: 
-            logger.warning(f"Institutional Image API Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
-    def fetch_pexels(query: str) -> List[Dict]:
-        key = os.getenv("PEXELS_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
-            res = session.get(url, headers={"Authorization": key}, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("videos", []):
-                    if v.get("width", 0) <= v.get("height", 0): continue
+            for stage in [1, 2, 3]:
+                queries = queries_by_stage.get(stage, [])
+                for query in queries:
+                    logger.info(f"[{primary_provider}] VLM Image Search Stage {stage} | Query: '{query}'")
+                    candidates = []
                     
-                    files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
-                    if files:
-                        candidates.append({
-                            "url": [f.get("link") for f in files[:3]],
-                            "title": v.get("url", "").split("/")[-2].replace("-", " ") if v.get("url") else "",
-                            "tags": "", 
-                            "description": v.get("user", {}).get("name", ""),
-                            "width": v.get("width", 0),
-                            "height": v.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": 0 
-                        })
-        except Exception as e: 
-            logger.warning(f"Pexels API Fetch Error: {e}")
-        return candidates
-
-    @staticmethod
-    def fetch_pexels_images(query: str) -> List[Dict]:
-        key = os.getenv("PEXELS_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://api.pexels.com/v1/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
-            res = session.get(url, headers={"Authorization": key}, timeout=10)
-            if res.status_code == 200:
-                for p in res.json().get("photos", []):
-                    if p.get("width", 0) <= p.get("height", 0): continue
+                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]:
+                        candidates = APIFetchers.fetch_institutional_images(query, primary_provider)
+                    elif primary_provider == "Pexels":
+                        candidates = APIFetchers.fetch_pexels_images(query)
+                    elif primary_provider == "Pixabay":
+                        candidates = APIFetchers.fetch_pixabay_images(query)
                     
-                    urls = []
-                    if p.get("src", {}).get("original"): urls.append(p["src"]["original"])
-                    if p.get("src", {}).get("large2x"): urls.append(p["src"]["large2x"])
-                    if urls:
-                        candidates.append({
-                            "url": urls,
-                            "title": p.get("alt", ""),
-                            "tags": "", 
-                            "description": p.get("photographer", ""),
-                            "width": p.get("width", 0),
-                            "height": p.get("height", 0),
-                            "duration": 5.0,
-                            "views": 0 
-                        })
-        except Exception as e: 
-            logger.warning(f"Pexels Image Fetch Error: {e}")
-        return candidates
+                    if not candidates: continue
 
-    @staticmethod
-    def fetch_pixabay(query: str) -> List[Dict]:
-        key = os.getenv("PIXABAY_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15"
-            res = session.get(url, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    large_vid = v.get("videos", {}).get("large", {})
-                    if large_vid.get("width", 0) <= large_vid.get("height", 0): continue
-                    
-                    urls = []
-                    if large_vid.get("url"): urls.append(large_vid["url"])
-                    if v.get("videos", {}).get("medium", {}).get("url"): urls.append(v["videos"]["medium"]["url"])
-                    if v.get("videos", {}).get("small", {}).get("url"): urls.append(v["videos"]["small"]["url"])
-                    
-                    if urls:
-                        candidates.append({
-                            "url": urls,
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": large_vid.get("width", 0),
-                            "height": large_vid.get("height", 0),
-                            "duration": v.get("duration", 0),
-                            "views": v.get("views", 0)
-                        })
-        except Exception as e: 
-            logger.warning(f"Pixabay API Fetch Error: {e}")
-        return candidates
+                    for cand in candidates[:5]:
+                        temp_img = VLMImageRetrievalOrchestrator._download_image(cand["url"])
+                        if not temp_img: continue
 
-    @staticmethod
-    def fetch_pixabay_images(query: str) -> List[Dict]:
-        key = os.getenv("PIXABAY_API_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://pixabay.com/api/?key={key}&q={requests.utils.quote(query)}&image_type=photo&orientation=horizontal&per_page=15"
-            res = session.get(url, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    if v.get("imageWidth", 0) <= v.get("imageHeight", 0): continue
-                    if v.get("largeImageURL"):
-                        candidates.append({
-                            "url": [v["largeImageURL"]],
-                            "title": "",
-                            "tags": v.get("tags", ""),
-                            "description": "",
-                            "width": v.get("imageWidth", 0),
-                            "height": v.get("imageHeight", 0),
-                            "duration": 5.0,
-                            "views": v.get("views", 0)
-                        })
-        except Exception as e: 
-            logger.warning(f"Pixabay Image Fetch Error: {e}")
-        return candidates
+                        score = VLMEngine.evaluate_image(temp_img, eval_text)
+                        if score > best_score:
+                            best_score = score
+                            best_query = query
+                            if best_img_path and best_img_path != temp_img and os.path.exists(best_img_path):
+                                try: os.remove(best_img_path)
+                                except OSError: pass
+                            best_img_path = temp_img
+                        else:
+                            try: os.remove(temp_img)
+                            except OSError: pass
+                            
+                        if score >= 0.22:
+                            logger.info(f"[{primary_provider}] Image Match! Score: {score:.2f}")
+                            return best_query, best_img_path
+                            
+        if best_img_path and best_score > 0.0:
+            logger.info(f"[FALLBACK] Using best image overall (Score: {best_score:.2f})")
+            return best_query, best_img_path
 
-    @staticmethod
-    def fetch_coverr(query: str) -> List[Dict]:
-        key = os.getenv("COVERR_KEY")
-        if not key: return []
-        candidates = []
-        try:
-            url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
-            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
-            if res.status_code == 200:
-                for v in res.json().get("hits", []):
-                    mp4_url = v.get("urls", {}).get("mp4")
-                    if mp4_url:
-                        candidates.append({
-                            "url": [mp4_url], 
-                            "title": v.get("title", ""),
-                            "tags": "", 
-                            "description": v.get("description", ""),
-                            "width": 1920, 
-                            "height": 1080,
-                            "duration": v.get("duration", 15),
-                            "views": v.get("views", 0)
-                        })
-        except Exception as e: 
-            logger.warning(f"Coverr API Fetch Error: {e}")
-        return candidates
+        return "", ""
 
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
-    def _download_lazy(urls: Any, ext: str = ".mp4") -> Optional[str]:
+    def _download_lazy(urls: Any) -> Optional[str]:
         if isinstance(urls, str): urls = [urls]
-        temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}{ext}")
+        temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
         
         for url in urls:
             try:
@@ -1829,8 +1653,10 @@ class VLMVideoRetrievalOrchestrator:
                 accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
                 
                 if size > 400 * 1024 * 1024 and url != urls[-1]:
+                    logger.debug(f"Skipping oversized file ({size//1048576}MB), falling back to lower quality tier.")
                     continue
                     
+                logger.info(f"Downloading stream ({size//1048576}MB) via accelerated parallel pipeline...")
                 start_t = time.time()
                 
                 if size > 0 and accept_ranges:
@@ -1869,32 +1695,13 @@ class VLMVideoRetrievalOrchestrator:
                     return temp_path
                     
             except Exception as e:
-                logger.warning(f"Download failed for tier: {str(e)[:100]}")
+                logger.warning(f"Accelerated download failed for tier: {str(e)[:100]}")
                 if os.path.exists(temp_path):
                     try: os.remove(temp_path)
                     except: pass
                 continue 
                 
         return None
-
-    @staticmethod
-    def _convert_image_to_video(img_path: str, duration: float = 5.0) -> Optional[str]:
-        output_path = os.path.join(tempfile.gettempdir(), f"vlm_img_vid_{uuid.uuid4().hex[:8]}.mp4")
-        # Forces the static image into a strict high-quality 1080p landscape MP4 stream valid for main.py
-        cmd = [
-            "ffmpeg", "-y", "-loop", "1", "-i", img_path,
-            "-t", str(duration),
-            "-vf", "scale=-2:1080,format=yuv420p",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", output_path
-        ]
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                return output_path
-            return None
-        except Exception as e:
-            logger.error(f"Image to MP4 conversion failed: {e}")
-            return None
 
     @staticmethod
     def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
@@ -1908,12 +1715,13 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # Original Aspect Ratio strictly preserved (No Crop filtering applied).
+        # High quality and speed FFmpeg extraction. Vertical cropping explicitly removed.
+        # FIX: Replaced '-c:a aac' with '-an' to prevent fatal crashes on Coverr/NOAA stock clips missing audio tracks.
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_path
+            "-an", "-movflags", "+faststart", output_path
         ]
         
         try:
@@ -1942,10 +1750,9 @@ class VLMVideoRetrievalOrchestrator:
             for stage in [1, 2, 3]:
                 queries = queries_by_stage.get(stage, [])
                 for query in queries:
-                    logger.info(f"[{primary_provider}] VLM Video Search Stage {stage} | Query: '{query}'")
+                    logger.info(f"[{primary_provider}] VLM Search Stage {stage} | Query: '{query}'")
                     
                     candidates = []
-                    # Flawlessly routes NOAA into institutional fetching
                     if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, primary_provider)
                     elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
                     elif primary_provider == "Coverr": candidates = APIFetchers.fetch_coverr(query) 
@@ -1957,9 +1764,11 @@ class VLMVideoRetrievalOrchestrator:
                     top_k_candidates = ranked_candidates[:5]
                     
                     for cand in top_k_candidates:
-                        logger.info(f"[{primary_provider}] Evaluating Video Candidate | MetaScore: {cand.get('final_score', 0.0):.2f}")
-                        temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"], ext=".mp4")
-                        if not temp_vid: continue
+                        logger.info(f"[{primary_provider}] Evaluating Candidate | MetaScore: {cand.get('final_score', 0.0):.2f}")
+                        temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
+                        if not temp_vid: 
+                            logger.warning(f"[{primary_provider}] Candidate download failed or empty. Skipping.")
+                            continue
                         
                         passed, start_t, end_t, score = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                         
@@ -1980,74 +1789,18 @@ class VLMVideoRetrievalOrchestrator:
                                 except OSError: pass
                         
                         if passed:
-                            logger.info(f"[{primary_provider}] Exact Match! Score {score:.2f} >= Threshold. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
+                            logger.info(f"[{primary_provider}] Match! Score {score:.2f} >= Threshold. Extracting Segment: {start_t:.1f}s - {end_t:.1f}s")
                             final_path = VLMVideoRetrievalOrchestrator._extract_segment(best_vid_path, best_start, best_end)
-                            if final_path: return best_query, final_path, best_vid_path, best_end
+                            if final_path: 
+                                return best_query, final_path, best_vid_path, best_end
+                            else: 
+                                logger.error(f"[{primary_provider}] FFmpeg extraction produced empty output. Rejecting.")
                                 
         if best_vid_path and best_score > 0.0:
-            logger.info(f"[FALLBACK] No exact video match across all providers. Best matching Video: {best_provider} (Score: {best_score:.2f})")
+            logger.info(f"[FALLBACK] No exact match across providers. Using best candidate from {best_provider} (Score: {best_score:.2f})")
             final_path = VLMVideoRetrievalOrchestrator._extract_segment(best_vid_path, best_start, best_end)
-            if final_path: return best_query, final_path, best_vid_path, best_end
-
-        return "", "", "", 0.0
-
-    @staticmethod
-    def retrieve_image(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, providers_to_try: List[str]) -> Tuple[str, str, str, float]:
-        best_score = -1.0
-        best_img_path = ""
-        best_query = ""
-        best_provider = ""
-
-        eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
-        
-        for primary_provider in providers_to_try:
-            queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider)
-            
-            for stage in [1, 2, 3]:
-                queries = queries_by_stage.get(stage, [])
-                for query in queries:
-                    logger.info(f"[{primary_provider}] VLM Image Search Stage {stage} | Query: '{query}'")
-                    
-                    candidates = []
-                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional_images(query, primary_provider)
-                    elif primary_provider == "Pexels": candidates = APIFetchers.fetch_pexels_images(query)
-                    elif primary_provider == "Pixabay": candidates = APIFetchers.fetch_pixabay_images(query)
-                    
-                    if not candidates: continue
-                    
-                    ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
-                    top_k_candidates = ranked_candidates[:5]
-                    
-                    for cand in top_k_candidates:
-                        logger.info(f"[{primary_provider}] Evaluating Image Candidate | MetaScore: {cand.get('final_score', 0.0):.2f}")
-                        temp_img = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"], ext=".jpg")
-                        if not temp_img: continue
-                        
-                        passed, score = VLMEngine.evaluate_image(temp_img, eval_text)
-                        
-                        if score > best_score:
-                            best_score = score
-                            best_query = query
-                            best_provider = primary_provider
-                            
-                            if best_img_path and best_img_path != temp_img and os.path.exists(best_img_path):
-                                try: os.remove(best_img_path) 
-                                except OSError: pass
-                            best_img_path = temp_img
-                        else:
-                            if temp_img != best_img_path:
-                                try: os.remove(temp_img) 
-                                except OSError: pass
-                        
-                        if passed:
-                            logger.info(f"[{primary_provider}] Exact Image Match! Score {score:.2f} >= Threshold. Converting to Video Stream.")
-                            final_path = VLMVideoRetrievalOrchestrator._convert_image_to_video(best_img_path)
-                            if final_path: return best_query, final_path, best_img_path, score
-                                
-        if best_img_path and best_score > 0.0:
-            logger.info(f"[SECONDARY FALLBACK] No exact image match. Best matching Image: {best_provider} (Score: {best_score:.2f})")
-            final_path = VLMVideoRetrievalOrchestrator._convert_image_to_video(best_img_path)
-            if final_path: return best_query, final_path, best_img_path, best_score
+            if final_path:
+                return best_query, final_path, best_vid_path, best_end
 
         return "", "", "", 0.0
 
@@ -2075,7 +1828,7 @@ class LegacyCompatibilityAdapter:
         legacy_scenes = []
         ppe = ProviderPlanningEngine()
         
-        raw_assets_to_cleanup = set()
+        raw_videos_to_cleanup = set()
         previous_raw_video = ""
         previous_end_t = 0.0
         
@@ -2095,46 +1848,50 @@ class LegacyCompatibilityAdapter:
                 if not providers_to_try:
                     providers_to_try = ["Pexels", "Pixabay"]
                     
-                # 1. Primary Strategy: Videos (Best Overall Found)
+                # TIER 1: Universal Multi-Provider Video Search (Best Match)
                 q, path, raw_vid, end_t = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, providers_to_try)
+                
                 if path:
                     final_query = q
                     local_filepath = path
                     previous_raw_video = raw_vid
                     previous_end_t = end_t
-                    if raw_vid: raw_assets_to_cleanup.add(raw_vid)
+                    if raw_vid: raw_videos_to_cleanup.add(raw_vid)
                 else:
-                    # 2. Secondary Strategy: Images (Best Overall Found & Wrapped in MP4)
-                    q, path, raw_img, score = VLMVideoRetrievalOrchestrator.retrieve_image(vag, s2_node, global_subject, providers_to_try)
-                    if path:
-                        final_query = q
-                        local_filepath = path
-                        previous_raw_video = "" # Image prevents continuation
-                        if raw_img: raw_assets_to_cleanup.add(raw_img)
-                            
-                # 3. Tertiary Strategy: Scene Continuation from previous high-quality raw video
-                if not local_filepath and previous_raw_video and os.path.exists(previous_raw_video):
-                    logger.info(f"[TERTIARY FALLBACK] Extracting continuation from previous scene.")
-                    try:
-                        import cv2
-                        cap = cv2.VideoCapture(previous_raw_video)
-                        fps = cap.get(cv2.CAP_PROP_FPS)
-                        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-                        cap.release()
-                        dur_sec = frame_count / fps if fps > 0 else 0
-                        
-                        needed_duration = 3.5
-                        if dur_sec - previous_end_t >= needed_duration:
-                            c_start = previous_end_t
-                            c_end = min(dur_sec, previous_end_t + 5.0)
-                            c_path = VLMVideoRetrievalOrchestrator._extract_segment(previous_raw_video, c_start, c_end)
-                            if c_path:
-                                final_query = f"{global_subject} (continuation clip)"
-                                local_filepath = c_path
-                                previous_end_t = c_end
-                                logger.info(f"[SUCCESS] Scene {i+1} fulfilled using continuation ({c_start:.1f}s - {c_end:.1f}s).")
-                    except Exception as e:
-                        logger.warning(f"Continuation fallback failed: {e}")
+                    # TIER 2: Universal Multi-Provider Image Fallback
+                    logger.warning(f"[FALLBACK] No suitable videos found for Scene {i+1}. Attempting Image Fallback.")
+                    q_img, path_img = VLMImageRetrievalOrchestrator.retrieve_image(vag, s2_node, global_subject, providers_to_try)
+                    
+                    if path_img:
+                        final_query = q_img
+                        local_filepath = path_img
+                        # We used an image, so continuation pointers must be cleared for the NEXT scene
+                        previous_raw_video = ""
+                        previous_end_t = 0.0
+                    else:
+                        # TIER 3: Scene Continuation from previous high-quality raw video
+                        if previous_raw_video and os.path.exists(previous_raw_video):
+                            logger.info(f"[TERTIARY FALLBACK] Extracting continuation from previous scene for Scene {i+1}.")
+                            try:
+                                import cv2
+                                cap = cv2.VideoCapture(previous_raw_video)
+                                fps = cap.get(cv2.CAP_PROP_FPS)
+                                frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                                cap.release()
+                                dur_sec = frame_count / fps if fps > 0 else 0
+                                
+                                needed_duration = 3.5
+                                if dur_sec - previous_end_t >= needed_duration:
+                                    c_start = previous_end_t
+                                    c_end = min(dur_sec, previous_end_t + 5.0)
+                                    c_path = VLMVideoRetrievalOrchestrator._extract_segment(previous_raw_video, c_start, c_end)
+                                    if c_path:
+                                        final_query = f"{global_subject} (continuation clip)"
+                                        local_filepath = c_path
+                                        previous_end_t = c_end
+                                        logger.info(f"[SUCCESS] Scene {i+1} fulfilled using continuation ({c_start:.1f}s - {c_end:.1f}s).")
+                            except Exception as e:
+                                logger.warning(f"Continuation fallback failed: {e}")
 
                 if not final_query:
                     fallback_provider = providers_to_try[0]
@@ -2156,8 +1913,8 @@ class LegacyCompatibilityAdapter:
                 
             legacy_scenes.append(scene_dict)
 
-        for ra in raw_assets_to_cleanup:
-            try: os.remove(ra) 
+        for rv in raw_videos_to_cleanup:
+            try: os.remove(rv) 
             except OSError: pass
 
         return {
@@ -2192,6 +1949,7 @@ FALLBACK_SCRIPT = {
     "script_text_full": "What happens in a black hole? Time slows down."
 }
 
+# --- CATEGORY ROTATION STATE MANAGERS ---
 def get_recent_categories() -> List[str]:
     try:
         if os.path.exists("category_history.txt"):
@@ -2212,6 +1970,7 @@ def fetch_feed_with_category(feed_url: str, category: str) -> List[Dict]:
         e['category'] = category
     return entries
 
+# --- ORCHESTRATOR UPDATE ---
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
     posted_set = set(posted_links)
     candidates = []
@@ -2242,6 +2001,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     recent_categories = get_recent_categories()
     
     try:
+        # [STAGE 1] Knowledge Architect (Now with strict rotation enforcement)
         entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics_dict, recent_categories)
         if not entity_graph:
             return candidates[0], FALLBACK_SCRIPT
@@ -2252,22 +2012,28 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         else:
             selected_article = candidates[0]
             
+        # Update the rotation state file with the LLM's final choice
         save_used_category(entity_graph.scientific_domain)
         
+        # [STAGE 1.5] Scriptwriter (Elite Copywriting)
         script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
         if not script_lines:
             return selected_article, FALLBACK_SCRIPT
         
+        # [STAGE 2] Scene Graph Builder (Cinematic Visual Mapping)
         scenes = AgentWorkflows.run_scenegraph_agent(script_lines, entity_graph)
         if not scenes:
             return selected_article, FALLBACK_SCRIPT
             
         script_full = " ".join([s.script_text for s in scenes])
         
+        # [STAGE 3] Visual Asset Graph Generator
         retrieval_vags = AgentWorkflows.run_retrieval_agent(scenes, entity_graph.global_visual_ontology, entity_graph.global_subject)
         
+        # [STAGE 4] Metadata Generator
         metadata = AgentWorkflows.run_metadata_agent(selected_article['title'], script_full)
         
+        # [STAGE 5] Egress Compilation
         final_payload = LegacyCompatibilityAdapter.map_to_legacy_dict(
             scenes=scenes,
             retrieval_data=retrieval_vags,
