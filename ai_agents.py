@@ -480,15 +480,15 @@ class ProviderPlanningEngine:
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
     def __init__(self) -> None:
+        # Added mapping to explicitly ensure new feed categories match supported domains natively
         matrix_list = [
-            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
-            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
-            ProviderCapabilityMatrix("USGS", ["geology", "earth"], ["space", "biology"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
-            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology"], [], "REST_LITERAL", 0.90),
-            ProviderCapabilityMatrix("Coverr", ["technology", "general"], ["microbiology"], "REST_LITERAL", 0.75)
-            # Removed 'Archive' to prevent silent failures and malformed LUCENE syntax log spam.
+            ProviderCapabilityMatrix("NASA", ["space", "astrophysics", "aeronautics", "physics", "space_physics"], ["human", "lifestyle", "people"], "REST_LITERAL", 0.95),
+            ProviderCapabilityMatrix("ESA", ["space", "astrophysics", "earth", "space_physics", "earth_climate"], ["lifestyle", "people"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("NOAA", ["geology", "meteorology", "biology", "earth", "earth_climate", "biology_nature"], ["lifestyle", "space", "people"], "REST_LITERAL", 0.85),
+            ProviderCapabilityMatrix("USGS", ["geology", "earth", "earth_climate"], ["space", "biology"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pexels", ["technology", "biology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["specific mission", "telescope data", "ursus maritimus"], "REST_LITERAL", 0.80),
+            ProviderCapabilityMatrix("Pixabay", ["general", "technology", "biology", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], [], "REST_LITERAL", 0.90),
+            ProviderCapabilityMatrix("Coverr", ["technology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["microbiology"], "REST_LITERAL", 0.75)
         ]
         self._matrix = matrix_list
         self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
@@ -501,15 +501,25 @@ class ProviderPlanningEngine:
         word_count = len(target_entity.split())
         length_penalty = max(0.0, (word_count - 2) * 0.15)
         
-        domain_baselines = {"space": 0.85, "geology": 0.75, "biology": 0.60, "technology": 0.90, "general": 0.95}
+        # Updated baselines to securely lock onto the new semantic categories
+        domain_baselines = {
+            "space_physics": 0.85, 
+            "earth_climate": 0.75, 
+            "biology_nature": 0.60, 
+            "technology_robotics": 0.90, 
+            "human_body_health": 0.70,
+            "general": 0.95
+        }
+        
         aggregate_score = max(0.0, min(1.0, float(domain_baselines.get(domain, 0.50) - length_penalty)))
         requires_parallel = aggregate_score < 0.75
         
         scored = []
         for p in self._matrix:
-            if domain in p.supported_domains and not any(bt in target_entity.lower() for bt in p.banned_terms):
-                bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
-                scored.append((p.provider_name, p.base_reliability_score + bonus))
+            if any(sd in domain or domain in sd for sd in p.supported_domains):
+                if not any(bt in target_entity.lower() for bt in p.banned_terms):
+                    bonus = 0.20 if p.provider_name in ["NASA", "NOAA", "USGS", "ESA"] else 0.0
+                    scored.append((p.provider_name, p.base_reliability_score + bonus))
                 
         ranked = sorted(scored, key=lambda x: x[1], reverse=True)
         
@@ -531,8 +541,9 @@ class ProviderPlanningEngine:
 
 class SearchQueryGenerationEngine:
     @staticmethod
-    def _is_institutional(domain: str) -> bool:
-        return domain.lower() in ["space", "astrophysics", "physics", "geology", "earth"]
+    def _is_institutional(provider_name: str) -> bool:
+        # Correctly checks provider name against institutional aliases
+        return provider_name.upper() in ["NASA", "NOAA", "USGS", "ESA"]
 
     @staticmethod
     def _format_dialect(query: str, dialect: str) -> str:
@@ -587,6 +598,7 @@ class SearchQueryGenerationEngine:
         
         words = candidates[0].split()
         
+        # Flawlessly adapts query length: 4 words for Institutional APIs, 2 words for Stock APIs
         max_words = 4 if is_inst else 2
         best = " ".join(list(dict.fromkeys(words))[:max_words])
         
@@ -607,7 +619,7 @@ class HierarchicalQueryEngine:
         
         stage_1, stage_2, stage_3 = [], [], []
 
-        is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
+        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -699,6 +711,7 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
+                    # Sorts strictly by resolution to guarantee high-quality 4k/1080p outputs (often landscape)
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
@@ -1410,7 +1423,7 @@ class HierarchicalQueryEngine:
         
         stage_1, stage_2, stage_3 = [], [], []
 
-        is_inst = provider in ["NASA", "NOAA", "USGS", "ESA"]
+        is_inst = provider.upper() in ["NASA", "NOAA", "USGS", "ESA"]
 
         if is_inst:
             if sci_tags:
@@ -1502,6 +1515,7 @@ class APIFetchers:
             res = session.get(url, headers={"Authorization": key}, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("videos", []):
+                    # Sorts strictly by resolution to guarantee high-quality 4k/1080p outputs (often landscape)
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
                         candidates.append({
@@ -1646,6 +1660,8 @@ class VLMVideoRetrievalOrchestrator:
 
     @staticmethod
     def calculate_dynamic_smart_crop(video_path: str, start_t: float, end_t: float, target_w: int = 1080, target_h: int = 1920) -> str:
+        if not CV_AVAILABLE:
+            return f"scale=-1:{target_h},crop={target_w}:{target_h}"
         try:
             import cv2
             import numpy as np
@@ -1929,7 +1945,6 @@ def get_recent_categories() -> List[str]:
     try:
         if os.path.exists("category_history.txt"):
             with open("category_history.txt", "r", encoding="utf-8") as f:
-                # Keep the last 3 categories to ensure robust rotation across 5 categories
                 return [line.strip() for line in f.readlines() if line.strip()][-3:]
     except: pass
     return []
@@ -1951,14 +1966,12 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     posted_set = set(posted_links)
     candidates = []
     
-    # Flatten the categorized feeds into tasks
     tasks = []
     for category, urls in SCIENCE_FEEDS_BY_CATEGORY.items():
         for url in urls:
             tasks.append((url, category))
             
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        # Submit tasks with their designated category tag
         futures = [executor.submit(fetch_feed_with_category, url, cat) for url, cat in tasks]
         for future in concurrent.futures.as_completed(futures):
             try:
@@ -1973,7 +1986,6 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         return FALLBACK_ARTICLE, FALLBACK_SCRIPT
         
     random.shuffle(candidates)
-    # Give the LLM a highly diverse pool of 15 candidates across all categories
     candidates = candidates[:15] 
     
     analytics_dict = NetworkClient.get_youtube_growth_analytics()
