@@ -47,6 +47,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install --no-cache-dir -r requirements.txt
 
+      - name: Download spaCy model
+        run: python -m spacy download en_core_web_sm
+
       # 6. CACHE AI MODELS
       # Caches HuggingFace downloads so subsequent runs are faster and use less bandwidth
       - name: Cache AI Models (Whisper & Sentence Transformers)
