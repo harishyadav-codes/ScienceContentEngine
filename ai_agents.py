@@ -605,6 +605,7 @@ class ValidationEngine:
             
         return node
 
+
 class ContinuityEngine:
     @staticmethod
     def evaluate_spatial_delta(scene: Dict[str, Any], global_subject: str) -> str:
@@ -615,6 +616,7 @@ class ContinuityEngine:
             if not any(word in curr for word in prev.split()):
                 return f"{global_subject} {curr}"
         return curr if curr else global_subject
+
 
 # ==============================================================================
 # MODULE 5: DETERMINISTIC ENGINES & SEMANTIC GRAPH ORCHESTRATION
@@ -728,6 +730,7 @@ class ProviderPlanOrchestrationLayer:
                 
         return metadata_payload
 
+
 class SemanticTaxonomyEngine:
     SEMANTIC_EXPANSION_MAP: Dict[str, List[str]] = {
         "erythrocyte": ["erythrocyte", "red blood cell", "blood microscope", "biology cell"],
@@ -789,6 +792,7 @@ class SemanticTaxonomyEngine:
             confidence=node.confidence,
             expanded_taxonomies=unique_expanded
         )
+
 
 class DynamicQueryOrchestrator:
     """
@@ -869,6 +873,7 @@ class DynamicQueryOrchestrator:
         self.logger.error("Ultimate Baseline Safe Fallback failed. Zero asset retrieval for scene.")
         return []
 
+
 class ProviderPlanningEngine:
     _UNIVERSAL_FALLBACK_PROVIDERS = ("Pexels", "Pixabay")
     
@@ -929,6 +934,7 @@ class ProviderPlanningEngine:
             t2 = list(self._UNIVERSAL_FALLBACK_PROVIDERS)[1:]
             
         return ProviderPlan(scene_id, t1, t2)
+
 
 class SearchQueryGenerationEngine:
     @staticmethod
@@ -1001,6 +1007,7 @@ class SearchQueryGenerationEngine:
         negatives = SearchQueryGenerationEngine.get_negative_constraints(provider_matrix.provider_name, global_domain)
         
         return f"{best_query}{negatives}".strip()
+
 
 class HierarchicalQueryEngine:
     @staticmethod
@@ -1078,6 +1085,7 @@ class HierarchicalQueryEngine:
             return cleaned
 
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
+
 
 class APIFetchers:
     @staticmethod
@@ -1193,7 +1201,6 @@ class APIFetchers:
         except Exception as e: 
             logger.warning(f"Coverr API Fetch Error: {e}")
         return candidates
-
 # ==============================================================================
 # MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
 # ==============================================================================
@@ -1447,6 +1454,7 @@ Respond ONLY in valid JSON matching this structure:
             caption=str(raw_json.get("caption", "#science #shorts")),
             youtube_tags=raw_json.get("youtube_tags", ["science", "facts"])
         )
+
 
 # ==============================================================================
 # MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR (Phase 3 Segmentation & Scoring)
@@ -1767,6 +1775,7 @@ class Phase3Orchestrator:
                     
         return None
 
+
 # ==============================================================================
 # MODULE 7: EGRESS ADAPTER (Interface Layer)
 # ==============================================================================
@@ -1863,6 +1872,7 @@ class LegacyCompatibilityAdapter:
             "scenes": legacy_scenes,
             "script_text_full": script_full
         }
+
 
 # ==============================================================================
 # MODULE 8: MAIN ORCHESTRATOR (Entry Point Layer)
@@ -1986,4 +1996,4 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         
     except Exception as e:
         logger.error(f"Fatal Orchestration Error: {str(e)}")
-        return FALLBACK_ARTICLE, FALLBACK_SCRIPT
+        return FALLBACK_ARTICLE, FALLBACK_SCRIPT        
