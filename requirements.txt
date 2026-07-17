@@ -1,11 +1,10 @@
-# --- NEW: Semantic Matching ---
+# --- Semantic Matching ---
 sentence-transformers
 faster-whisper
-torch  # Required backend for sentence-transformers
+torch
 requests
 feedparser
 edge-tts
-asyncio
 google-genai
 google-api-python-client
 google-auth-oauthlib
@@ -17,6 +16,12 @@ soundfile
 numpy
 psutil
 
-# --- NEW: Computer Vision & Video Processing ---
+# --- Computer Vision & Video Processing ---
 opencv-python
-scenedetect
+scenedetect[opencv]
+spacy
+torchvision
+transformers
+pillow
+google-auth-httplib2
+beautifulsoup4
