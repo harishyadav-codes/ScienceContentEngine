@@ -1,6 +1,6 @@
 # ==============================================================================
 # PRO CONTENT CREATOR ENGINE - AI AGENTS MICROSERVICE
-# ELITE ENTERPRISE V87.5 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
+# ELITE ENTERPRISE V87.0 - CINEMATIC SCENEGRAPH & ROBUST VLM PIPELINE
 # ==============================================================================
 # Paradigm: Clean Architecture, Domain-Driven Design (DDD)
 # Execution: Thread-Isolated, Deterministic Orchestration of LLM Cognitive Nodes
@@ -268,7 +268,7 @@ class SemanticMemory:
                 embeds = F.normalize(VLMEngine._extract_valid_embeddings(raw_out), p=2, dim=-1).cpu().numpy()
                 memory = cls.load()
                 memory.append(embeds)
-                cls.save(memory[-50:]) # Keep last 50 topics
+                cls.save(memory[-50:]) 
         except Exception as e:
             logger.warning(f"Semantic memory add error: {e}")
 
@@ -498,7 +498,7 @@ class NetworkClient:
         return None
 
 # ==============================================================================
-# MODULE 4: VALIDATION ENGINE
+# MODULE 4: VALIDATION ENGINE (Application Layer)
 # ==============================================================================
 
 class ValidationEngine:
@@ -634,15 +634,6 @@ class ProviderPlanningEngine:
             
         return ProviderPlan(scene_id, t1, t2)
 
-class SearchQueryGenerationEngine:
-    @staticmethod
-    def get_negative_constraints(provider_name: str, domain: str) -> str:
-        if provider_name.lower() in ["nasa", "esa", "noaa", "usgs", "archive"]:
-            return ""
-        if domain.lower() in ["space", "biology", "geology"]:
-             return " -3d -animation -illustration -abstract -render"
-        return " -3d -animation"
-
 class HierarchicalQueryEngine:
     @staticmethod
     def generate_queries(vag: VisualAssetGraphNode, global_subject: str, provider: str = "") -> Dict[int, List[str]]:
@@ -653,24 +644,21 @@ class HierarchicalQueryEngine:
         sci_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.scientific_tags if t]
         search_tags = [ValidationEngine.sanitize_abstract_words(t) for t in vag.search_tags if t]
         
-        is_inst = provider.upper() in ["NASA", "USGS", "ESA"]
-        max_words = 4 if is_inst else 2
-        
+        max_words = 2
         stages = {1: [], 2: [], 3: [], 4: [], 5: [], 6: []}
         
         action_str = actions[0] if actions else ""
         
-        # Multi-Stage Query Relaxation
         if action_str and env:
             stages[1].append(f"{subj} {action_str} {env}".strip())
-        if action_str:
+        elif action_str:
             stages[1].append(f"{subj} {action_str}".strip())
-        if search_tags:
+        elif search_tags:
             stages[1].append(search_tags[0])
             
         if env:
             stages[2].append(f"{subj} {env}".strip())
-        if secs:
+        elif secs:
             stages[2].append(f"{subj} {secs[0]}".strip())
             
         stages[3].append(subj)
@@ -765,7 +753,7 @@ class APIFetchers:
         if not key: return []
         candidates = []
         try:
-            url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15"
+            url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15&orientation=horizontal"
             res = session.get(url, timeout=10)
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
@@ -803,6 +791,7 @@ class APIFetchers:
             if res.status_code == 200:
                 for v in res.json().get("hits", []):
                     mp4_url = v.get("urls", {}).get("mp4")
+                    # Enforce landscape assumption roughly for coverr
                     if mp4_url:
                         candidates.append({
                             "url": [mp4_url], 
@@ -818,7 +807,6 @@ class APIFetchers:
             logger.warning(f"Coverr API Fetch Error: {e}")
         return candidates
 
-    # --- TIER 2 FALLBACK IMAGE FETCHERS ---
     @staticmethod
     def fetch_institutional_images(query: str, agency: str) -> List[Dict]:
         candidates = []
@@ -877,7 +865,7 @@ class APIFetchers:
         return candidates
 
 # ==============================================================================
-# MODULE 6: AGENTIC WORKFLOWS
+# MODULE 6: AGENTIC WORKFLOWS (Interface Layer)
 # ==============================================================================
 
 class AgentWorkflows:
@@ -1132,7 +1120,7 @@ Respond ONLY in valid JSON matching this structure:
         )
 
 # ==============================================================================
-# MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR
+# MODULE 7.5: VLM VIDEO RETRIEVAL ORCHESTRATOR (Vision-Language Pipeline)
 # ==============================================================================
 
 class VLMEngine:
@@ -1154,6 +1142,7 @@ class VLMEngine:
                 from transformers import CLIPProcessor, CLIPModel
                 
                 cls._hf_version = transformers.__version__
+                logger.info(f"Transformers Version Detected: {cls._hf_version}")
                 
                 if torch.cuda.is_available(): cls._device = "cuda"
                 elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available(): cls._device = "mps"
@@ -1165,7 +1154,7 @@ class VLMEngine:
                 cls._processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
                 cls._loaded = True
             except Exception as e:
-                logger.warning(f"VLM load failed ({e}). Reverting to text-fallback behaviors.")
+                logger.warning(f"VLM load failed ({e}). Reverting to fallback behaviors.")
                 cls._loaded = False
 
     @classmethod
@@ -1214,16 +1203,27 @@ class VLMEngine:
     def compute_text_similarity(cls, query: str, text: str) -> float:
         if not cls._loaded: cls.load()
         if not cls._loaded: return 0.0
+        
         try:
             import torch
             import torch.nn.functional as F
             with torch.no_grad():
                 inputs = cls._processor(text=[query, text], return_tensors="pt", padding=True, truncation=True).to(cls._device)
                 raw_out = cls._model.get_text_features(**inputs)
-                t_embeds = F.normalize(cls._extract_valid_embeddings(raw_out), p=2, dim=-1)
-                if t_embeds.shape[0] < 2: return 0.0
-                return float(F.cosine_similarity(t_embeds[0].unsqueeze(0), t_embeds[1].unsqueeze(0), dim=-1).item())
+                
+                t_embeds = cls._extract_valid_embeddings(raw_out)
+                t_embeds = F.normalize(t_embeds, p=2, dim=-1, eps=1e-8)
+                
+                if t_embeds.shape[0] < 2: 
+                    return 0.0
+                
+                q_emb = t_embeds[0].unsqueeze(0)
+                d_emb = t_embeds[1].unsqueeze(0)
+                
+                sim = F.cosine_similarity(q_emb, d_emb, dim=-1)
+                return float(sim.item())
         except Exception as e:
+            logger.error(f"Localized VLM text inference exception: {e}")
             return 0.0
 
     @classmethod
@@ -1263,6 +1263,7 @@ class VLMEngine:
         cap = None
         try:
             if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
+                logger.error("VLM Evaluate: Video file is missing or empty.")
                 return False, 0.0, 0.0, 0.0
 
             cap = cv2.VideoCapture(video_path)
@@ -1410,8 +1411,6 @@ class SemanticRanker:
                 vlm_sim = VLMEngine.compute_text_similarity(query, combined_text)
                 
             text_overlap = SemanticRanker.compute_text_overlap(query, combined_text)
-            
-            # Semantic Matching relies on BM25-like overlap if VLM fails
             sem_score = max(vlm_sim, text_overlap)
             
             res = max(v.get("width", 0), v.get("height", 0))
@@ -1428,7 +1427,6 @@ class SemanticRanker:
             w = max(v.get("width", 1), 1)
             h = max(v.get("height", 1), 1)
             aspect_ratio = w / h
-            # Landscape preference penalty logic
             ar_penalty = max(0.0, 1.0 - abs(aspect_ratio - 1.777))
             
             pop_score = min(1.0, v.get("views", 0) / 100000.0)
@@ -1466,13 +1464,19 @@ class VLMImageRetrievalOrchestrator:
             for primary_provider in providers_to_try:
                 queries = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider).get(stage, [])
                 for query in queries:
-                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]:
-                        cands = APIFetchers.fetch_institutional_images(query, primary_provider)
-                    elif primary_provider == "Pexels": cands = APIFetchers.fetch_pexels_images(query)
-                    elif primary_provider == "Pixabay": cands = APIFetchers.fetch_pixabay_images(query)
-                    else: cands = []
+                    logger.info(f"[{primary_provider}] VLM Image Search Stage {stage} | Query: '{query}'")
+                    candidates = []
                     
-                    for c in cands:
+                    if primary_provider in ["NASA", "NOAA", "USGS", "ESA"]:
+                        candidates = APIFetchers.fetch_institutional_images(query, primary_provider)
+                    elif primary_provider == "Pexels":
+                        candidates = APIFetchers.fetch_pexels_images(query)
+                    elif primary_provider == "Pixabay":
+                        candidates = APIFetchers.fetch_pixabay_images(query)
+                    
+                    if not candidates: continue
+
+                    for c in candidates:
                         c['query_src'] = query
                         c['provider_src'] = primary_provider
                         global_pool.append(c)
@@ -1509,29 +1513,26 @@ class VLMImageRetrievalOrchestrator:
 
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
-    def _download_lazy(urls: Any) -> Optional[str]:
-        if isinstance(urls, str): urls = [urls]
+    def _download_lazy(url: str) -> Optional[str]:
         temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
-        
-        for url in urls:
-            try:
-                with session.get(url, stream=True, timeout=20) as r:
-                    r.raise_for_status()
-                    start_t = time.time()
-                    with open(temp_path, 'wb') as f:
-                        for chunk in r.iter_content(chunk_size=1048576): 
-                            if time.time() - start_t > 180:
-                                raise TimeoutError("Stream download timed out")
-                            if chunk: f.write(chunk)
-                            
-                if os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
-                    return temp_path
-            except Exception as e:
-                logger.warning(f"Download failed for tier: {str(e)[:100]}")
-                if os.path.exists(temp_path):
-                    try: os.remove(temp_path)
-                    except: pass
-                continue 
+        try:
+            with session.get(url, stream=True, timeout=20) as r:
+                r.raise_for_status()
+                start_t = time.time()
+                with open(temp_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=1048576): 
+                        if time.time() - start_t > 180:
+                            raise TimeoutError("Stream download timed out")
+                        if chunk: f.write(chunk)
+                        
+            if os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
+                return temp_path
+        except Exception as e:
+            logger.warning(f"Download failed: {str(e)[:100]}")
+            if os.path.exists(temp_path):
+                try: os.remove(temp_path)
+                except: pass
+            
         return None
 
     @staticmethod
@@ -1546,9 +1547,6 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
-        # FFmpeg: Split original. 
-        # Blurred background: scale original up, crop to 9:16, boxblur.
-        # Foreground overlay: scale original to fit 1080w keeping aspect ratio, overlay centered.
         cmd = [
             "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
@@ -1585,9 +1583,8 @@ class VLMVideoRetrievalOrchestrator:
 
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
         
-        # Globally Pool & Evaluate by Multi-Stage Relaxation
         for stage in range(1, 7):
-            stage_candidates = []
+            global_pool = []
             for primary_provider in providers_to_try:
                 queries = HierarchicalQueryEngine.generate_queries(vag, global_subject, primary_provider).get(stage, [])
                 for query in queries:
@@ -1601,13 +1598,12 @@ class VLMVideoRetrievalOrchestrator:
                     for c in cands:
                         c['provider_src'] = primary_provider
                         c['query_src'] = query
-                        stage_candidates.append(c)
+                        global_pool.append(c)
             
-            if not stage_candidates: continue
+            if not global_pool: continue
             
-            # Normalize & Deduplicate
             unique_cands = {}
-            for c in stage_candidates:
+            for c in global_pool:
                 url_key = str(c['url'])
                 if url_key not in unique_cands: unique_cands[url_key] = c
                 
@@ -1619,7 +1615,7 @@ class VLMVideoRetrievalOrchestrator:
                 q = cand['query_src']
                 logger.info(f"[{provider}] Evaluating | Score: {cand.get('final_score', 0.0):.2f}")
                 
-                temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
+                temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"][0] if isinstance(cand["url"], list) else cand["url"])
                 if not temp_vid: continue
                 
                 passed, start_t, end_t, score = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
@@ -1639,7 +1635,6 @@ class VLMVideoRetrievalOrchestrator:
                         try: os.remove(temp_vid) 
                         except OSError: pass
             
-            # If the current stage yielded a passing threshold match, break out of query relaxation
             if best_overall_score >= 0.22:
                 logger.info(f"Match found in Stage {stage} with score {best_overall_score:.2f}")
                 break
@@ -1660,8 +1655,7 @@ class LegacyCompatibilityAdapter:
     @staticmethod
     def _apply_failsafe_query(global_subject: str, domain: str, provider: str = "Pexels") -> str:
         query = f"{global_subject} background"
-        negatives = SearchQueryGenerationEngine.get_negative_constraints(provider, domain)
-        return f"{query}{negatives}".strip()
+        return f"{query}".strip()
 
     @staticmethod
     def map_to_legacy_dict(
@@ -1696,51 +1690,53 @@ class LegacyCompatibilityAdapter:
                 if not providers_to_try:
                     providers_to_try = ["Pexels", "Pixabay"]
                     
-                q, path, raw_vid, end_t = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, providers_to_try)
+                valid_providers = [p for p in providers_to_try if ppe.get_provider_capability(p) and p in ["NASA", "NOAA", "USGS", "ESA", "Coverr", "Pexels", "Pixabay"]]
                 
-                if path:
-                    final_query = q
-                    local_filepath = path
-                    previous_raw_video = raw_vid
-                    previous_end_t = end_t
-                    if raw_vid: raw_videos_to_cleanup.add(raw_vid)
-                else:
+                if valid_providers:
+                    q, path, raw_vid, end_t = VLMVideoRetrievalOrchestrator.retrieve_clip(vag, s2_node, global_subject, valid_providers)
+                    if path:
+                        final_query = q
+                        local_filepath = path
+                        previous_raw_video = raw_vid
+                        previous_end_t = end_t
+                        if raw_vid: raw_videos_to_cleanup.add(raw_vid)
+                            
+                if not local_filepath and previous_raw_video and os.path.exists(previous_raw_video):
+                    logger.info(f"[FALLBACK] VLM failed for Scene {i+1}. Attempting to extract continuation from previous scene.")
+                    try:
+                        cap = cv2.VideoCapture(previous_raw_video)
+                        fps = cap.get(cv2.CAP_PROP_FPS)
+                        frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+                        cap.release()
+                        dur_sec = frame_count / fps if fps > 0 else 0
+                        
+                        needed_duration = 3.5
+                        if dur_sec - previous_end_t >= needed_duration:
+                            c_start = previous_end_t
+                            c_end = min(dur_sec, previous_end_t + 5.0)
+                            c_path = VLMVideoRetrievalOrchestrator._extract_segment(previous_raw_video, c_start, c_end)
+                            if c_path:
+                                final_query = f"{global_subject} (continuation clip)"
+                                local_filepath = c_path
+                                previous_end_t = c_end
+                                logger.info(f"[SUCCESS] Scene {i+1} fulfilled using continuation ({c_start:.1f}s - {c_end:.1f}s).")
+                    except Exception as e:
+                        logger.warning(f"Continuation fallback failed: {e}")
+
+                if not local_filepath:
                     logger.warning(f"[FALLBACK] No suitable videos found for Scene {i+1}. Attempting Image Fallback.")
-                    q_img, path_img = VLMImageRetrievalOrchestrator.retrieve_image(vag, s2_node, global_subject, providers_to_try)
-                    
+                    q_img, path_img = VLMImageRetrievalOrchestrator.retrieve_image(vag, s2_node, global_subject, valid_providers)
                     if path_img:
                         final_query = q_img
                         local_filepath = path_img
                         previous_raw_video = ""
                         previous_end_t = 0.0
-                    else:
-                        if previous_raw_video and os.path.exists(previous_raw_video):
-                            logger.info(f"[TERTIARY FALLBACK] Extracting continuation from previous scene for Scene {i+1}.")
-                            try:
-                                cap = cv2.VideoCapture(previous_raw_video)
-                                fps = cap.get(cv2.CAP_PROP_FPS)
-                                frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-                                cap.release()
-                                dur_sec = frame_count / fps if fps > 0 else 0
-                                
-                                needed_duration = 3.5
-                                if dur_sec - previous_end_t >= needed_duration:
-                                    c_start = previous_end_t
-                                    c_end = min(dur_sec, previous_end_t + 5.0)
-                                    c_path = VLMVideoRetrievalOrchestrator._extract_segment(previous_raw_video, c_start, c_end)
-                                    if c_path:
-                                        final_query = f"{global_subject} (continuation clip)"
-                                        local_filepath = c_path
-                                        previous_end_t = c_end
-                                        logger.info(f"[SUCCESS] Scene {i+1} fulfilled using continuation ({c_start:.1f}s - {c_end:.1f}s).")
-                            except Exception as e:
-                                logger.warning(f"Continuation fallback failed: {e}")
 
                 if not final_query:
-                    fallback_provider = providers_to_try[0]
+                    fallback_provider = valid_providers[0] if valid_providers else "Pexels"
                     pcm = ppe.get_provider_capability(fallback_provider)
                     if pcm:
-                        final_query = SearchQueryGenerationEngine.compile_best_query(vag, s2_node, domain, global_subject, pcm, plan)
+                        final_query = f"{global_subject}"
                     else:
                         final_query = LegacyCompatibilityAdapter._apply_failsafe_query(global_subject, domain, fallback_provider)
             else:
@@ -1792,6 +1788,26 @@ FALLBACK_SCRIPT = {
     "script_text_full": "What happens in a black hole? Time slows down."
 }
 
+def get_recent_categories() -> List[str]:
+    try:
+        if os.path.exists("category_history.txt"):
+            with open("category_history.txt", "r", encoding="utf-8") as f:
+                return [line.strip() for line in f.readlines() if line.strip()][-3:]
+    except: pass
+    return []
+
+def save_used_category(category: str):
+    try:
+        with open("category_history.txt", "a", encoding="utf-8") as f:
+            f.write(f"{category}\n")
+    except: pass
+
+def fetch_feed_with_category(feed_url: str, category: str) -> List[Dict]:
+    entries = NetworkClient.fetch_feed_task(feed_url)
+    for e in entries:
+        e['category'] = category
+    return entries
+
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
     posted_set = set(posted_links)
     candidates = []
@@ -1802,7 +1818,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
             tasks.append((url, category))
             
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        futures = [executor.submit(NetworkClient.fetch_feed_task, url) for url, cat in tasks]
+        futures = [executor.submit(fetch_feed_with_category, url, cat) for url, cat in tasks]
         for future in concurrent.futures.as_completed(futures, timeout=60):
             try:
                 entries = future.result()
@@ -1827,9 +1843,10 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     unique_candidates = unique_candidates[:15] 
     
     analytics_dict = NetworkClient.get_youtube_growth_analytics()
+    recent_categories = get_recent_categories()
     
     try:
-        entity_graph = AgentWorkflows.run_knowledge_agent(unique_candidates, analytics_dict, [])
+        entity_graph = AgentWorkflows.run_knowledge_agent(unique_candidates, analytics_dict, recent_categories)
         if not entity_graph:
             return unique_candidates[0], FALLBACK_SCRIPT
             
@@ -1839,6 +1856,7 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
         else:
             selected_article = unique_candidates[0]
             
+        save_used_category(entity_graph.scientific_domain)
         SemanticMemory.add_topic(selected_article['summary'])
         
         script_lines = AgentWorkflows.run_scriptwriter_agent(selected_article, entity_graph)
