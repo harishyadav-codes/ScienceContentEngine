@@ -141,17 +141,8 @@ class SceneMemory:
     def __post_init__(self):
         if not self.extracted_nouns and self.script_text:
             doc = nlp(self.script_text)
-            
-            # Extract full noun chunks to preserve semantic multi-word entities 
-            # rather than fragmenting them by strict POS token filtering.
-            extracted = [chunk.text.strip() for chunk in doc.noun_chunks if chunk.text.strip()]
-            
-            # Deduplicate the extracted chunks while preserving chronological order
-            seen = set()
-            unique_extracted = [x for x in extracted if not (x.lower() in seen or seen.add(x.lower()))]
-            
-            # Utilize object.__setattr__ to bypass frozen dataclass immutability during init
-            object.__setattr__(self, 'extracted_nouns', unique_extracted)
+            extracted = [token.text for token in doc if token.pos_ in ("NOUN", "PROPN")]
+            object.__setattr__(self, 'extracted_nouns', extracted)
 
 @dataclass(frozen=True)
 class VisualAssetGraphNode:
@@ -176,6 +167,7 @@ class ProviderCapabilityMatrix:
     provider_name: str
     syntax_dialect: str
     max_query_length: int
+    rate_limit_delay: float
     supported_domains: List[str] = field(default_factory=list)
     banned_terms: List[str] = field(default_factory=list)
     enforced_url_params: Dict[str, str] = field(default_factory=dict)
@@ -314,6 +306,7 @@ class NetworkClient:
                 clean_summary = re.sub(r'<[^>]+>', ' ', raw_summary)
                 clean_summary = re.sub(r'\s+', ' ', clean_summary).strip()
                 
+                # Full payload preservation: 800-character bottleneck removed
                 if len(clean_summary) > 100:
                     valid_entries.append({
                         "title": e.title,
@@ -325,80 +318,26 @@ class NetworkClient:
             logging.getLogger("ai_agents").warning(f"Feed ingestion transient error: {err}")
             return []
 
-    @classmethod
-    def download_media(cls, urls: Any) -> Optional[str]:
-        """Unified, highly optimized parallel transport layer for downloading media."""
-        if isinstance(urls, str): urls = [urls]
-        temp_path = os.path.join(tempfile.gettempdir(), f"media_dl_{uuid.uuid4().hex[:8]}.mp4")
-        
-        for url in urls:
-            try:
-                head_resp = cls.session.head(url, timeout=10, allow_redirects=True)
-                if head_resp.status_code not in [200, 206]:
-                    head_resp = cls.session.get(url, stream=True, timeout=10)
-                    head_resp.close()
-                
-                size = int(head_resp.headers.get('content-length', 0))
-                accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
-                
-                if size > 400 * 1024 * 1024 and url != urls[-1]:
-                    logger.debug(f"Skipping oversized file ({size//1048576}MB), falling back to lower quality tier.")
-                    continue
-                    
-                logger.info(f"Downloading stream ({size//1048576}MB) via unified parallel pipeline...")
-                start_t = time.time()
-                
-                if size > 0 and accept_ranges:
-                    num_threads = min(8, max(4, size // (15 * 1024 * 1024)))
-                    if num_threads == 0: num_threads = 1
-                    chunk_size = size // num_threads
-                    
-                    def download_chunk(i):
-                        start = i * chunk_size
-                        end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
-                        headers = {'Range': f'bytes={start}-{end}'}
-                        with cls.session.get(url, headers=headers, stream=True, timeout=20) as r:
-                            r.raise_for_status()
-                            return i, r.content
-
-                    with open(temp_path, "wb") as f:
-                        f.seek(max(0, size - 1))
-                        f.write(b'\0')
-                        
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
-                        futures = {executor.submit(download_chunk, i): i for i in range(num_threads)}
-                        for future in concurrent.futures.as_completed(futures, timeout=100):
-                            i, chunk_data = future.result()
-                            with open(temp_path, "r+b") as f:
-                                f.seek(i * chunk_size)
-                                f.write(chunk_data)
-                else:
-                    with cls.session.get(url, stream=True, timeout=20) as r:
-                        r.raise_for_status()
-                        with open(temp_path, 'wb') as f:
-                            for chunk in r.iter_content(chunk_size=131072):
-                                if time.time() - start_t > 100:
-                                    raise TimeoutError("Stream download timed out")
-                                if chunk: f.write(chunk)
-                                
-                if os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
-                    return temp_path
-                    
-            except Exception as e:
-                logger.warning(f"Accelerated download failed for tier: {str(e)[:100]}")
-                if os.path.exists(temp_path):
-                    try: os.remove(temp_path)
-                    except: pass
-                continue 
-                
-        return None
-
     @staticmethod
     def download_video_proxy(url: str) -> str:
-        """Preserves legacy API signature but delegates to unified transport layer."""
         NetworkClient._rotate_session_identity()
-        result = NetworkClient.download_media(url)
-        return result if result else ""
+        temp_path = os.path.join(tempfile.gettempdir(), f"proxy_360p_{uuid.uuid4().hex[:8]}.mp4")
+        try:
+            with NetworkClient.session.get(url, stream=True, timeout=30) as r:
+                r.raise_for_status()
+                with open(temp_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=131072):
+                        if chunk:
+                            f.write(chunk)
+            return temp_path
+        except Exception as err:
+            logging.getLogger("ai_agents").error(f"Proxy layer fetch failed: {err}")
+            if os.path.exists(temp_path):
+                try: 
+                    os.remove(temp_path)
+                except OSError: 
+                    pass
+            return ""
 
     @staticmethod
     def get_youtube_growth_analytics() -> Dict[str, str]:
@@ -414,18 +353,21 @@ class NetworkClient:
             res = youtube.channels().list(mine=True, part='contentDetails').execute()
             pl_id = res['items'][0]['contentDetails']['relatedPlaylists']['uploads']
             
+            # Fetch up to 50 recent videos to find true top performers
             pl_res = youtube.playlistItems().list(playlistId=pl_id, part='snippet', maxResults=50).execute()
             video_ids = [item['snippet']['resourceId']['videoId'] for item in pl_res['items']]
             if not video_ids: return {}
             
             vid_res = youtube.videos().list(id=','.join(video_ids), part='snippet,statistics').execute()
             
+            # Sort globally by view count (Highest to Lowest)
             videos = sorted(
                 vid_res.get('items', []), 
                 key=lambda x: int(x['statistics'].get('viewCount', 0)), 
                 reverse=True
             )
             
+            # Keyword heuristics to bucket past videos into categories
             cat_keywords = {
                 "space_physics": ["space", "universe", "star", "planet", "black hole", "nasa", "physics", "quantum", "moon"],
                 "biology_nature": ["animal", "nature", "biology", "dna", "plant", "ocean", "evolution", "species"],
@@ -439,6 +381,7 @@ class NetworkClient:
                 title = v['snippet']['title'].lower()
                 views = int(v['statistics'].get('viewCount', 0))
                 
+                # Ignore total flops to ensure quality data
                 if views < 200: continue 
                 
                 for cat, keywords in cat_keywords.items():
@@ -640,6 +583,7 @@ class ProviderPlanOrchestrationLayer:
                 provider_name="Pexels",
                 syntax_dialect="NOUN_PHRASES_ONLY",
                 max_query_length=50,
+                rate_limit_delay=18.0,
                 supported_domains=["technology", "biology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"],
                 banned_terms=["specific mission", "telescope data", "ursus maritimus"]
             ),
@@ -647,6 +591,7 @@ class ProviderPlanOrchestrationLayer:
                 provider_name="Pixabay",
                 syntax_dialect="NOUN_PHRASES_ONLY",
                 max_query_length=90,
+                rate_limit_delay=6.5,
                 supported_domains=["general", "technology", "biology", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"],
                 enforced_url_params={"order": "popular"}
             ),
@@ -654,6 +599,7 @@ class ProviderPlanOrchestrationLayer:
                 provider_name="Coverr",
                 syntax_dialect="BROAD_AESTHETIC",
                 max_query_length=30,
+                rate_limit_delay=2.0,
                 supported_domains=["establishing shots", "transitional scenes", "abstract thematic backgrounds"],
                 enforced_url_params={"sort": "trending"}
             ),
@@ -661,9 +607,31 @@ class ProviderPlanOrchestrationLayer:
                 provider_name="NOAA",
                 syntax_dialect="REST_EXACT_METADATA",
                 max_query_length=150,
+                rate_limit_delay=2.0,
                 supported_domains=["oceanography", "marine biology"]
             )
         }
+        self.last_call_times: Dict[str, float] = {name: 0.0 for name in self.matrix}
+        self.orch_lock = threading.Lock()
+
+    def enforce_sequential_pause(self, provider_name: str) -> None:
+        provider_key = provider_name.lower()
+        if provider_key not in self.matrix:
+            return
+            
+        with self.orch_lock:
+            delay = self.matrix[provider_key].rate_limit_delay
+            elapsed = time.time() - self.last_call_times[provider_key]
+            if elapsed < delay:
+                time.sleep(delay - elapsed)
+            
+            self.last_call_times[provider_key] = time.time()
+            
+            # Persist lock trace atomically via tracker
+            UsageTracker.log_execution_atomically({
+                "last_provider": provider_name,
+                "timestamp": self.last_call_times[provider_key]
+            })
 
     def build_pexels_query(self, commercial_tags: List[str], scientific_tags: List[str]) -> str:
         target_tags = commercial_tags if commercial_tags else scientific_tags
@@ -836,13 +804,13 @@ class ProviderPlanningEngine:
     
     def __init__(self) -> None:
         matrix_list = [
-            ProviderCapabilityMatrix("NASA", "REST_LITERAL", 50, ["space", "astrophysics", "aeronautics", "physics", "space_physics"], ["human", "lifestyle", "people"], {}, 0.95),
-            ProviderCapabilityMatrix("ESA", "REST_LITERAL", 50, ["space", "astrophysics", "earth", "space_physics", "earth_climate"], ["lifestyle", "people"], {}, 0.85),
-            ProviderCapabilityMatrix("NOAA", "REST_EXACT_METADATA", 150, ["geology", "meteorology", "biology", "earth", "earth_climate", "biology_nature"], ["lifestyle", "space", "people"], {}, 0.85),
-            ProviderCapabilityMatrix("USGS", "REST_LITERAL", 50, ["geology", "earth", "earth_climate"], ["space", "biology"], {}, 0.80),
-            ProviderCapabilityMatrix("Pexels", "NOUN_PHRASES_ONLY", 50, ["technology", "biology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["specific mission", "telescope data", "ursus maritimus"], {}, 0.80),
-            ProviderCapabilityMatrix("Pixabay", "NOUN_PHRASES_ONLY", 90, ["general", "technology", "biology", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], [], {"order": "popular"}, 0.90),
-            ProviderCapabilityMatrix("Coverr", "BROAD_AESTHETIC", 30, ["technology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["microbiology"], {"sort": "trending"}, 0.75)
+            ProviderCapabilityMatrix("NASA", "REST_LITERAL", 50, 2.0, ["space", "astrophysics", "aeronautics", "physics", "space_physics"], ["human", "lifestyle", "people"], {}, 0.95),
+            ProviderCapabilityMatrix("ESA", "REST_LITERAL", 50, 2.0, ["space", "astrophysics", "earth", "space_physics", "earth_climate"], ["lifestyle", "people"], {}, 0.85),
+            ProviderCapabilityMatrix("NOAA", "REST_EXACT_METADATA", 150, 2.0, ["geology", "meteorology", "biology", "earth", "earth_climate", "biology_nature"], ["lifestyle", "space", "people"], {}, 0.85),
+            ProviderCapabilityMatrix("USGS", "REST_LITERAL", 50, 2.0, ["geology", "earth", "earth_climate"], ["space", "biology"], {}, 0.80),
+            ProviderCapabilityMatrix("Pexels", "NOUN_PHRASES_ONLY", 50, 18.0, ["technology", "biology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["specific mission", "telescope data", "ursus maritimus"], {}, 0.80),
+            ProviderCapabilityMatrix("Pixabay", "NOUN_PHRASES_ONLY", 90, 6.5, ["general", "technology", "biology", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], [], {"order": "popular"}, 0.90),
+            ProviderCapabilityMatrix("Coverr", "BROAD_AESTHETIC", 30, 2.0, ["technology", "general", "technology_robotics", "biology_nature", "human_body_health", "space_physics", "earth_climate"], ["microbiology"], {"sort": "trending"}, 0.75)
         ]
         self._matrix = matrix_list
         self._provider_map = {p.provider_name.lower(): p for p in matrix_list}
@@ -1019,85 +987,6 @@ class HierarchicalQueryEngine:
         return {1: clean_list(stage_1), 2: clean_list(stage_2), 3: clean_list(stage_3)}
 
 class APIFetchers:
-    # 1. Domain-isolated Thread Safety: Prevents blocking unrelated APIs during concurrent fetch stages.
-    _locks = {
-        "institutional": threading.Lock(),
-        "pexels": threading.Lock(),
-        "pixabay": threading.Lock(),
-        "coverr": threading.Lock()
-    }
-    
-    # 2. Centralized State Tracking: Defaults to a generous initial remaining quota.
-    _state = {
-        "institutional": {"reset_time": 0.0, "remaining": 10},
-        "pexels": {"reset_time": 0.0, "remaining": 10},
-        "pixabay": {"reset_time": 0.0, "remaining": 10},
-        "coverr": {"reset_time": 0.0, "remaining": 10}
-    }
-
-    @classmethod
-    def _adaptive_wait(cls, provider: str):
-        """Thread-safe gatekeeper that sleeps ONLY if the provider's API quota is completely depleted."""
-        with cls._locks[provider]:
-            now = time.time()
-            state = cls._state[provider]
-            
-            if state["remaining"] <= 0:
-                sleep_time = state["reset_time"] - now
-                if sleep_time > 0:
-                    logger.info(f"[{provider.capitalize()}] Adaptive Rate Limiter: Quota depleted. Safely sleeping for {sleep_time:.2f}s.")
-                    time.sleep(sleep_time)
-                # Assume the window has rolled over post-sleep to prevent infinite deadlocks
-                state["remaining"] = 1
-
-    @classmethod
-    def _update_limits(cls, provider: str, response: requests.Response, default_delay: float):
-        """Extracts REST capacity headers to dynamically compute exact sleep schedules."""
-        with cls._locks[provider]:
-            now = time.time()
-            # requests.Response.headers is a CaseInsensitiveDict; standard .get() captures any casing.
-            remaining = response.headers.get("X-Ratelimit-Remaining")
-            reset = response.headers.get("X-Ratelimit-Reset")
-            retry_after = response.headers.get("Retry-After")
-            
-            state = cls._state[provider]
-
-            try:
-                # Immediate backoff signal strictly overrides standard tracking quotas
-                if retry_after:
-                    state["remaining"] = 0
-                    state["reset_time"] = now + float(retry_after)
-                # Standard quota tracking via headers
-                elif remaining is not None and reset is not None:
-                    state["remaining"] = int(remaining)
-                    reset_val = float(reset)
-                    # Handle both Unix Epoch timestamps and exact seconds-delta payloads
-                    if reset_val > 1000000000:
-                        state["reset_time"] = reset_val
-                    else:
-                        state["reset_time"] = now + reset_val
-                # Safe Fallback: Enforce minimal interval spacing if the provider omits headers entirely
-                else:
-                    state["remaining"] = 0
-                    state["reset_time"] = now + default_delay
-            except ValueError:
-                # Malformed headers degrade safely to default sleep protections
-                state["remaining"] = 0
-                state["reset_time"] = now + default_delay
-
-    @classmethod
-    def _execute_request(cls, provider: str, url: str, headers: Dict = None, timeout: int = 10, default_delay: float = 2.0) -> Optional[requests.Response]:
-        """Middleware enforcing the adaptive rate limiter around all outbound network fetches."""
-        cls._adaptive_wait(provider)
-        try:
-            res = session.get(url, headers=headers, timeout=timeout)
-            # We track headers regardless of a 200 or 429 status code
-            cls._update_limits(provider, res, default_delay)
-            return res
-        except Exception as e:
-            logger.warning(f"[{provider.capitalize()}] API Fetch Error: {e}")
-            return None
-
     @staticmethod
     def fetch_institutional(query: str, agency: str) -> List[Dict]:
         candidates = []
@@ -1105,18 +994,15 @@ class APIFetchers:
             clean_query = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
             if agency in ["NOAA", "USGS", "ESA"]: clean_query = f"{agency} {clean_query}"
             url = f"https://images-api.nasa.gov/search?q={requests.utils.quote(clean_query)}&media_type=video"
-            
-            # Replaced raw session.get with the secure wrapper
-            res = APIFetchers._execute_request("institutional", url, default_delay=2.0)
-            if not res or res.status_code != 200: return []
+            res = session.get(url, timeout=10)
+            if res.status_code != 200: return []
             
             for item in res.json().get("collection", {}).get("items", [])[:15]: 
                 href = str(item.get("href", "")).replace("http://", "https://")
                 if not href: continue
                 
-                # Apply adaptive rate limits to inner collection parsing to prevent cascading API blocks
-                coll_res = APIFetchers._execute_request("institutional", href, timeout=5, default_delay=2.0)
-                if not coll_res or coll_res.status_code != 200: continue
+                coll_res = session.get(href, timeout=5)
+                if coll_res.status_code != 200: continue
                 links = coll_res.json()
                 
                 mp4s = [l.replace("http://", "https://") for l in links if l.endswith(".mp4")]
@@ -1141,10 +1027,8 @@ class APIFetchers:
         candidates = []
         try:
             url = f"https://api.pexels.com/videos/search?query={requests.utils.quote(query)}&per_page=15&orientation=landscape"
-            
-            # Pexels relies on fallback default_delay=18.0 only if it completely fails to send headers
-            res = APIFetchers._execute_request("pexels", url, headers={"Authorization": key}, default_delay=18.0)
-            if res and res.status_code == 200:
+            res = session.get(url, headers={"Authorization": key}, timeout=10)
+            if res.status_code == 200:
                 for v in res.json().get("videos", []):
                     files = sorted(v.get("video_files", []), key=lambda x: x.get("width", 0) * x.get("height", 0), reverse=True)
                     if files:
@@ -1169,9 +1053,8 @@ class APIFetchers:
         candidates = []
         try:
             url = f"https://pixabay.com/api/videos/?key={key}&q={requests.utils.quote(query)}&per_page=15&orientation=horizontal"
-            
-            res = APIFetchers._execute_request("pixabay", url, default_delay=6.5)
-            if res and res.status_code == 200:
+            res = session.get(url, timeout=10)
+            if res.status_code == 200:
                 for v in res.json().get("hits", []):
                     urls = []
                     if v.get("videos", {}).get("large", {}).get("url"): urls.append(v["videos"]["large"]["url"])
@@ -1199,9 +1082,8 @@ class APIFetchers:
         candidates = []
         try:
             url = f"https://api.coverr.co/videos?query={requests.utils.quote(query)}"
-            
-            res = APIFetchers._execute_request("coverr", url, headers={"Authorization": f"Bearer {key}"}, default_delay=2.0)
-            if res and res.status_code == 200:
+            res = session.get(url, headers={"Authorization": f"Bearer {key}"}, timeout=10)
+            if res.status_code == 200:
                 for v in res.json().get("hits", []):
                     mp4_url = v.get("urls", {}).get("mp4")
                     if mp4_url:
@@ -1852,11 +1734,66 @@ class SemanticRanker:
 
 class VLMVideoRetrievalOrchestrator:
     @staticmethod
-    def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
-        is_remote = video_path.startswith("http://") or video_path.startswith("https://")
+    @staticmethod
+    def _download_lazy(urls: Any) -> Optional[str]:
+        if isinstance(urls, str): urls = [urls]
+        temp_path = os.path.join(tempfile.gettempdir(), f"vlm_raw_{uuid.uuid4().hex[:8]}.mp4")
         
-        # Bypass os.path.exists check for FFmpeg HTTP URLs
-        if not is_remote and (not os.path.exists(video_path) or os.path.getsize(video_path) == 0):
+        for url in urls:
+            try:
+                # Use a lightweight HEAD request to verify file size and support
+                head_resp = session.head(url, timeout=10, allow_redirects=True)
+                size = int(head_resp.headers.get('content-length', 0))
+                accept_ranges = head_resp.headers.get('accept-ranges', '').lower() == 'bytes'
+                
+                logger.info(f"Downloading stream ({size//1048576}MB) via accelerated parallel pipeline...")
+                
+                # Pre-allocate if size known
+                if size > 0:
+                    with open(temp_path, "wb") as f:
+                        f.truncate(size)
+                
+                if size > 1024 * 1024 and accept_ranges: # Only parallel if > 1MB
+                    num_threads = min(8, max(4, size // (15 * 1024 * 1024)))
+                    chunk_size = size // num_threads
+                    
+                    def download_chunk(i):
+                        start = i * chunk_size
+                        end = start + chunk_size - 1 if i < num_threads - 1 else size - 1
+                        headers = {'Range': f'bytes={start}-{end}'}
+                        with session.get(url, headers=headers, stream=True, timeout=30) as r:
+                            r.raise_for_status()
+                            with open(temp_path, "r+b") as f:
+                                f.seek(start)
+                                for chunk in r.iter_content(chunk_size=131072):
+                                    if chunk: f.write(chunk)
+                        return True
+
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+                        futures = [executor.submit(download_chunk, i) for i in range(num_threads)]
+                        concurrent.futures.wait(futures, timeout=120)
+                else:
+                    with session.get(url, stream=True, timeout=30) as r:
+                        r.raise_for_status()
+                        with open(temp_path, 'wb') as f:
+                            for chunk in r.iter_content(chunk_size=131072):
+                                if chunk: f.write(chunk)
+                                
+                if os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
+                    return temp_path
+                    
+            except Exception as e:
+                logger.warning(f"Accelerated download failed for URL {url}: {str(e)[:50]}")
+                if os.path.exists(temp_path):
+                    try: os.remove(temp_path)
+                    except: pass
+                continue 
+                
+        return None
+    
+    @staticmethod
+    def _extract_segment(video_path: str, start_t: float, end_t: float) -> Optional[str]:
+        if not os.path.exists(video_path) or os.path.getsize(video_path) == 0:
             logger.error("FFmpeg Input Corrupted or Empty.")
             return None
             
@@ -1866,21 +1803,16 @@ class VLMVideoRetrievalOrchestrator:
             
         output_path = os.path.join(tempfile.gettempdir(), f"vlm_clip_{uuid.uuid4().hex[:8]}.mp4")
         
+        # Perfectly preserves full 16:9 uncropped clip centered vertically on an aesthetic blurred background canvas.
         filter_complex = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2"
         
-        cmd = ["ffmpeg", "-y"]
-        
-        # Inject network protocol resiliency if the asset is being streamed dynamically
-        if is_remote:
-            cmd.extend(["-protocol_whitelist", "file,http,https,tcp,tls", "-reconnect", "1", "-reconnect_streamed", "1"])
-            
-        cmd.extend([
-            "-ss", f"{start_t:.3f}", "-i", video_path,
+        cmd = [
+            "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-i", video_path,
             "-t", f"{end_t - start_t:.3f}",
             "-filter_complex", filter_complex,
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output_path
-        ])
+        ]
         
         try:
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -1894,106 +1826,65 @@ class VLMVideoRetrievalOrchestrator:
     @staticmethod
     def retrieve_clip(vag: VisualAssetGraphNode, s2_node: SceneMemory, global_subject: str, providers: List[str]) -> Tuple[str, str, str, float]:
         eval_text = f"Script: {s2_node.script_text}. Visual: {vag.primary_entity}. Action: {', '.join(vag.visible_actions)}."
-        
         global_pool = []
         
+        # Build pool
         for provider in providers:
             queries_by_stage = HierarchicalQueryEngine.generate_queries(vag, global_subject, provider)
             for stage in [1, 2, 3]:
                 for query in queries_by_stage.get(stage, []):
-                    logger.info(f"[{provider}] VLM Search Stage {stage} | Query: '{query}'")
                     candidates = []
-                    
                     if provider in ["NASA", "NOAA", "USGS", "ESA"]: candidates = APIFetchers.fetch_institutional(query, provider)
                     elif provider == "Pexels": candidates = APIFetchers.fetch_pexels(query) 
                     elif provider == "Coverr": candidates = APIFetchers.fetch_coverr(query) 
                     elif provider == "Pixabay": candidates = APIFetchers.fetch_pixabay(query)
                     
-                    if not candidates: continue
-                    
-                    ranked_candidates = SemanticRanker.rank_candidates(query, candidates)
-                    top_k_candidates = ranked_candidates[:5]
-                    
-                    for cand in top_k_candidates:
-                        cand['__provider'] = provider
-                        cand['__query'] = query
+                    for cand in candidates:
+                        cand.update({'__provider': provider, '__query': query})
                         global_pool.append(cand)
         
-        if not global_pool:
-            return "", "", "", 0.0
+        if not global_pool: return "", "", "", 0.0
 
         global_pool = sorted(global_pool, key=lambda x: x.get('final_score', 0.0), reverse=True)
-
         best_fallback = None
         best_vlm_score = -1.0
 
         for cand in global_pool[:12]:
-            provider = cand['__provider']
-            query = cand['__query']
-            logger.info(f"[{provider}] Evaluating Global Candidate | MetaScore: {cand.get('final_score', 0.0):.2f}")
+            temp_vid = VLMVideoRetrievalOrchestrator._download_lazy(cand["url"])
+            if not temp_vid: continue
             
-            # Implementation of Hybrid Architecture:
-            # 1. Isolate lowest-resolution proxy for VLM inference (speeds up local download/evaluation).
-            # 2. Isolate highest-resolution master URL for FFmpeg (enables direct HTTP stream extraction).
-            proxy_url = cand["url"][-1] if isinstance(cand["url"], list) else cand["url"]
-            high_res_url = cand["url"][0] if isinstance(cand["url"], list) else cand["url"]
-            
-            temp_vid = NetworkClient.download_media(proxy_url)
-            if not temp_vid: 
-                continue
-            
-            passed, start_t, end_t, vlm_score = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
-            
-            if passed:
-                logger.info(f"[{provider}] Exact Semantic Match! Extracting Segment: {start_t:.1f}s - {end_t:.1f}s via Remote Network Seek.")
-                # Feed the direct HTTP high_res_url to FFmpeg to bypass the 393MB local I/O download blocker
-                final_path = VLMVideoRetrievalOrchestrator._extract_segment(high_res_url, start_t, end_t)
+            try:
+                passed, start_t, end_t, vlm_score = VLMEngine.evaluate_and_locate(temp_vid, eval_text)
                 
-                if final_path:
-                    if best_fallback and best_fallback['temp_vid'] and os.path.exists(best_fallback['temp_vid']):
+                if passed:
+                    logger.info(f"Exact Semantic Match found. Extracting.")
+                    final_path = VLMVideoRetrievalOrchestrator._extract_segment(temp_vid, start_t, end_t)
+                    if final_path:
+                        return cand['__query'], final_path, temp_vid, end_t
+                elif vlm_score > best_vlm_score and start_t >= 0:
+                    # Update fallback candidate
+                    if best_fallback:
                         try: os.remove(best_fallback['temp_vid'])
                         except: pass
-                    # temp_vid (proxy) is still returned to fulfill potential legacy continuity fallbacks later
-                    return query, final_path, temp_vid, end_t
-                else: 
-                    logger.error(f"[{provider}] FFmpeg extraction produced empty output. Rejecting.")
-                    try: os.remove(temp_vid) 
-                    except OSError: pass
-            else:
-                logger.debug(f"[{provider}] VLM rejected candidate as exact match. Scoring fallback relevance.")
-                if vlm_score > best_vlm_score and start_t >= 0 and end_t > start_t:
-                    if best_fallback and best_fallback['temp_vid'] and os.path.exists(best_fallback['temp_vid']):
-                        try: os.remove(best_fallback['temp_vid'])
-                        except: pass
-                    
                     best_vlm_score = vlm_score
-                    best_fallback = {
-                        'query': query,
-                        'temp_vid': temp_vid,
-                        'high_res_url': high_res_url,
-                        'start_t': start_t,
-                        'end_t': end_t,
-                        'provider': provider
-                    }
-                else:
-                    try: os.remove(temp_vid) 
-                    except OSError: pass
-
-        if best_fallback and best_fallback['temp_vid']:
-            if best_vlm_score > 0.12:
-                logger.info(f"[{best_fallback['provider']}] No exact match. Selecting globally highest semantic fallback (Score: {best_vlm_score:.2f})")
-                
-                # Apply the same high-res direct HTTP stream logic for the fallback winner
-                final_path = VLMVideoRetrievalOrchestrator._extract_segment(best_fallback['high_res_url'], best_fallback['start_t'], best_fallback['end_t'])
-                if final_path:
-                    return best_fallback['query'], final_path, best_fallback['temp_vid'], best_fallback['end_t']
-            else:
-                logger.warning("Highest global fallback score too low. Triggering continuation clip logic.")
-                try: os.remove(best_fallback['temp_vid'])
+                    best_fallback = {'query': cand['__query'], 'temp_vid': temp_vid, 'start_t': start_t, 'end_t': end_t}
+                    continue # Do not delete temp_vid, we need it
+            
+            except Exception as e:
+                logger.error(f"Processing error: {e}")
+            
+            # Clean up if not using
+            if not best_fallback or temp_vid != best_fallback['temp_vid']:
+                try: os.remove(temp_vid)
                 except: pass
 
-        return "", "", "", 0.0
+        if best_fallback and best_vlm_score > 0.12:
+            final_path = VLMVideoRetrievalOrchestrator._extract_segment(best_fallback['temp_vid'], best_fallback['start_t'], best_fallback['end_t'])
+            if final_path:
+                return best_fallback['query'], final_path, best_fallback['temp_vid'], best_fallback['end_t']
 
+        return "", "", "", 0.0
+    
 class MetadataPreRanker:
     _model = None
 
@@ -2359,6 +2250,7 @@ def fetch_feed_with_category(feed_url: str, category: str) -> List[Dict]:
         e['category'] = category
     return entries
 
+# --- ORCHESTRATOR UPDATE ---
 def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], Dict[str, Any]]:
     posted_set = set(posted_links)
     candidates = []
@@ -2391,22 +2283,8 @@ def generate_unified_content(posted_links: List[str]) -> Tuple[Dict[str, str], D
     try:
         # [STAGE 1] Knowledge Architect (Now with strict rotation enforcement)
         entity_graph = AgentWorkflows.run_knowledge_agent(candidates, analytics_dict, recent_categories)
-        
         if not entity_graph:
-            # --- START ISSUE 5 FIX ---
-            # Fallback Safety: Enforce category rotation even during LLM execution failures
-            selected_fallback = candidates[0]
-            
-            # Iterate to find the first candidate that respects the recent_categories exclusion list
-            for cand in candidates:
-                if cand.get('category') not in recent_categories:
-                    selected_fallback = cand
-                    break
-            
-            # Persist the fallback category to ensure the next execution cycle respects the rotation
-            save_used_category(selected_fallback.get('category', 'general'))
-            return selected_fallback, FALLBACK_SCRIPT
-            # --- END ISSUE 5 FIX ---
+            return candidates[0], FALLBACK_SCRIPT
             
         sel_idx = entity_graph.selected_index
         if 0 <= sel_idx < len(candidates):
